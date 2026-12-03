@@ -142,7 +142,8 @@ fn find_desktop_icon_windows() -> Option<(
 fn apply_desktop_icons_hidden(hidden: bool) -> Result<(), String> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindowVisible, SendMessageW, ShowWindow, SW_HIDE, SW_SHOW, WM_COMMAND,
+        IsWindowVisible, SendMessageTimeoutW, ShowWindow, SEND_MESSAGE_TIMEOUT_FLAGS,
+        SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_SHOW, WM_COMMAND,
     };
 
     let (def_view, listview) = find_desktop_icon_windows()
@@ -151,12 +152,22 @@ fn apply_desktop_icons_hidden(hidden: bool) -> Result<(), String> {
     unsafe {
         let visible = IsWindowVisible(listview).as_bool();
         if (hidden && visible) || (!hidden && !visible) {
-            let _ = SendMessageW(
+            // 跨进程 SendMessage 会在 explorer 忙或挂起时无限阻塞调用线程，
+            // 必须用带超时的版本：目标无响应就立刻放弃，交给调用方决定重试
+            let mut result: usize = 0;
+            let flags = SEND_MESSAGE_TIMEOUT_FLAGS(SMTO_ABORTIFHUNG.0 | SMTO_BLOCK.0);
+            let sent = SendMessageTimeoutW(
                 def_view,
                 WM_COMMAND,
                 WPARAM(CMD_TOGGLE_DESKTOP_ICONS),
                 LPARAM(0),
+                flags,
+                1500,
+                Some(&mut result),
             );
+            if sent.0 == 0 {
+                return Err("系统桌面（explorer）无响应，已跳过桌面图标切换".to_string());
+            }
             let still_visible = IsWindowVisible(listview).as_bool();
             if hidden && still_visible {
                 let _ = ShowWindow(listview, SW_HIDE);

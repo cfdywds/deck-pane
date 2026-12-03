@@ -354,7 +354,7 @@ pub fn run() {
         .setup(|app| {
             let (paths, bootstrap_file) = resolve_runtime_paths()?;
             let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
-            let _ = shell_ops::restore_desktop_icons_if_dirty(&icon_flag_file);
+            // 桌面图标操作要跨进程和 explorer 通信，放到后台线程，避免 setup 主线程被拖住导致窗口「未响应」
 
             // 若首次运行尚未存在 cards.json，按实际主屏幕工作区逻辑尺寸直接落盘 14px 紧凑 Bento 引导卡
             if let Ok(Some(monitor)) = app.primary_monitor() {
@@ -385,9 +385,21 @@ pub fn run() {
                         })
                     })
                     .unwrap_or(false);
-                if should_hide_icons {
-                    let _ = shell_ops::set_desktop_icons_hidden(&icon_flag_file, true);
-                }
+                let icon_flag_file_for_worker = icon_flag_file.clone();
+                // 同一个后台线程里「先自愈、再按需隐藏」，保证顺序且不阻塞主线程
+                std::thread::spawn(move || {
+                    let _ = shell_ops::restore_desktop_icons_if_dirty(&icon_flag_file_for_worker);
+                    if should_hide_icons {
+                        let _ =
+                            shell_ops::set_desktop_icons_hidden(&icon_flag_file_for_worker, true);
+                    }
+                });
+            } else {
+                // 读不到卡片也要执行崩溃自愈，否则上次留下的脏标记永远不会被清理
+                let icon_flag_file_for_worker = icon_flag_file.clone();
+                std::thread::spawn(move || {
+                    let _ = shell_ops::restore_desktop_icons_if_dirty(&icon_flag_file_for_worker);
+                });
             }
 
             let settings = commands::load_settings_from_paths(&paths).unwrap_or_default();
@@ -483,8 +495,13 @@ pub fn run() {
                     if edge_desktop_active.load(Ordering::Acquire) {
                         return;
                     }
-                    let _ = commands::show_drawer_window(&edge_app);
-                    let _ = edge_app.emit("dual-mode:edge-triggered", ());
+                    // 抽屉的创建/唤醒要在主线程完成，且 with_webview 会阻塞等待；
+                    // 绝不能在边缘窗口的 WndProc 线程里同步做，否则消息队列被堵死、整窗「未响应」
+                    let edge_app = edge_app.clone();
+                    std::thread::spawn(move || {
+                        let _ = commands::show_drawer_window(&edge_app);
+                        let _ = edge_app.emit("dual-mode:edge-triggered", ());
+                    });
                 },
             ) {
                 handles.edge_handle = Some(edge_win);
