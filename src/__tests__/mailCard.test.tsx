@@ -689,18 +689,59 @@ describe("邮箱账户管理", () => {
     });
     expect(
       (screen.getByTestId("mail-imap-host") as HTMLInputElement).value,
-    ).toBe("mail.yunda-tec.com");
+    ).toBe("");
     expect(
       (screen.getByTestId("mail-imap-port") as HTMLInputElement).value,
     ).toBe("993");
     expect(
       (screen.getByTestId("mail-tls-mode") as HTMLSelectElement).value,
     ).toBe("ssl");
+    expect(
+      (screen.getByTestId("mail-webmail-url") as HTMLInputElement).value,
+    ).toBe("");
 
     fireEvent.change(screen.getByTestId("mail-provider-select"), {
       target: { value: "gmail" },
     });
     expect(screen.getByTestId("mail-auth-type")).not.toBeDisabled();
+  });
+
+  it("新增企业邮箱账号未填 IMAP 主机时拦截提示，填写自定义主机后按输入提交且留空 Webmail 自动推断", async () => {
+    renderMailCard();
+    fireEvent.click(await screen.findByTestId("mail-config"));
+
+    fireEvent.change(screen.getByTestId("mail-provider-select"), {
+      target: { value: "enterprise" },
+    });
+    fireEvent.change(screen.getByTestId("mail-email-input"), {
+      target: { value: "alice@acme.com" },
+    });
+    fireEvent.change(screen.getByTestId("mail-secret-input"), {
+      target: { value: "fake-ent-password" },
+    });
+
+    // 未填 IMAP 主机时不能硬编码回落，应阻止提交并提示填写
+    fireEvent.click(screen.getByTestId("mail-account-submit"));
+    expect(
+      await screen.findByText(/请填写企业邮箱的 IMAP 主机地址/),
+    ).toBeInTheDocument();
+    expect(ipcMocks.upsertMailAccount).not.toHaveBeenCalled();
+
+    // 填写自定义企业 IMAP 主机后正常提交，留空 Webmail 自动推断为 https://mail.acme.com
+    fireEvent.change(screen.getByTestId("mail-imap-host"), {
+      target: { value: "imap.acme.com" },
+    });
+    fireEvent.click(screen.getByTestId("mail-account-submit"));
+
+    await waitFor(() => {
+      expect(ipcMocks.upsertMailAccount).toHaveBeenCalled();
+    });
+    expect(ipcMocks.upsertMailAccount.mock.calls[0][0]).toMatchObject({
+      provider: "enterprise",
+      email: "alice@acme.com",
+      imapHost: "imap.acme.com",
+      webmailUrl: "https://mail.acme.com",
+    });
   });
 
   it("提交账户表单时密码输入立即清空且以新增 id=null 调用 upsertMailAccount", async () => {

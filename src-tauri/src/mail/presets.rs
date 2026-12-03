@@ -11,9 +11,6 @@ pub const MIN_FETCH_LIMIT: u32 = 10;
 /// 每账号拉取条数上限
 pub const MAX_FETCH_LIMIT: u32 = 50;
 
-/// 企业邮箱默认推荐 IMAP 主机
-pub const DEFAULT_ENTERPRISE_HOST: &str = "mail.yunda-tec.com";
-
 /// 客户端标识名称（RFC 2971 ID 命令使用）
 pub const CLIENT_ID_NAME: &str = "Deck Pane";
 
@@ -112,10 +109,10 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
         ProviderPreset {
             provider_id: "enterprise",
             label: "企业邮箱",
-            imap_host: DEFAULT_ENTERPRISE_HOST,
+            imap_host: "",
             imap_port: 993,
             tls_mode: TlsMode::Ssl,
-            webmail_url: "https://mail.yunda-tec.com",
+            webmail_url: "",
             color_hex: "#0f766e",
             send_imap_id: false,
             supports_oauth: false,
@@ -151,12 +148,26 @@ pub fn preset_for(provider_id: &str) -> ProviderPreset {
         })
 }
 
-/// 解析最终写入数据库的 Webmail 地址：自定义优先，其次服务商默认，最后回退企业邮箱
+/// 解析最终写入数据库的 Webmail 地址：自定义优先，其次服务商默认（企业邮箱支持按邮箱域名推断）
 pub fn resolve_webmail_url(provider_id: &str, custom: Option<&str>) -> String {
     if let Some(url) = custom.map(str::trim).filter(|value| !value.is_empty()) {
         return url.to_string();
     }
     preset_for(provider_id).webmail_url.to_string()
+}
+
+/// 从邮箱地址后缀推断企业 Webmail 入口（如 `ops@example.com` -> `https://mail.example.com`）
+pub fn infer_webmail_url_from_email(email: &str) -> Option<String> {
+    let trimmed = email.trim();
+    let (_, domain) = trimmed.split_once('@')?;
+    let domain = domain.trim().to_ascii_lowercase();
+    if domain.is_empty()
+        || !domain.contains('.')
+        || domain.chars().any(|ch| ch.is_whitespace() || ch == '/')
+    {
+        return None;
+    }
+    Some(format!("https://mail.{domain}"))
 }
 
 /// 将每账号拉取条数规范化到 10~50 区间（缺省 25）
@@ -254,21 +265,23 @@ mod tests {
     }
 
     #[test]
-    fn enterprise_preset_defaults_to_yunda_te_custom_host_and_webmail() {
+    fn enterprise_preset_does_not_hardcode_host_and_supports_custom_values() {
         let preset = preset_for("enterprise");
-        assert_eq!(preset.imap_host, DEFAULT_ENTERPRISE_HOST);
+        assert_eq!(preset.imap_host, "");
         assert_eq!(preset.imap_port, 993);
-        assert_eq!(preset.webmail_url, "https://mail.yunda-tec.com");
+        assert_eq!(preset.webmail_url, "");
 
-        // 自定义主机与 Webmail 必须覆盖默认值
+        // 自定义主机与 Webmail 必须原样保留
         assert_eq!(
             resolve_webmail_url("enterprise", Some("https://mail.example.com")),
             "https://mail.example.com"
         );
+        assert_eq!(resolve_webmail_url("enterprise", Some("   ")), "");
         assert_eq!(
-            resolve_webmail_url("enterprise", Some("   ")),
-            "https://mail.yunda-tec.com"
+            infer_webmail_url_from_email("ops@example.com").as_deref(),
+            Some("https://mail.example.com")
         );
+        assert_eq!(infer_webmail_url_from_email("invalid-email"), None);
     }
 
     #[test]
@@ -285,7 +298,7 @@ mod tests {
     fn unknown_provider_falls_back_to_enterprise_preset() {
         let preset = preset_for("unknown-mailbox");
         assert_eq!(preset.provider_id, "enterprise");
-        assert_eq!(preset.imap_host, DEFAULT_ENTERPRISE_HOST);
+        assert_eq!(preset.imap_host, "");
     }
 
     #[test]

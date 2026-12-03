@@ -734,7 +734,8 @@ pub fn upsert_mail_account(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| preset.imap_host.to_string());
+        .or_else(|| (!preset.imap_host.is_empty()).then(|| preset.imap_host.to_string()))
+        .ok_or_else(|| "请填写企业邮箱的 IMAP 主机地址（如 mail.company.com）".to_string())?;
     let imap_port = input
         .imap_port
         .filter(|port| *port > 0)
@@ -745,8 +746,15 @@ pub fn upsert_mail_account(
         } else {
             "password".to_string()
         };
-    let webmail_url =
-        presets::resolve_webmail_url(preset.provider_id, input.webmail_url.as_deref());
+    let webmail_url = {
+        let resolved =
+            presets::resolve_webmail_url(preset.provider_id, input.webmail_url.as_deref());
+        if resolved.is_empty() && preset.provider_id == "enterprise" {
+            presets::infer_webmail_url_from_email(&email).unwrap_or_default()
+        } else {
+            resolved
+        }
+    };
     let color = input
         .color
         .as_deref()
@@ -889,7 +897,8 @@ pub async fn test_mail_connection(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| preset.imap_host.to_string());
+            .or_else(|| (!preset.imap_host.is_empty()).then(|| preset.imap_host.to_string()))
+            .ok_or_else(|| "请先填写企业邮箱的 IMAP 主机地址（如 mail.company.com）".to_string())?;
         let port = draft
             .imap_port
             .filter(|port| *port > 0)

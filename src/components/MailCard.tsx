@@ -81,10 +81,10 @@ const PROVIDER_PRESETS: Record<
   },
   enterprise: {
     label: "企业邮箱",
-    host: "mail.yunda-tec.com",
+    host: "",
     port: 993,
     tlsMode: "ssl",
-    webmailUrl: "https://mail.yunda-tec.com",
+    webmailUrl: "",
     color: "#2563eb",
   },
   gmail: {
@@ -347,6 +347,11 @@ function readMailCardConfig(card: CardInstance): MailCardConfig {
         ? rawAutoSync
         : DEFAULT_AUTO_SYNC_MINUTES,
   };
+}
+
+function inferWebmailFromEmail(email: string): string {
+  const match = /^[^@\s]+@([a-z0-9.-]+\.[a-z]{2,})$/i.exec(email.trim());
+  return match ? `https://mail.${match[1].toLowerCase()}` : "";
 }
 
 /** 新建账户表单默认值 */
@@ -842,6 +847,12 @@ export function MailCard({
       return;
     }
     const preset = PROVIDER_PRESETS[draft.provider];
+    const resolvedHost = draft.imapHost.trim() || preset.host;
+    if (!resolvedHost) {
+      setFormTip(null);
+      setFormError("请填写企业邮箱的 IMAP 主机地址（如 mail.company.com）");
+      return;
+    }
     // 敏感字段先取快照再立即清空 state，绝不回显、绝不写入日志或提示文案
     const secretCandidate = draft.secret;
     const clientSecretCandidate = draft.oauthClientSecret;
@@ -856,14 +867,14 @@ export function MailCard({
         label: draft.label.trim() || email,
         email,
         username: email,
-        imapHost: draft.imapHost.trim() || preset.host,
+        imapHost: resolvedHost,
         imapPort:
           Number.isFinite(draft.imapPort) && draft.imapPort > 0
             ? Math.round(draft.imapPort)
             : preset.port,
         tlsMode: draft.tlsMode,
         authType: draft.authType,
-        webmailUrl: draft.webmailUrl.trim() || preset.webmailUrl,
+        webmailUrl: draft.webmailUrl.trim() || preset.webmailUrl || inferWebmailFromEmail(email),
         color: draft.color,
         enabled: draft.enabled,
         secret: secretCandidate ? secretCandidate : null,
@@ -895,6 +906,11 @@ export function MailCard({
     if (testDraft && !secretCandidate) {
       setFormTip(null);
       setFormError("请先填写密码 / 授权码，或保存账号后再测试连接");
+      return;
+    }
+    if (testDraft && !(draft.imapHost.trim() || PROVIDER_PRESETS[draft.provider].host)) {
+      setFormTip(null);
+      setFormError("请先填写企业邮箱的 IMAP 主机地址再测试连接");
       return;
     }
     setTestBusy(true);
@@ -1688,6 +1704,7 @@ export function MailCard({
                         <input
                           type="text"
                           data-testid="mail-imap-host"
+                          placeholder="例如 imap.company.com 或 mail.company.com"
                           value={draft.imapHost}
                           onChange={(event) =>
                             setDraft((previous) => ({
@@ -1737,6 +1754,7 @@ export function MailCard({
                         <input
                           type="text"
                           data-testid="mail-webmail-url"
+                          placeholder="可选，例如 https://mail.company.com（留空按域名推断）"
                           value={draft.webmailUrl}
                           onChange={(event) =>
                             setDraft((previous) => ({
