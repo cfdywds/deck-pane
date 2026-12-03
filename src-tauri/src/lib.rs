@@ -403,6 +403,11 @@ pub fn run() {
             }
 
             let settings = commands::load_settings_from_paths(&paths).unwrap_or_default();
+            if let Some(state_ref) = app.try_state::<AppState>() {
+                if let Ok(mut guard) = state_ref.privacy.lock() {
+                    guard.set_base_timeout(settings.privacy.auto_lock_minutes);
+                }
+            }
             let notes = NotesStore::open(&paths.notes_dir, &paths.db_file)?;
             let clipboard = ClipboardDb::open(&paths.db_file)?;
             let mail_db = MailDb::open(&paths.db_file)?;
@@ -552,8 +557,10 @@ pub fn run() {
             commands::privacy_status,
             commands::privacy_touch,
             commands::privacy_lock,
-            commands::privacy_unlock,
             commands::privacy_unlock_with_hello,
+            commands::privacy_unlock_with_master_password,
+            commands::privacy_lock_all,
+            commands::privacy_set_options,
             commands::privacy_set_timeout,
             commands::set_desktop_icons_hidden,
             commands::restore_desktop_icons_if_dirty,

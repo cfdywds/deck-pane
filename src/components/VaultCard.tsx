@@ -332,7 +332,9 @@ export function VaultCard({
             title="密钥保险箱"
             busy={privacy.busy}
             error={privacy.error}
-            onUnlock={() => void privacy.unlock()}
+            needPassword={privacy.needPassword}
+        onUnlock={() => void privacy.unlock()}
+        onUnlockWithPassword={(pw) => privacy.unlock(pw)}
           />
         ) : locked ? (
           <form

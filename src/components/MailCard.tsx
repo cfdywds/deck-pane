@@ -1189,7 +1189,9 @@ export function MailCard({
           title="邮箱"
           busy={privacy.busy}
           error={privacy.error}
-          onUnlock={() => void privacy.unlock()}
+          needPassword={privacy.needPassword}
+        onUnlock={() => void privacy.unlock()}
+        onUnlockWithPassword={(pw) => privacy.unlock(pw)}
         />
       );
     }

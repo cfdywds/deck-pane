@@ -23,6 +23,7 @@ import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
 import { resolveAvailableThemes } from "./themeEngine";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
+import { privacyLockAll } from "./ipc";
 import type { CardInstance } from "./types";
 import type { DesktopRect } from "./types";
 import type { DockSettings } from "./types";
@@ -396,6 +397,27 @@ export function useCardWorkspace({
   const activeTheme = useMemo<LoadedTheme>(() => {
     return resolveActiveTheme(availableThemes, settings.themeId);
   }, [availableThemes, settings.themeId]);
+
+  // 失焦即锁：切到其他窗口时立即锁定全部私密领域（后端惰性过期是兜底）
+  useEffect(() => {
+    if (!settings.privacy?.lockOnBlur) {
+      return;
+    }
+    const lockAll = () => {
+      void privacyLockAll();
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        lockAll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", lockAll);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", lockAll);
+    };
+  }, [settings.privacy?.lockOnBlur]);
 
   useEffect(() => {
     applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {

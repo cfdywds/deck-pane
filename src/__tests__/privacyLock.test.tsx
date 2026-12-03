@@ -19,6 +19,7 @@ const unlockedSnapshot: PrivacySnapshot = {
 const ipcMocks = vi.hoisted(() => ({
   privacyStatus: vi.fn(),
   privacyUnlockWithHello: vi.fn(),
+  privacyUnlockWithMasterPassword: vi.fn(),
   privacyLock: vi.fn(),
   privacyTouch: vi.fn(),
   listenPrivacyUpdated: vi.fn(),
@@ -35,7 +36,9 @@ function Probe({ domain = "mail" }: { domain?: "vault" | "mail" }) {
         title="邮箱"
         busy={privacy.busy}
         error={privacy.error}
+        needPassword={privacy.needPassword}
         onUnlock={() => void privacy.unlock()}
+        onUnlockWithPassword={(pw) => privacy.unlock(pw)}
       />
     </div>
   );
@@ -44,6 +47,7 @@ function Probe({ domain = "mail" }: { domain?: "vault" | "mail" }) {
 beforeEach(() => {
   ipcMocks.privacyStatus.mockResolvedValue(lockedSnapshot);
   ipcMocks.privacyUnlockWithHello.mockResolvedValue(unlockedSnapshot);
+  ipcMocks.privacyUnlockWithMasterPassword.mockResolvedValue(unlockedSnapshot);
   ipcMocks.privacyLock.mockResolvedValue(lockedSnapshot);
   ipcMocks.privacyTouch.mockResolvedValue(lockedSnapshot);
   ipcMocks.listenPrivacyUpdated.mockResolvedValue(() => undefined);
@@ -107,6 +111,29 @@ describe("usePrivacyLock", () => {
       expect(screen.getByTestId("locked-flag")).toHaveTextContent("open");
     });
     expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("mail");
+  });
+
+  it("Hello 不可用时切换到主密码输入并可用主密码解锁", async () => {
+    ipcMocks.privacyUnlockWithHello.mockRejectedValue(
+      new Error("hello_unavailable:DeviceNotPresent"),
+    );
+    render(<Probe />);
+    expect(await screen.findByTestId("locked-flag")).toHaveTextContent("locked");
+
+    fireEvent.click(screen.getByTestId("privacy-unlock-button"));
+    const input = await screen.findByTestId("privacy-password-input");
+    fireEvent.change(input, { target: { value: "master-pass" } });
+    fireEvent.click(screen.getByTestId("privacy-password-submit"));
+
+    await vi.waitFor(() => {
+      expect(ipcMocks.privacyUnlockWithMasterPassword).toHaveBeenCalledWith(
+        "mail",
+        "master-pass",
+      );
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("locked-flag")).toHaveTextContent("open");
+    });
   });
 
   it("订阅 state:privacy-updated 并清理监听", async () => {

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { CardInstance, PrivacyDomain, PrivacySnapshot } from "./types";
+import type { CardInstance, PrivacyDomain, PrivacySettings, PrivacySnapshot } from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -728,9 +728,31 @@ export function privacyUnlockWithHello(
   });
 }
 
-/** 私密门禁：解锁（校验因子在宿主侧完成） */
-export function privacyUnlock(domain: PrivacyDomain): Promise<PrivacySnapshot> {
-  return safeInvoke("privacy_unlock", { domain }, () => emptyPrivacySnapshot());
+/** 私密门禁：立即锁定全部领域 */
+export function privacyLockAll(): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_lock_all", undefined, () => emptyPrivacySnapshot());
+}
+
+/** 私密门禁：用主密码解锁（复用保险箱校验） */
+export function privacyUnlockWithMasterPassword(
+  domain: PrivacyDomain,
+  password: string,
+): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_unlock_with_master_password", { domain, password }, () => {
+    throw new Error("master_password_invalid:预览环境不可用");
+  });
+}
+
+/** 私密门禁：保存失焦即锁与 Hello 开关 */
+export function privacySetOptions(
+  lockOnBlur: boolean,
+  helloEnabled: boolean,
+): Promise<PrivacySettings> {
+  return safeInvoke("privacy_set_options", { lockOnBlur, helloEnabled }, () => ({
+    autoLockMinutes: 5,
+    lockOnBlur,
+    helloEnabled,
+  }));
 }
 
 /** 私密门禁：设置自动锁超时（分钟，0 表示不自动锁） */

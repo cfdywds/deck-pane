@@ -102,6 +102,28 @@ impl Default for OrbPositionData {
 }
 
 /// 应用全局设置数据结构（与前端 DockSettings 契约保持一致）
+/// 私密门禁设置（与前端 DockSettings.privacy 契约一致）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PrivacySettingsData {
+    /// 自动锁超时（分钟），0 表示不自动锁
+    pub auto_lock_minutes: u32,
+    /// 失焦/切走即锁
+    pub lock_on_blur: bool,
+    /// 是否启用 Windows Hello
+    pub hello_enabled: bool,
+}
+
+impl Default for PrivacySettingsData {
+    fn default() -> Self {
+        Self {
+            auto_lock_minutes: 5,
+            lock_on_blur: false,
+            hello_enabled: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
@@ -118,6 +140,7 @@ pub struct DockSettingsData {
     pub orb_position: OrbPositionData,
     pub hotkeys: HotkeyConfig,
     pub enabled_plugins: Vec<String>,
+    pub privacy: PrivacySettingsData,
 }
 
 impl Default for DockSettingsData {
@@ -134,6 +157,7 @@ impl Default for DockSettingsData {
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             hotkeys: HotkeyConfig::default(),
+            privacy: PrivacySettingsData::default(),
             enabled_plugins: vec![
                 "builtin.themes".to_string(),
                 "builtin.clipboard".to_string(),
@@ -1628,26 +1652,6 @@ pub fn privacy_lock(
     Ok(snapshot)
 }
 
-/// 解锁指定领域（校验因子在调用方完成：Hello 或主密码）
-#[tauri::command]
-pub fn privacy_unlock(
-    app: AppHandle,
-    domain: String,
-    state: State<'_, AppState>,
-) -> Result<PrivacySnapshot, String> {
-    let target = PrivacyDomain::parse(&domain)?;
-    let snapshot = {
-        let mut guard = state
-            .privacy
-            .lock()
-            .map_err(|_| "隐私状态锁已损坏".to_string())?;
-        guard.unlock(target, now_secs());
-        guard.snapshot(now_secs())
-    };
-    broadcast_privacy(&app, &state);
-    Ok(snapshot)
-}
-
 /// 通过 Windows Hello 解锁私密领域（设备不可用时返回 hello_unavailable 前缀，由前端降级）
 #[tauri::command]
 pub fn privacy_unlock_with_hello(
@@ -1660,6 +1664,13 @@ pub fn privacy_unlock_with_hello(
     };
 
     let target = PrivacyDomain::parse(&domain)?;
+    // 设置里关掉 Hello 后，前端应直接走主密码
+    let hello_enabled = load_settings_from_paths(&state.paths)
+        .map(|settings| settings.privacy.hello_enabled)
+        .unwrap_or(true);
+    if !hello_enabled {
+        return Err("hello_unavailable:DisabledByUser".to_string());
+    }
     let available = availability();
     if available != HelloAvailability::Available {
         return Err(format!("hello_unavailable:{available:?}"));
@@ -1680,6 +1691,68 @@ pub fn privacy_unlock_with_hello(
         Ok(outcome) => Err(format!("hello_denied:{outcome:?}")),
         Err(err) => Err(format!("hello_error:{err}")),
     }
+}
+/// 立即锁定全部私密领域
+#[tauri::command]
+pub fn privacy_lock_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.lock_all();
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
+
+/// 用主密码解锁（复用保险箱校验：无主密码库直接通过，有主密码库校验 KDF）
+#[tauri::command]
+pub fn privacy_unlock_with_master_password(
+    app: AppHandle,
+    domain: String,
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let target = PrivacyDomain::parse(&domain)?;
+    if password.trim().is_empty() {
+        return Err("master_password_invalid:密码不能为空".to_string());
+    }
+    let verified =
+        state.unlock_vault_inner(None).is_ok() || state.unlock_vault_inner(Some(password)).is_ok();
+    if !verified {
+        return Err("master_password_invalid:主密码错误".to_string());
+    }
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.unlock(target, now_secs());
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
+
+/// 保存私密门禁选项（失焦即锁 / Hello 开关）
+#[tauri::command]
+pub fn privacy_set_options(
+    app: AppHandle,
+    lock_on_blur: bool,
+    hello_enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<PrivacySettingsData, String> {
+    let mut settings = load_settings_from_paths(&state.paths).unwrap_or_default();
+    settings.privacy.lock_on_blur = lock_on_blur;
+    settings.privacy.hello_enabled = hello_enabled;
+    save_settings_to_paths(&state.paths, &settings)?;
+    let _ = app.emit("state:privacy-updated", ());
+    Ok(settings.privacy)
 }
 /// 设置自动锁超时（分钟，0 表示不自动锁）
 #[tauri::command]

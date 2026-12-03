@@ -17,6 +17,7 @@ import { toggleDrawer } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
 import { applyThemeTokens } from "../shared/themeEngine";
+import { privacySetOptions, privacySetTimeout } from "../shared/ipc";
 import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
 import { resolveActiveTheme } from "../shared/themeEngine";
@@ -32,7 +33,9 @@ type SettingsTabId =
   | "hotkeys"
   | "themes"
   | "plugins"
-  | "data";
+  | "data"
+  | "privacy"
+  | "privacy";
 
 type HotkeyField = keyof HotkeyConfig;
 
@@ -49,6 +52,7 @@ const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: "themes", label: "主题与外观" },
   { id: "plugins", label: "插件管理" },
   { id: "data", label: "数据与备份" },
+    { id: "privacy", label: "隐私与安全" },
 ];
 
 const EDGE_OPTIONS: Array<{ id: DockEdge; label: string }> = [
@@ -1044,6 +1048,97 @@ export function SettingsApp({
                 })}
               </div>
             )}
+          </section>
+        )}
+
+        {activeTab === "privacy" && (
+          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold">隐私与安全</h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                密钥保险箱与邮箱聚合在锁定时不挂载正文，解锁优先使用 Windows Hello
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-slate-700">自动锁超时</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[0, 1, 3, 5, 10, 15].map((minutes) => {
+                  const active = settings.privacy.autoLockMinutes === minutes;
+                  return (
+                    <button
+                      key={minutes}
+                      type="button"
+                      onClick={() => {
+                        void updateAndSaveSettings({
+                          ...settings,
+                          privacy: { ...settings.privacy, autoLockMinutes: minutes },
+                        });
+                        void privacySetTimeout("vault", minutes);
+                        void privacySetTimeout("mail", minutes);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                        active
+                          ? "border-blue-600 bg-blue-50 text-blue-700 font-medium"
+                          : "border-slate-200 text-slate-600 hover:border-blue-300"
+                      }`}
+                    >
+                      {minutes === 0 ? "不自动锁" : `${minutes} 分钟`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2">
+              <span className="min-w-0">
+                <span className="block text-xs font-medium text-slate-700">失焦即锁</span>
+                <span className="block text-[10px] text-slate-500">
+                  切到其他窗口后立刻锁定，回来需要重新验证
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.privacy.lockOnBlur}
+                onChange={(e) => {
+                  const next = {
+                    ...settings,
+                    privacy: { ...settings.privacy, lockOnBlur: e.target.checked },
+                  };
+                  void updateAndSaveSettings(next);
+                  void privacySetOptions(
+                    e.target.checked,
+                    settings.privacy.helloEnabled,
+                  );
+                }}
+                className="w-4 h-4 shrink-0"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2">
+              <span className="min-w-0">
+                <span className="block text-xs font-medium text-slate-700">启用 Windows Hello</span>
+                <span className="block text-[10px] text-slate-500">
+                  关闭后仅保留主密码解锁
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.privacy.helloEnabled}
+                onChange={(e) => {
+                  const next = {
+                    ...settings,
+                    privacy: { ...settings.privacy, helloEnabled: e.target.checked },
+                  };
+                  void updateAndSaveSettings(next);
+                  void privacySetOptions(
+                    settings.privacy.lockOnBlur,
+                    e.target.checked,
+                  );
+                }}
+                className="w-4 h-4 shrink-0"
+              />
+            </label>
           </section>
         )}
 

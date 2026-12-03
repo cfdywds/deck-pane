@@ -177,6 +177,13 @@ impl PrivacyState {
         normalized
     }
 
+    /// 应用全局默认超时（启动时按设置初始化两个领域）
+    pub fn set_base_timeout(&mut self, minutes: u32) {
+        let normalized = normalize_timeout(minutes);
+        self.vault.timeout_minutes = normalized;
+        self.mail.timeout_minutes = normalized;
+    }
+
     /// 读取超时
     pub fn timeout(&self, domain: PrivacyDomain) -> u32 {
         self.domain(domain).timeout_minutes
