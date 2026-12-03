@@ -3,5 +3,6 @@ pub mod acrylic;
 pub mod desktop_layer;
 pub mod edge_handle;
 pub mod foreground_hook;
+pub mod hello;
 pub mod hotkeys;
 pub mod shell_ops;

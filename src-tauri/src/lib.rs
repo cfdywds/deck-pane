@@ -553,6 +553,7 @@ pub fn run() {
             commands::privacy_touch,
             commands::privacy_lock,
             commands::privacy_unlock,
+            commands::privacy_unlock_with_hello,
             commands::privacy_set_timeout,
             commands::set_desktop_icons_hidden,
             commands::restore_desktop_icons_if_dirty,

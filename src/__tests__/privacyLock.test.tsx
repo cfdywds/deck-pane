@@ -18,7 +18,7 @@ const unlockedSnapshot: PrivacySnapshot = {
 
 const ipcMocks = vi.hoisted(() => ({
   privacyStatus: vi.fn(),
-  privacyUnlock: vi.fn(),
+  privacyUnlockWithHello: vi.fn(),
   privacyLock: vi.fn(),
   privacyTouch: vi.fn(),
   listenPrivacyUpdated: vi.fn(),
@@ -43,7 +43,7 @@ function Probe({ domain = "mail" }: { domain?: "vault" | "mail" }) {
 
 beforeEach(() => {
   ipcMocks.privacyStatus.mockResolvedValue(lockedSnapshot);
-  ipcMocks.privacyUnlock.mockResolvedValue(unlockedSnapshot);
+  ipcMocks.privacyUnlockWithHello.mockResolvedValue(unlockedSnapshot);
   ipcMocks.privacyLock.mockResolvedValue(lockedSnapshot);
   ipcMocks.privacyTouch.mockResolvedValue(lockedSnapshot);
   ipcMocks.listenPrivacyUpdated.mockResolvedValue(() => undefined);
@@ -106,7 +106,7 @@ describe("usePrivacyLock", () => {
     await vi.waitFor(() => {
       expect(screen.getByTestId("locked-flag")).toHaveTextContent("open");
     });
-    expect(ipcMocks.privacyUnlock).toHaveBeenCalledWith("mail");
+    expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("mail");
   });
 
   it("订阅 state:privacy-updated 并清理监听", async () => {

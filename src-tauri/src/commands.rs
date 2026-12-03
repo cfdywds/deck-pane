@@ -1648,6 +1648,39 @@ pub fn privacy_unlock(
     Ok(snapshot)
 }
 
+/// 通过 Windows Hello 解锁私密领域（设备不可用时返回 hello_unavailable 前缀，由前端降级）
+#[tauri::command]
+pub fn privacy_unlock_with_hello(
+    app: AppHandle,
+    domain: String,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    use crate::win32::hello::{
+        availability, request_verification, HelloAvailability, HelloOutcome,
+    };
+
+    let target = PrivacyDomain::parse(&domain)?;
+    let available = availability();
+    if available != HelloAvailability::Available {
+        return Err(format!("hello_unavailable:{available:?}"));
+    }
+    match request_verification("解锁 Tool-Dock 私密内容") {
+        Ok(HelloOutcome::Verified) => {
+            let snapshot = {
+                let mut guard = state
+                    .privacy
+                    .lock()
+                    .map_err(|_| "隐私状态锁已损坏".to_string())?;
+                guard.unlock(target, now_secs());
+                guard.snapshot(now_secs())
+            };
+            broadcast_privacy(&app, &state);
+            Ok(snapshot)
+        }
+        Ok(outcome) => Err(format!("hello_denied:{outcome:?}")),
+        Err(err) => Err(format!("hello_error:{err}")),
+    }
+}
 /// 设置自动锁超时（分钟，0 表示不自动锁）
 #[tauri::command]
 pub fn privacy_set_timeout(

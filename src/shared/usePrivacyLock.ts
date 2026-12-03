@@ -5,7 +5,7 @@ import {
   privacyLock,
   privacyStatus,
   privacyTouch,
-  privacyUnlock,
+  privacyUnlockWithHello,
 } from "./ipc";
 import type { PrivacyDomain, PrivacySnapshot } from "./types";
 
@@ -22,6 +22,24 @@ export function isDomainLocked(
     return true;
   }
   return Date.now() / 1000 >= state.unlockedUntil;
+}
+
+/** 把宿主返回的 hello_* 错误码翻译成用户能看懂的提示 */
+export function describeHelloError(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  if (text.includes("hello_unavailable")) {
+    return "此设备未启用 Windows Hello，请等主密码兜底接入后解锁";
+  }
+  if (text.includes("hello_denied:Canceled")) {
+    return "已取消验证";
+  }
+  if (text.includes("hello_denied:RetriesExhausted")) {
+    return "验证失败次数过多，请稍后再试";
+  }
+  if (text.includes("hello_denied")) {
+    return "Windows Hello 验证未通过";
+  }
+  return text;
 }
 
 /**
@@ -72,7 +90,7 @@ export function usePrivacyLock(domain: PrivacyDomain) {
     setBusy(true);
     setError(null);
     try {
-      const next = await privacyUnlock(domain);
+      const next = await privacyUnlockWithHello(domain);
       setSnapshot(next);
       const stillLocked = isDomainLocked(next, domain);
       if (stillLocked) {
@@ -80,7 +98,7 @@ export function usePrivacyLock(domain: PrivacyDomain) {
       }
       return !stillLocked;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeHelloError(err));
       return false;
     } finally {
       setBusy(false);

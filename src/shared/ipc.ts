@@ -719,6 +719,15 @@ export function privacyLock(domain: PrivacyDomain): Promise<PrivacySnapshot> {
   return safeInvoke("privacy_lock", { domain }, () => emptyPrivacySnapshot());
 }
 
+/** 私密门禁：通过 Windows Hello 解锁（失败时返回 hello_* 前缀错误） */
+export function privacyUnlockWithHello(
+  domain: PrivacyDomain,
+): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_unlock_with_hello", { domain }, () => {
+    throw new Error("hello_unavailable:preview");
+  });
+}
+
 /** 私密门禁：解锁（校验因子在宿主侧完成） */
 export function privacyUnlock(domain: PrivacyDomain): Promise<PrivacySnapshot> {
   return safeInvoke("privacy_unlock", { domain }, () => emptyPrivacySnapshot());
