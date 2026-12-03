@@ -1,8 +1,20 @@
 // 规范化数据模型类型定义
+import type { TodoEntryExt } from "./reminderTypes";
 
 export type DockEdge = "top" | "bottom" | "left" | "right";
 export type DockMode = "desktop" | "drawer";
 export type EntryType = "tool" | "file" | "folder" | "url" | "note" | "vault";
+
+/** 待办条目优先级 */
+export type TodoPriority = "high" | "medium" | "low";
+
+/** 待办条目（含提醒扩展字段），持久化在 card.pluginConfig.todos 内 */
+export interface TodoEntry extends TodoEntryExt {
+  id: string;
+  text: string;
+  priority: TodoPriority;
+  done: boolean;
+}
 
 export interface ToolLaunchConfig {
   path: string;

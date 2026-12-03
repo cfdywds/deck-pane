@@ -1941,8 +1941,28 @@ pub fn save_cards(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     save_cards_to_paths(&state.paths, &cards)?;
+    // 写盘成功后按最新卡片数据重建提醒计划表（提醒只从 card.pluginConfig.todos 派生）
+    crate::reminders::rebuild(crate::reminders::notify::items_from_cards(&cards));
     let _ = app.emit("state:cards-updated", &cards);
     Ok(())
+}
+
+/// 预览周期规则的下次触发时间（前端「识别结果确认条」用）
+#[tauri::command]
+pub fn reminder_preview(recurrence: serde_json::Value) -> Result<Option<String>, String> {
+    let parsed: crate::reminders::Recurrence =
+        serde_json::from_value(recurrence).map_err(|e| format!("周期规则格式不正确: {e}"))?;
+    let item = crate::reminders::ReminderItem {
+        card_id: String::new(),
+        entry_id: String::new(),
+        title: String::new(),
+        kind: "recurring".to_string(),
+        remind_at: None,
+        recurrence: Some(parsed),
+        last_done_date: None,
+        snoozed_until: None,
+    };
+    Ok(crate::reminders::next_fire_at(&item, chrono::Local::now()).map(|d| d.to_rfc3339()))
 }
 
 /// 加载桌面布局历史记录

@@ -32,6 +32,12 @@ native-tls = "0.2"
 mail-parser = { version = "1.0.3", features = ["full_encoding"] }
 # Gmail OAuth2 PKCE 使用的 SHA-256 纯 Rust 实现（无 OpenSSL 依赖）
 sha2 = "0.10"
+# 周期提醒的 cron 表达式解析（5 字段：分 时 日 月 周）
+cron = "0.12"
+# 提醒到点的系统通知通道（失败时降级为应用内 reminder:due 事件）
+tauri-plugin-notification = "2"
+# 提醒调度所需的本地时区时间计算（cron 的 API 直接暴露 chrono 类型，必须显式声明）
+chrono = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

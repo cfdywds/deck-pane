@@ -9,6 +9,7 @@ import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
 import type { LayoutHistoryEntry } from "./types";
 import type { PluginManifest } from "./types";
+import type { Recurrence } from "./reminderTypes";
 
 /** 已加载的主题插件资产 */
 export interface LoadedTheme {
@@ -279,6 +280,7 @@ export interface IpcEventMap {
   "state:clipboard-updated": void;
   "state:mail-updated": void;
   "state:privacy-updated": PrivacySnapshot;
+  "reminder:due": ReminderDuePayload;
   "dock:mode-changed": DockMode;
   "hotkey:new-card": void;
   "hotkey:quick-note": void;
@@ -331,6 +333,32 @@ export function loadCards(): Promise<CardInstance[]> {
 /** 保存全部卡片配置并广播同步 */
 export function saveCards(cards: CardInstance[]): Promise<void> {
   return safeInvoke("save_cards", { cards }, () => undefined);
+}
+
+/**
+ * 预览周期规则的下次触发时间（RFC3339 字符串；命令缺席或规则非法时返回 null）
+ *
+ * 线格式说明：前端持久化字段是 `cron` / `everyN: { n, anchor }`，
+ * 后端 `Recurrence` 结构使用 `expr` / 扁平 `n`、`anchor`。
+ * 这里同时带上两套字段，后端 serde 忽略未知字段，任一侧改名都不会静默失效。
+ */
+export function reminderPreview(recurrence: Recurrence): Promise<string | null> {
+  const wire =
+    recurrence.mode === "cron"
+      ? {
+          mode: "cron",
+          cron: recurrence.cron ?? "",
+          expr: recurrence.cron ?? "",
+          time: recurrence.time,
+        }
+      : {
+          mode: "everyN",
+          everyN: recurrence.everyN,
+          n: recurrence.everyN?.n ?? 1,
+          anchor: recurrence.everyN?.anchor ?? "",
+          time: recurrence.time,
+        };
+  return safeInvoke("reminder_preview", { recurrence: wire }, () => null);
 }
 
 /** 加载桌面布局历史记录 */
@@ -785,6 +813,21 @@ export function listenPrivacyUpdated(
   handler: (snapshot: PrivacySnapshot) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("state:privacy-updated", handler);
+}
+
+/** 提醒到点事件载荷（Toast 之外的必达通道） */
+export interface ReminderDuePayload {
+  cardId: string;
+  entryId: string;
+  title: string;
+  firedAt?: string;
+}
+
+/** 订阅提醒到点事件 */
+export function listenReminderDue(
+  handler: (payload: ReminderDuePayload) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("reminder:due", handler);
 }
 
 /** 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头） */

@@ -1,7 +1,8 @@
-// 存储、插件、邮箱与 Win32 桌面双态引擎模块声明
+// 存储、插件、邮箱、提醒调度与 Win32 桌面双态引擎模块声明
 pub mod commands;
 pub mod mail;
 pub mod plugins;
+pub mod reminders;
 pub mod storage;
 pub mod win32;
 
@@ -370,6 +371,8 @@ fn cleanup_on_exit(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        // 提醒到点的系统通知通道（失败由调度器降级为应用内 reminder:due 事件）
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let (paths, bootstrap_file) = resolve_runtime_paths()?;
             let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
@@ -433,6 +436,12 @@ pub fn run() {
             let vault_session = VaultSession::open(&paths.vault_file, None);
             let loaded_plugins = scan_plugins(&paths.plugins_dir);
             let hit_tracker = HitRegionTracker::default();
+
+            // 首次派生提醒计划并启动 30 秒扫描调度器；之后每次 save_cards 都会重建计划表
+            let initial_cards =
+                commands::load_cards_from_paths(&paths).unwrap_or(serde_json::json!([]));
+            crate::reminders::rebuild(crate::reminders::notify::items_from_cards(&initial_cards));
+            crate::reminders::scheduler::start(app.handle().clone());
 
             let state = AppState::new(
                 paths,
@@ -562,6 +571,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::load_cards,
             commands::save_cards,
+            commands::reminder_preview,
             commands::load_layout_history,
             commands::save_layout_history,
             commands::load_settings,

@@ -4,14 +4,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CardContent } from "../components/CardContent";
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { FloatingOrb } from "../components/FloatingOrb";
+import { PageDots } from "../components/PageDots";
+import { TodoSourcesProvider } from "../shared/todoSources";
 import { CardLayerProvider } from "../shared/cardLayer";
-import { isTauriRuntime } from "../shared/ipc";
-import { openSettingsWindow } from "../shared/ipc";
-import { readWallpaperInfo } from "../shared/ipc";
-import { saveSettings } from "../shared/ipc";
-import { updateDesktopHitRects } from "../shared/ipc";
+import { pageLayout, splitterSnap } from "../shared/pagination";
+import {
+  isTauriRuntime,
+  listenReminderDue,
+  openSettingsWindow,
+  readWallpaperInfo,
+  saveSettings,
+  updateDesktopHitRects,
+} from "../shared/ipc";
 import type { HitRect } from "../shared/ipc";
-import type { DockSettings } from "../shared/types";
+import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 import { useNativeFileDrop } from "../shared/useNativeFileDrop";
 
@@ -41,6 +47,20 @@ export function DesktopApp() {
     loadStoredZOrder(),
   );
   const [toastHovered, setToastHovered] = useState(false);
+  // 翻页状态：viewportWidth 与 CardShell 的坐标基准保持一致（真实窗口宽度）
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    Math.max(window.innerWidth, 320),
+  );
+  const [page, setPage] = useState(0);
+  const lastFlipRef = useRef(0);
+
+  // 窗口尺寸变化时同步页宽基准（翻页为纯视图层，不触碰卡片坐标）
+  useEffect(() => {
+    const syncViewportWidth = () =>
+      setViewportWidth(Math.max(window.innerWidth, 320));
+    window.addEventListener("resize", syncViewportWidth);
+    return () => window.removeEventListener("resize", syncViewportWidth);
+  }, []);
 
   const getDesktopViewport = useCallback(
     () => ({
@@ -213,6 +233,142 @@ export function DesktopApp() {
   const visibleCards = allCardsHidden ? [] : cards.filter((c) => !c.hidden);
   const hiddenCards = cards.filter((c) => c.hidden);
 
+  // 翻页几何：桌面整理卡占据左栏固定区，其右侧按页宽平移（卡片坐标零迁移）
+  const organizerCard = visibleCards.find(
+    (card) => card.pluginTypeId === "desktop-organizer",
+  );
+  const paneLeftPx = organizerCard
+    ? organizerCard.desktopLayout.xPct * viewportWidth +
+      organizerCard.desktopLayout.width
+    : 0;
+  const pageWidthPx = Math.max(320, viewportWidth - paneLeftPx);
+  const contentRightPx = visibleCards.reduce(
+    (max, card) =>
+      Math.max(
+        max,
+        card.desktopLayout.xPct * viewportWidth + card.desktopLayout.width,
+      ),
+    0,
+  );
+  const pagedLayout = useMemo(
+    () =>
+      organizerCard
+        ? pageLayout({
+            paneLeftPx,
+            paneRightPx: viewportWidth,
+            pageWidthPx,
+            contentRightPx,
+          })
+        : { pageCount: 1, offsetFor: () => 0 },
+    [contentRightPx, organizerCard, pageWidthPx, paneLeftPx, viewportWidth],
+  );
+  const currentPage = Math.min(page, pagedLayout.pageCount - 1);
+  // 完全落在左栏固定区内的卡片不参与平移（桌面整理卡本身即为左栏）
+  const fixedCardIds = new Set(
+    visibleCards
+      .filter(
+        (card) =>
+          paneLeftPx > 0 &&
+          card.desktopLayout.xPct * viewportWidth + card.desktopLayout.width <=
+            paneLeftPx,
+      )
+      .map((card) => card.id),
+  );
+  const fixedCards = visibleCards.filter((card) => fixedCardIds.has(card.id));
+  const pagedCards = visibleCards.filter((card) => !fixedCardIds.has(card.id));
+
+  // 拖拽落点夹取：卡片不得进入左栏固定区，中心点压在页缝时向原侧推开
+  const handlePagedUpdateLayout = useCallback(
+    (cardId: string, layout: DesktopRect, persist: boolean) => {
+      if (!organizerCard || cardId === organizerCard.id) {
+        handleUpdateLayout(cardId, layout, persist);
+        return;
+      }
+      const source = cards.find((card) => card.id === cardId);
+      // 仅拖拽时做骑缝吸附；缩放手柄改变的是尺寸，吸附会让卡片横向跳动
+      const resizing =
+        source !== undefined &&
+        (source.desktopLayout.width !== layout.width ||
+          source.desktopLayout.height !== layout.height);
+      const centerX = layout.xPct * viewportWidth + layout.width / 2;
+      const snappedCenter = resizing
+        ? centerX
+        : splitterSnap(centerX, pageWidthPx);
+      const nextX = Math.max(paneLeftPx, snappedCenter - layout.width / 2);
+      const nextXPct = Number((nextX / viewportWidth).toFixed(4));
+      if (nextXPct === layout.xPct) {
+        handleUpdateLayout(cardId, layout, persist);
+        return;
+      }
+      handleUpdateLayout(cardId, { ...layout, xPct: nextXPct }, persist);
+    },
+    [
+      cards,
+      handleUpdateLayout,
+      organizerCard,
+      paneLeftPx,
+      pageWidthPx,
+      viewportWidth,
+    ],
+  );
+
+  // 页数收缩后把页码状态归一，避免卡片/整理卡变动后跳回旧页
+  useEffect(() => {
+    setPage((prev) => Math.min(prev, pagedLayout.pageCount - 1));
+  }, [pagedLayout.pageCount]);
+
+  // 滚轮横向阈值 40px + 400ms 冷却，避免触控板一次滑动连翻多页
+  useEffect(() => {
+    const pageCount = pagedLayout.pageCount;
+    if (pageCount <= 1) {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaX) <= 40) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastFlipRef.current < 400) {
+        return;
+      }
+      lastFlipRef.current = now;
+      setPage((prev) =>
+        Math.min(pageCount - 1, Math.max(0, prev + Math.sign(event.deltaX))),
+      );
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (event.key === "PageDown") {
+        setPage((prev) => Math.min(pageCount - 1, prev + 1));
+      } else if (event.key === "PageUp") {
+        setPage((prev) => Math.max(0, prev - 1));
+      }
+    };
+    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pagedLayout.pageCount]);
+
+  // 翻页动画（220ms）结束后重算穿透命中矩形，避免过渡中间位置被固化
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      reportHitRects();
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [currentPage, reportHitRects]);
+
   // 计算每张桌面卡片当前层级栈（[20 .. 65]，严格低于悬浮球 70 与弹窗 80）
   const resolvedZOrder = useMemo(() => {
     const existingSet = new Set(cards.map((c) => c.id));
@@ -288,28 +444,86 @@ export function DesktopApp() {
     };
   }, [bringToFront, resolvedZOrder]);
 
+  /** 跨卡写回：提醒卡编辑其他卡片的待办时，按来源卡片 id 更新 */
+  const handlePatchCard = useCallback(
+    (cardId: string, todos: unknown[]) => {
+      const target = cards.find((c) => c.id === cardId);
+      if (!target) {
+        return;
+      }
+      handleUpdateCard({
+        ...target,
+        pluginConfig: { ...(target.pluginConfig ?? {}), todos },
+      } as CardInstance);
+    },
+    [cards, handleUpdateCard],
+  );
+
+  // 提醒到点：应用内可见兜底（Toast 失败或被系统静音时仍能看到）
+  const [reminderFlash, setReminderFlash] = useState<{ title: string } | null>(null);
+  useEffect(() => {
+    const unlisten = listenReminderDue((payload) => {
+      setReminderFlash({ title: payload.title });
+      window.setTimeout(() => setReminderFlash(null), 8000);
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const renderDesktopCard = (card: CardInstance) => (
+    <CardContent
+      key={card.id}
+      card={card}
+      plugins={plugins}
+      enabledPluginIds={settings.enabledPlugins}
+      dockEdge={settings.dockEdge}
+      themeTokens={activeTheme.tokens}
+      layoutLocked={settings.layoutLocked}
+      onUpdateCard={handleUpdateCard}
+      onPatchCard={handlePatchCard}
+      onUpdateLayout={handlePagedUpdateLayout}
+      onDeleteCard={handleDeleteCard}
+    />
+  );
+
   return (
     <main
       ref={canvasRef}
       data-window="desktop"
       className="relative w-screen h-screen overflow-hidden bg-transparent select-none"
     >
-      <CardLayerProvider value={cardLayerValue}>
-        {visibleCards.map((card) => (
-          <CardContent
-            key={card.id}
-            card={card}
-            plugins={plugins}
-            enabledPluginIds={settings.enabledPlugins}
-            dockEdge={settings.dockEdge}
-            themeTokens={activeTheme.tokens}
-            layoutLocked={settings.layoutLocked}
-            onUpdateCard={handleUpdateCard}
-            onUpdateLayout={handleUpdateLayout}
-            onDeleteCard={handleDeleteCard}
-          />
-        ))}
+      <TodoSourcesProvider cards={cards}>
+        <CardLayerProvider value={cardLayerValue}>
+        {fixedCards.map(renderDesktopCard)}
+        {/* 右侧视口容器：仅做整页平移，左栏固定区卡片留在容器外 */}
+        <div
+          data-testid="desktop-paged-layer"
+          style={{
+            position: "absolute",
+            inset: 0,
+            transform: `translateX(${pagedLayout.offsetFor(currentPage)}px)`,
+            transition: "transform 220ms ease-out",
+          }}
+        >
+          {pagedCards.map(renderDesktopCard)}
+        </div>
       </CardLayerProvider>
+        </TodoSourcesProvider>
+
+      {reminderFlash && (
+        <div
+          data-testid="reminder-flash"
+          data-hit-region="modal"
+          onClick={() => setReminderFlash(null)}
+          style={{ borderColor: "var(--td-accent)", color: "var(--td-text-primary)" }}
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[79] flex items-center gap-2 px-3.5 py-2 rounded-2xl border td-modal-surface shadow-xl text-xs cursor-pointer"
+        >
+          <span aria-hidden>⏰</span>
+          <span className="font-medium">{reminderFlash.title}</span>
+          <span className="text-[var(--td-text-muted)]">到时间了</span>
+        </div>
+      )}
 
       {layoutNotice && (
         <div
@@ -363,6 +577,16 @@ export function DesktopApp() {
               ×
             </button>
           </div>
+        </div>
+      )}
+
+      {organizerCard && pagedLayout.pageCount > 1 && (
+        <div className="fixed bottom-3 left-1/2 z-[68] -translate-x-1/2">
+          <PageDots
+            page={currentPage}
+            pageCount={pagedLayout.pageCount}
+            onJump={setPage}
+          />
         </div>
       )}
 

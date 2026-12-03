@@ -26,6 +26,15 @@
             ]
           }
         }
+      },
+      {
+        "typeId": "reminder-board",
+        "title": "提醒",
+        "description": "按今天 / 明天 / 未来 7 天聚合待办与周期提醒",
+        "entry": "",
+        "rendering": "native",
+        "unique": true,
+        "defaultSize": { "width": 320, "height": 288 }
       }
     ]
   }

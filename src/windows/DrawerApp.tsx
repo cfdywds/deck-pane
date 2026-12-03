@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CardContent } from "../components/CardContent";
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { EdgeDrawerBar } from "../components/EdgeDrawerBar";
+import { PageDots } from "../components/PageDots";
 import { hideDrawer } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { listenHotkeyGlobalSearch } from "../shared/ipc";
@@ -11,8 +12,10 @@ import { openSettingsWindow } from "../shared/ipc";
 import { saveCards } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import { reorderDrawerCards } from "../shared/layoutEngine";
+import { paginateItems } from "../shared/pagination";
 import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
+import { TodoSourcesProvider } from "../shared/todoSources";
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 import { useNativeFileDrop } from "../shared/useNativeFileDrop";
 
@@ -21,6 +24,9 @@ interface DrawerAppProps {
   initialSettings?: DockSettings;
   initialPlugins?: LoadedPlugin[];
 }
+
+/** 抽屉每页卡片数：横向 4 张一排、纵向 2×2，均可在一屏内完整显示 */
+const DRAWER_PAGE_SIZE = 4;
 
 /**
  * 判断卡片是否匹配抽屉顶部搜索关键词
@@ -82,6 +88,7 @@ export function DrawerApp({
   });
 
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
   const [pinned, setPinned] = useState(false);
   const [addEntryCardId, setAddEntryCardId] = useState<string | null>(null);
   const [dragSourceCardId, setDragSourceCardId] = useState<string | null>(null);
@@ -176,6 +183,18 @@ export function DrawerApp({
     }, delayMs);
   };
 
+  /** 跨卡写回：提醒卡编辑其他卡片的待办时，按来源卡片 id 更新 */
+  const handlePatchCard = (cardId: string, todos: unknown[]) => {
+    const target = cards.find((c) => c.id === cardId);
+    if (!target) {
+      return;
+    }
+    handleUpdateCard({
+      ...target,
+      pluginConfig: { ...(target.pluginConfig ?? {}), todos },
+    } as CardInstance);
+  };
+
   const orderedCards = useMemo(() => {
     const keyword = search.trim();
     return [...cards]
@@ -187,6 +206,9 @@ export function DrawerApp({
       .sort((a, b) => a.drawerOrder - b.drawerOrder)
       .filter((c) => matchesSearchQuery(c, keyword));
   }, [cards, search]);
+
+  // 抽屉无左栏固定：按固定容量分页并夹取越界页码
+  const pagedDrawer = paginateItems(orderedCards, page, DRAWER_PAGE_SIZE);
 
   const handleMoveCardInDrawer = useCallback(
     (cardId: string, direction: -1 | 1) => {
@@ -250,11 +272,15 @@ export function DrawerApp({
       }}
       className="h-screen w-screen p-3 rounded-2xl border shadow-2xl flex flex-col gap-2.5 overflow-hidden select-none"
     >
+      <TodoSourcesProvider cards={cards}>
       <EdgeDrawerBar
         search={search}
         pinned={pinned}
         searchInputRef={searchInputRef}
-        onSearchChange={setSearch}
+        onSearchChange={(value) => {
+          setSearch(value);
+          setPage(0);
+        }}
         onTogglePin={() => setPinned((prev) => !prev)}
         onNewCard={() => setGalleryOpen(true)}
         onCycleTheme={handleCycleTheme}
@@ -294,7 +320,7 @@ export function DrawerApp({
             </div>
           </div>
         ) : isHorizontal ? (
-          orderedCards.map((card) => (
+          pagedDrawer.items.map((card) => (
             <div
               key={card.id}
               draggable
@@ -347,7 +373,7 @@ export function DrawerApp({
           ))
         ) : (
           <div className="grid grid-cols-2 gap-2.5 items-start">
-            {orderedCards.map((card) => (
+            {pagedDrawer.items.map((card) => (
               <div
                 key={card.id}
                 draggable
@@ -395,6 +421,7 @@ export function DrawerApp({
                     )
                   }
                   onUpdateCard={handleUpdateCard}
+                  onPatchCard={handlePatchCard}
                   onUpdateLayout={handleUpdateLayout}
                   onDeleteCard={handleDeleteCard}
                 />
@@ -403,6 +430,16 @@ export function DrawerApp({
           </div>
         )}
       </div>
+
+      {pagedDrawer.pageCount > 1 && (
+        <div className="flex items-center justify-center shrink-0">
+          <PageDots
+            page={pagedDrawer.page}
+            pageCount={pagedDrawer.pageCount}
+            onJump={setPage}
+          />
+        </div>
+      )}
 
       <CardGalleryModal
         open={galleryOpen}
@@ -418,6 +455,7 @@ export function DrawerApp({
         onCreateCard={handleCreateCard}
         onClose={() => setGalleryOpen(false)}
       />
+      </TodoSourcesProvider>
     </main>
   );
 }

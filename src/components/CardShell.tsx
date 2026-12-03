@@ -27,6 +27,8 @@ const SIZE_PRESETS = [
 ];
 
 const MIN_CARD_WIDTH = 224;
+/** 桌面最多允许 4 页横向空间，卡片可被拖到后续页（翻页只做视图平移） */
+const MAX_DESKTOP_PAGES = 4;
 const MIN_CARD_HEIGHT = 176;
 
 /**
@@ -104,7 +106,7 @@ export function CardShell({
       const rawY = baseY + (clientY - startY);
       const snappedX = Math.round(rawX / 16) * 16;
       const snappedY = Math.round(rawY / 16) * 16;
-      const maxX = Math.max(8, vpW - card.desktopLayout.width - 8);
+      const maxX = Math.max(8, vpW * MAX_DESKTOP_PAGES - card.desktopLayout.width - 8);
       const maxY = Math.max(8, vpH - card.desktopLayout.height - 8);
       const clampedX = Math.max(8, Math.min(maxX, snappedX));
       const clampedY = Math.max(8, Math.min(maxY, snappedY));
@@ -145,7 +147,7 @@ export function CardShell({
     const baseH = card.desktopLayout.height;
     const leftPx = Math.round(card.desktopLayout.xPct * vpW);
     const topPx = Math.round(card.desktopLayout.yPct * vpH);
-    const maxW = Math.max(MIN_CARD_WIDTH, vpW - leftPx - 8);
+    const maxW = Math.max(MIN_CARD_WIDTH, vpW * MAX_DESKTOP_PAGES - leftPx - 8);
     const maxH = Math.max(MIN_CARD_HEIGHT, vpH - topPx - 8);
     let latestLayout = card.desktopLayout;
 

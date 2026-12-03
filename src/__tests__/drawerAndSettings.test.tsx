@@ -53,6 +53,7 @@ const ipcMocks = vi.hoisted(() => ({
 
 vi.mock("../shared/ipc", () => ({
   isTauriRuntime: () => false,
+  listenReminderDue: async () => () => {},
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
   loadLayoutHistory: ipcMocks.loadLayoutHistory,
