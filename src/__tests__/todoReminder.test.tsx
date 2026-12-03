@@ -120,6 +120,7 @@ describe("待办卡提醒", () => {
     );
     fireEvent.click(screen.getByTestId("todo-tab-recurring"));
     fireEvent.click(screen.getByTestId("todo-add-recurring"));
+    fireEvent.click(screen.getByTestId("recurrence-mode-nl"));
     fireEvent.change(screen.getByTestId("recurrence-nl-input"), {
       target: { value: "每天早上九点" },
     });
@@ -133,6 +134,69 @@ describe("待办卡提醒", () => {
       ),
     );
     expect(onUpdateCard).not.toHaveBeenCalled();
+  });
+
+  it("快捷模式可选每天/每周几/每月/工作日并生成对应 cron", () => {
+    const onUpdateCard = vi.fn();
+    render(
+      <BuiltinPluginCard
+        card={card([])}
+        plugin={plugin}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("todo-tab-recurring"));
+    fireEvent.click(screen.getByTestId("todo-add-recurring"));
+    // 默认就是快捷模式，四个预设都在
+    expect(screen.getByTestId("recurrence-preset-daily")).toBeInTheDocument();
+    expect(screen.getByTestId("recurrence-preset-weekly")).toBeInTheDocument();
+    expect(screen.getByTestId("recurrence-preset-monthly")).toBeInTheDocument();
+    expect(screen.getByTestId("recurrence-preset-weekdays")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("recurrence-preset-weekdays"));
+    expect(screen.getByTestId("schedule-confirm-bar")).toHaveTextContent("工作日");
+    fireEvent.click(screen.getByTestId("schedule-confirm"));
+
+    const nextCard = onUpdateCard.mock.calls[0][0];
+    expect(nextCard.pluginConfig.todos[0].recurrence.cron).toContain("1-5");
+  });
+
+  it("点击已有周期摘要进入编辑，改的是同一条而不是新增", () => {
+    const onUpdateCard = vi.fn();
+    render(
+      <BuiltinPluginCard
+        card={card([
+          {
+            id: "r1",
+            text: "打卡",
+            kind: "recurring",
+            recurrence: { mode: "cron", cron: "0 9 * * *", time: "09:00", human: "每天 09:00" },
+          },
+        ])}
+        plugin={plugin}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("todo-tab-recurring"));
+    fireEvent.click(screen.getByTestId("todo-edit-recurring-r1"));
+
+    // 编辑态回填原 cron 表达式
+    expect(screen.getByTestId("recurrence-cron-input")).toHaveValue("0 9 * * *");
+    fireEvent.change(screen.getByTestId("recurrence-cron-input"), {
+      target: { value: "30 8 * * *" },
+    });
+    fireEvent.click(screen.getByTestId("schedule-confirm"));
+
+    const nextCard = onUpdateCard.mock.calls[0][0];
+    expect(nextCard.pluginConfig.todos).toHaveLength(1);
+    expect(nextCard.pluginConfig.todos[0].id).toBe("r1");
+    expect(nextCard.pluginConfig.todos[0].recurrence.cron).toBe("30 8 * * *");
   });
 
   it("点确认后才写入周期条目", () => {
@@ -149,6 +213,7 @@ describe("待办卡提醒", () => {
     );
     fireEvent.click(screen.getByTestId("todo-tab-recurring"));
     fireEvent.click(screen.getByTestId("todo-add-recurring"));
+    fireEvent.click(screen.getByTestId("recurrence-mode-nl"));
     fireEvent.change(screen.getByTestId("recurrence-nl-input"), {
       target: { value: "每周一三五下午三点" },
     });

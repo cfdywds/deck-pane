@@ -64,66 +64,330 @@ export function ScheduleConfirmBar({
 }
 
 interface RecurrenceEditorProps {
+  /** 编辑已有条目时传入原周期规则，用于回填 */
+  initial?: Recurrence;
   /** 用户点「确认」后才回调，未确认一律不写入卡片数据 */
   onCommit: (recurrence: Recurrence) => void;
   onCancel: () => void;
 }
 
-/** 周期提醒编辑器：中文自然语言输入 → 实时预览下次触发 → 人工确认 */
-export function RecurrenceEditor({ onCommit, onCancel }: RecurrenceEditorProps) {
-  const [text, setText] = useState("每天早上九点");
-  const [parsed, setParsed] = useState<NlParseResult>(() =>
-    parseChineseSchedule(text),
+type EditorMode = "quick" | "everyN" | "cron" | "nl";
+type QuickPreset = "daily" | "weekly" | "monthly" | "weekdays";
+
+const EDITOR_MODE_TABS: Array<{ id: EditorMode; label: string }> = [
+  { id: "quick", label: "快捷" },
+  { id: "everyN", label: "每 N 天" },
+  { id: "cron", label: "cron" },
+  { id: "nl", label: "自然语言" },
+];
+
+const QUICK_PRESETS: Array<{ id: QuickPreset; label: string }> = [
+  { id: "daily", label: "每天" },
+  { id: "weekly", label: "每周几" },
+  { id: "monthly", label: "每月几号" },
+  { id: "weekdays", label: "工作日" },
+];
+
+const WEEKDAY_CHOICES: Array<{ value: number; label: string }> = [
+  { value: 1, label: "一" },
+  { value: 2, label: "二" },
+  { value: 3, label: "三" },
+  { value: 4, label: "四" },
+  { value: 5, label: "五" },
+  { value: 6, label: "六" },
+  { value: 0, label: "日" },
+];
+
+function two(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function todayIsoDate(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+/** 从 HH:MM 拆出 cron 需要的分与时（cron 不需要前导零） */
+function splitClock(time: string): { minute: string; hour: string } {
+  const [hourRaw, minuteRaw] = time.split(":");
+  const hour = Number(hourRaw);
+  const minute = Number(minuteRaw);
+  return {
+    hour: Number.isNaN(hour) ? "9" : String(hour),
+    minute: Number.isNaN(minute) ? "0" : String(minute),
+  };
+}
+
+/** 从 cron 表达式反推 HH:MM，用于落盘时记录时间 */
+function clockFromCron(expr: string): string {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length < 2) {
+    return "09:00";
+  }
+  const minute = Number(parts[0]);
+  const hour = Number(parts[1]);
+  if (Number.isNaN(minute) || Number.isNaN(hour)) {
+    return "09:00";
+  }
+  return `${two(hour)}:${two(minute)}`;
+}
+
+/**
+ * 周期提醒编辑器：快捷 / 每 N 天 / cron / 自然语言四种输入方式，统一落成 cron 或 everyN。
+ *
+ * 无论哪种方式，都必须先看到「识别结果 + 下次触发」再点确认，未确认不写入卡片。
+ */
+export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEditorProps) {
+  const [mode, setMode] = useState<EditorMode>(
+    initial?.mode === "everyN" ? "everyN" : initial ? "cron" : "quick",
   );
+  const [preset, setPreset] = useState<QuickPreset>("daily");
+  const [weeklyDays, setWeeklyDays] = useState<number[]>([1]);
+  const [monthlyDay, setMonthlyDay] = useState(1);
+  const [time, setTime] = useState(initial?.time ?? "09:00");
+  const [everyN, setEveryN] = useState<number>(initial?.everyN?.n ?? 3);
+  const [anchor, setAnchor] = useState(initial?.everyN?.anchor ?? todayIsoDate());
+  const [expr, setExpr] = useState(initial?.cron ?? "0 9 * * *");
+  const [text, setText] = useState(initial?.human || "每天早上九点");
+  const [parsed, setParsed] = useState<NlParseResult | null>(null);
   const [nextFireAt, setNextFireAt] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
 
-  useEffect(() => {
-    const result = parseChineseSchedule(text);
-    setParsed(result);
-    setConfirmed(false);
-    if (!result.ok) {
-      setNextFireAt(null);
-      return;
+  const quickMeta = (() => {
+    const { hour, minute } = splitClock(time);
+    if (preset === "weekdays") {
+      return { cron: `${minute} ${hour} * * 1-5`, human: `工作日 ${time}` };
     }
-    let active = true;
+    if (preset === "weekly") {
+      const days = (weeklyDays.length > 0 ? weeklyDays : [1]).slice().sort((a, b) => a - b);
+      const labels = days
+        .map((day) => WEEKDAY_CHOICES.find((choice) => choice.value === day)?.label ?? "")
+        .join("、");
+      return { cron: `${minute} ${hour} * * ${days.join(",")}`, human: `每周${labels} ${time}` };
+    }
+    if (preset === "monthly") {
+      return { cron: `${minute} ${hour} ${monthlyDay} * *`, human: `每月 ${monthlyDay} 号 ${time}` };
+    }
+    return { cron: `${minute} ${hour} * * *`, human: `每天 ${time}` };
+  })();
+
+  useEffect(() => {
+    setConfirmed(false);
+    if (mode === "nl") {
+      const result = parseChineseSchedule(text);
+      setParsed(result);
+      setNextFireAt(null);
+      if (!result.ok) {
+        return;
+      }
+      let active = true;
+      void reminderPreview(toPreview(result.draft))
+        .then((iso) => {
+          if (active) setNextFireAt(iso ?? "规则无效，请检查");
+        })
+        .catch(() => {
+          if (active) setNextFireAt("暂时无法预览");
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    const draft: RecurrenceDraft =
+      mode === "everyN"
+        ? { mode: "everyN", n: Math.max(1, everyN), anchor, time }
+        : mode === "cron"
+          ? { mode: "cron", cron: expr, time: clockFromCron(expr) }
+          : { mode: "cron", cron: quickMeta.cron, time };
+    const human =
+      mode === "everyN"
+        ? `每 ${Math.max(1, everyN)} 天 ${time}`
+        : mode === "cron"
+          ? `自定义 cron：${expr}`
+          : quickMeta.human;
+
+    setParsed({ ok: true, draft, human });
     setNextFireAt(null);
-    void reminderPreview(toPreview(result.draft))
+    let active = true;
+    void reminderPreview(toPreview(draft))
       .then((iso) => {
-        if (active) setNextFireAt(iso ?? "规则无效，请检查");
+        if (!active) {
+          return;
+        }
+        if (iso) {
+          setNextFireAt(iso);
+        } else {
+          setParsed({
+            ok: false,
+            reason: "这个周期规则算不出下次触发",
+            suggestions: ["换用「快捷」模式，或改成 5 字段 cron（分 时 日 月 周）"],
+          });
+        }
       })
-      // 后端命令缺席（旧版本）或规则非法时静默降级为「计算中…」之外的提示
       .catch(() => {
         if (active) setNextFireAt("暂时无法预览");
       });
     return () => {
       active = false;
     };
-  }, [text]);
+  }, [mode, preset, weeklyDays, monthlyDay, everyN, anchor, expr, text, time, quickMeta.cron, quickMeta.human]);
+
+  const toggleWeekday = (value: number) => {
+    setWeeklyDays((prev) =>
+      prev.includes(value) ? prev.filter((day) => day !== value) : [...prev, value].sort((a, b) => a - b),
+    );
+  };
 
   return (
     <div className="space-y-1.5 rounded-xl p-2 td-surface-item border td-border-soft">
-      <input
-        data-testid="recurrence-nl-input"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="例如：每天早上九点 / 每周一三五 18:30"
-        className="w-full rounded-lg px-2 py-1 text-[11px] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
-      />
-      <p className="text-[10px] text-amber-600">
-        自然语言可能有歧义，请核对识别结果再保存
-      </p>
-      <ScheduleConfirmBar
-        parsed={parsed}
-        nextFireAt={nextFireAt}
-        confirmed={confirmed}
-        onCancel={onCancel}
-        onConfirm={() => {
-          if (!parsed.ok || confirmed) return;
-          setConfirmed(true);
-          onCommit(draftToRecurrence(parsed.draft, parsed.human));
-        }}
-      />
+      <div className="flex gap-1" data-testid="recurrence-mode-tabs">
+        {EDITOR_MODE_TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            data-testid={`recurrence-mode-${tab.id}`}
+            onClick={() => setMode(tab.id)}
+            className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+              mode === tab.id
+                ? "bg-[var(--td-accent)] text-white"
+                : "td-surface-hover text-[var(--td-text-muted)]"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "quick" && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap gap-1">
+            {QUICK_PRESETS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`recurrence-preset-${item.id}`}
+                onClick={() => setPreset(item.id)}
+                className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                  preset === item.id
+                    ? "bg-[var(--td-accent)] text-white"
+                    : "td-surface-hover text-[var(--td-text-muted)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {preset === "weekly" && (
+            <div className="flex flex-wrap gap-1" data-testid="recurrence-weekdays">
+              {WEEKDAY_CHOICES.map((choice) => (
+                <button
+                  key={choice.value}
+                  type="button"
+                  onClick={() => toggleWeekday(choice.value)}
+                  className={`w-5 h-5 rounded-md text-[10px] ${
+                    weeklyDays.includes(choice.value)
+                      ? "bg-[var(--td-accent)] text-white"
+                      : "td-surface-hover text-[var(--td-text-muted)]"
+                  }`}
+                >
+                  {choice.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {preset === "monthly" && (
+            <div className="flex items-center gap-1 text-[10px] text-[var(--td-text-muted)]">
+              <span>每月</span>
+              <input
+                type="number"
+                min={1}
+                max={31}
+                value={monthlyDay}
+                onChange={(e) => setMonthlyDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+                data-testid="recurrence-monthly-day"
+                className="w-12 rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+              />
+              <span>号</span>
+            </div>
+          )}
+          <input
+            type="time"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+            data-testid="recurrence-time-input"
+            className="w-[70px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+          />
+        </div>
+      )}
+
+      {mode === "everyN" && (
+        <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--td-text-muted)]">
+          <span>每</span>
+          <input
+            type="number"
+            min={1}
+            max={365}
+            value={everyN}
+            onChange={(e) => setEveryN(Math.min(365, Math.max(1, Number(e.target.value) || 1)))}
+            data-testid="recurrence-everyn-input"
+            className="w-12 rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+          />
+          <span>天，从</span>
+          <input
+            type="date"
+            value={anchor}
+            onChange={(e) => setAnchor(e.target.value)}
+            data-testid="recurrence-anchor-input"
+            className="w-[108px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+          />
+          <span>起</span>
+          <input
+            type="time"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+            className="w-[70px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+          />
+        </div>
+      )}
+
+      {mode === "cron" && (
+        <input
+          value={expr}
+          onChange={(e) => setExpr(e.target.value)}
+          data-testid="recurrence-cron-input"
+          placeholder="分 时 日 月 周，例如 0 9 * * 1-5"
+          className="w-full rounded-lg px-2 py-1 text-[11px] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+        />
+      )}
+
+      {mode === "nl" && (
+        <>
+          <input
+            data-testid="recurrence-nl-input"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="例如：每天早上九点 / 每周一三五 18:30"
+            className="w-full rounded-lg px-2 py-1 text-[11px] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          />
+          <p className="text-[10px] text-amber-600">自然语言可能有歧义，请核对识别结果再保存</p>
+        </>
+      )}
+
+      {parsed && (
+        <ScheduleConfirmBar
+          parsed={parsed}
+          nextFireAt={nextFireAt}
+          confirmed={confirmed}
+          onCancel={onCancel}
+          onConfirm={() => {
+            if (!parsed.ok || confirmed) {
+              return;
+            }
+            setConfirmed(true);
+            onCommit(draftToRecurrence(parsed.draft, parsed.human));
+          }}
+        />
+      )}
     </div>
   );
 }

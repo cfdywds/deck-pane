@@ -21,6 +21,7 @@ import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
+import type { Recurrence } from "../shared/reminderTypes";
 import { RecurrenceEditor, ReminderTimeField } from "./TodoCardParts";
 
 const BUILTIN_NATIVE_TYPES = new Set<string>([
@@ -354,6 +355,7 @@ function TodoListNativeCard({
   const [filter, setFilter] = useState<"all" | "active" | "done">("all");
   const [tab, setTab] = useState<"once" | "recurring">("once");
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; recurrence: Recurrence } | null>(null);
   const [draftPriority, setDraftPriority] =
     useState<TodoEntry["priority"]>(defaultPriority);
   const [draftText, setDraftText] = useState("");
@@ -564,10 +566,16 @@ function TodoListNativeCard({
                   {item.text}
                 </span>
                 {item.kind === "recurring" ? (
-                  <span className="shrink-0 max-w-[45%] truncate text-right text-[9px] text-[var(--td-text-muted)]">
-                    {item.recurrence?.human ?? "周期"}
-                  </span>
-                ) : (
+                    <button
+                      type="button"
+                      data-testid={`todo-edit-recurring-${item.id}`}
+                      title="点击修改周期"
+                      onClick={() => setEditing({ id: item.id, recurrence: item.recurrence as Recurrence })}
+                      className="shrink-0 max-w-[45%] truncate rounded-md px-1 py-0.5 text-right text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+                    >
+                      {item.recurrence?.human ?? "周期"} ✎
+                    </button>
+                  ) : (
                   <ReminderTimeField
                     value={item.remindAt}
                     onChange={(iso) =>
@@ -593,38 +601,48 @@ function TodoListNativeCard({
         )}
       </div>
 
-      {tab === "recurring" &&
-        (editorOpen ? (
-          <div className="shrink-0">
-            <RecurrenceEditor
-              onCancel={() => setEditorOpen(false)}
-              onCommit={(recurrence) => {
-                updateTodos([
-                  ...todos,
-                  {
-                    id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                    text: draftText.trim() || "新周期提醒",
-                    done: false,
-                    priority: draftPriority,
-                    kind: "recurring",
-                    recurrence,
-                  },
-                ]);
-                setDraftText("");
-                setEditorOpen(false);
-              }}
-            />
-          </div>
-        ) : (
-          <button
-            type="button"
-            data-testid="todo-add-recurring"
-            onClick={() => setEditorOpen(true)}
-            className="text-[11px] px-2 py-1 rounded-lg td-surface-hover self-start shrink-0"
-          >
-            + 新建周期提醒
-          </button>
-        ))}
+      {tab === "recurring" && (editorOpen || editing ? (
+        <div className="shrink-0">
+          <RecurrenceEditor
+            initial={editing?.recurrence}
+            onCancel={() => {
+              setEditing(null);
+              setEditorOpen(false);
+            }}
+            onCommit={(recurrence) => {
+              if (editing) {
+                updateTodos(
+                  todos.map((t) => (t.id === editing.id ? { ...t, recurrence } : t)),
+                );
+                setEditing(null);
+                return;
+              }
+              updateTodos([
+                ...todos,
+                {
+                  id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                  text: draftText.trim() || "新周期提醒",
+                  done: false,
+                  priority: draftPriority,
+                  kind: "recurring",
+                  recurrence,
+                },
+              ]);
+              setDraftText("");
+              setEditorOpen(false);
+            }}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-testid="todo-add-recurring"
+          onClick={() => setEditorOpen(true)}
+          className="text-[11px] px-2 py-1 rounded-lg td-surface-hover self-start shrink-0"
+        >
+          + 新建周期提醒
+        </button>
+      ))}
     </div>
   );
 }
