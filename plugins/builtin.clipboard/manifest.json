@@ -1,0 +1,23 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.clipboard",
+  "name": "剪贴板历史速览卡",
+  "version": "1.0.0",
+  "author": "Tool-Dock",
+  "permissions": ["clipboard.read", "clipboard.write", "fs.read"],
+  "contributes": {
+    "cardTypes": [
+      {
+        "typeId": "clipboard-history",
+        "title": "剪贴板历史",
+        "description": "支持文本、图片、链接分类筛选与搜索置顶",
+        "entry": "dist/index.html",
+        "defaultSize": { "width": 280, "height": 260 },
+        "configSchema": {
+          "maxText": { "type": "number", "title": "文本保留上限", "default": 200 },
+          "maxImages": { "type": "number", "title": "图片保留上限", "default": 30 }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.monitor-pomodoro",
+  "name": "系统监控与番茄钟",
+  "version": "1.0.0",
+  "author": "Tool-Dock",
+  "permissions": ["system.stats"],
+  "contributes": {
+    "cardTypes": [
+      {
+        "typeId": "system-monitor",
+        "title": "系统资源监控",
+        "description": "按需采样 CPU 与内存占用，隐藏态零后台耗电",
+        "entry": "dist/monitor.html",
+        "defaultSize": { "width": 280, "height": 220 },
+        "configSchema": {
+          "refreshSec": {
+            "type": "number",
+            "title": "刷新间隔（秒）",
+            "default": 2
+          }
+        }
+      },
+      {
+        "typeId": "pomodoro-timer",
+        "title": "番茄专注时钟",
+        "description": "25:00 沉浸式专注计时表盘与休息切换",
+        "entry": "dist/pomodoro.html",
+        "defaultSize": { "width": 260, "height": 260 },
+        "configSchema": {
+          "focusMinutes": {
+            "type": "number",
+            "title": "专注时长（分钟）",
+            "default": 25
+          },
+          "breakMinutes": {
+            "type": "number",
+            "title": "休息时长（分钟）",
+            "default": 5
+          }
+        }
+      }
+    ]
+  }
+}

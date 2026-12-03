@@ -1,0 +1,26 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.desktop-organizer",
+  "name": "桌面整理与收纳箱",
+  "version": "1.0.0",
+  "author": "Tool-Dock",
+  "permissions": ["fs.read", "desktop.icons", "shell.launch"],
+  "contributes": {
+    "cardTypes": [
+      {
+        "typeId": "desktop-organizer",
+        "title": "桌面整理收纳",
+        "description": "自动归类桌面快捷方式与文件，并支持隐藏系统桌面图标",
+        "entry": "dist/index.html",
+        "defaultSize": { "width": 304, "height": 288 },
+        "configSchema": {
+          "hideSystemIcons": {
+            "type": "boolean",
+            "title": "隐藏系统桌面图标",
+            "default": true
+          }
+        }
+      }
+    ]
+  }
+}

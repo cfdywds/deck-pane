@@ -1,0 +1,26 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.commands",
+  "name": "快捷 CLI 命令台",
+  "version": "1.0.0",
+  "author": "Tool-Dock",
+  "permissions": ["shell.launch"],
+  "contributes": {
+    "cardTypes": [
+      {
+        "typeId": "quick-commands",
+        "title": "快捷命令台",
+        "description": "常用命令静默预览末尾 20 行输出或一键在终端打开",
+        "entry": "dist/index.html",
+        "defaultSize": { "width": 304, "height": 280 },
+        "configSchema": {
+          "defaultWorkDir": {
+            "type": "string",
+            "title": "默认工作目录",
+            "default": ""
+          }
+        }
+      }
+    ]
+  }
+}

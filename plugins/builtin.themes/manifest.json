@@ -1,0 +1,30 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.themes",
+  "name": "官方基础主题集",
+  "version": "1.0.0",
+  "author": "Tool-Dock",
+  "permissions": [],
+  "contributes": {
+    "themes": [
+      {
+        "id": "light-frosted",
+        "name": "风格 A · 清爽浅色磨砂",
+        "tokens": "themes/light-frosted.json",
+        "css": "themes/empty.css"
+      },
+      {
+        "id": "adaptive-clear",
+        "name": "风格 B · 自适应通透玻璃",
+        "tokens": "themes/adaptive-clear.json",
+        "css": "themes/empty.css"
+      },
+      {
+        "id": "soft-mica",
+        "name": "风格 C · 温和深灰云母",
+        "tokens": "themes/soft-mica.json",
+        "css": "themes/empty.css"
+      }
+    ]
+  }
+}

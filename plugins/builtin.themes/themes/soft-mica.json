@@ -1,0 +1,9 @@
+{
+  "--td-card-bg": "rgba(34, 40, 52, 0.72)",
+  "--td-card-border": "rgba(255, 255, 255, 0.14)",
+  "--td-card-radius": "14px",
+  "--td-text-primary": "#f1f5f9",
+  "--td-text-muted": "#94a3b8",
+  "--td-item-bg": "rgba(255, 255, 255, 0.06)",
+  "--td-accent": "#38bdf8"
+}
