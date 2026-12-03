@@ -995,6 +995,9 @@ pub async fn sync_mail_accounts(
     limit: u32,
 ) -> Result<MailOverviewResponse, String> {
     let limit = presets::normalize_fetch_limit(limit);
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再同步".to_string());
+    }
     if let Some(reason) = state.mail_locked_reason() {
         return Err(format!("保险箱已锁定，请先解锁后再同步邮箱: {reason}"));
     }
@@ -1097,6 +1100,9 @@ pub async fn read_mail_detail(
     account_id: String,
     uid: u32,
 ) -> Result<MailMessageDetail, String> {
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再查看正文".to_string());
+    }
     let cached = {
         let db = state
             .mail_db
@@ -1157,6 +1163,9 @@ pub async fn set_mail_seen(
     uid: u32,
     seen: bool,
 ) -> Result<(), String> {
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再标记已读".to_string());
+    }
     let account = {
         let db = state
             .mail_db
@@ -1545,6 +1554,14 @@ pub fn toggle_drawer_window(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 邮箱私密门禁：锁定期间拒绝读正文、同步与已读回写（fail-closed）
+fn mail_privacy_locked(state: &AppState) -> bool {
+    state
+        .privacy
+        .lock()
+        .map(|guard| guard.is_locked(PrivacyDomain::Mail, now_secs()))
+        .unwrap_or(true)
+}
 /// 当前时间戳（Unix 秒），用于私密门禁的惰性过期判定
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
