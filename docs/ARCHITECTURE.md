@@ -1,0 +1,147 @@
+# Tool-Dock 项目整体架构与卡片开发指南
+
+> 本文档面向后续继续开发、重构或扩展卡片模块的工程师与 AI Agent，汇总当前工程的最新架构、数据流、Win32 双态机制与卡片开发约束。
+
+---
+
+## 1. 技术栈与整体定位
+
+- **定位**：轻量级 Windows 桌面双态效率工作台（桌面壁纸层 Bento 卡片 + 屏幕边缘滑出抽屉）。
+- **核心栈**：
+  - **桌面壳与后端**：Tauri 2（Rust 2021）+ `windows-rs` 0.58 + `webview2-com`
+  - **前端与样式**：React 19 + TypeScript 5.7 + Tailwind CSS v4 + Vite 6
+  - **本地存储**：原子快照 JSON（`settings.json` / `cards.json`）、Markdown + SQLite FTS5（随笔）、SQLite（`data.db`：剪贴板、邮件头缓存）、DPAPI + AES-256-GCM 加密保险箱（`secrets.enc`）
+  - **测试工具**：`cargo test`（Rust 单元测试）、Vitest + React Testing Library + jsdom（前端组件与桥接测试）
+
+---
+
+## 2. 窗体生命周期与 Win32 双态引擎
+
+为兼顾桌面常驻体验与低内存占用，运行时采用 **「启动单窗体 + 按需懒创建」** 模型（见 [tauri.conf.json](../src-tauri/tauri.conf.json)、[commands.rs](../src-tauri/src/commands.rs)、[lib.rs](../src-tauri/src/lib.rs)）：
+
+| 窗口 Label | HTML 入口 | React 根组件 | 生命周期与内存策略 |
+| :--- | :--- | :--- | :--- |
+| `desktop` | `index.html` | `DesktopApp.tsx` | 启动唯一预创建窗口；对齐主显示器工作区，置底紧贴 `Progman`/`WorkerW` 之上、普通应用之下（`GWLP_HWNDPARENT` 绑定 Shell 宿主免疫 `Win+D`） |
+| `drawer` | `drawer.html` | `DrawerApp.tsx` | 首次边缘悬停或快捷键（默认 `Alt+\`）触发时 `ensure_drawer_window` 懒创建；启用 Win32 DWM Acrylic；关闭/隐藏时 `hide()` + WebView2 `TrySuspend` 挂起 |
+| `settings` | `settings.html` | `SettingsApp.tsx` | 点击打开设置时 `ensure_settings_window` 懒创建；关闭窗口直接销毁回收 WebView2 进程 |
+
+### 关键 Win32 原生模块（`src-tauri/src/win32/`）
+- `desktop_layer.rs`：通过无锁 `WH_MOUSE_LL` 钩子记录光标坐标，唤醒单一串行线程 `tool-dock-hit-test-apply` 结合 `HitRegionTracker` 与 `WindowFromPoint` 切换 `WS_EX_TRANSPARENT`，实现**卡片可交互、空白壁纸 100% 鼠标穿透**，并防跨线程脱节锁死。
+- `foreground_hook.rs`：基于 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 零轮询监听前台窗口变化（识别 `Progman`、`WorkerW` 及归属桌面树的 `SHELLDLL_DefView` / `SysListView32`）。
+- `edge_handle.rs`：屏幕边缘中段 30%~70% 区域 4px 原生感应条（桌面态激活或全屏免打扰时自动抑制触发）。
+- `hotkeys.rs`：原生 `RegisterHotKey` 全局快捷键（呼出抽屉、新建卡片、随笔速记、全局搜索）。
+- `shell_ops.rs`：程序启动、目录/终端打开、桌面快捷方式扫描与进程内图标 DataURL 缓存（512 项上限）、桌面图标显示/隐藏（含 `desktop_icons_hidden.flag` 崩溃自愈）、隔离剪贴板读写与 URL 打开校验。
+- `acrylic.rs`：抽屉窗口 DWM 亚克力材质与壁纸路径读取。
+
+---
+
+## 3. 目录结构与模块职责
+
+```text
+tool-dock/
+├── index.html / drawer.html / settings.html   # 三窗体 HTML 入口
+├── plugins/                                   # 内置主题与官方插件清单/资产
+│   ├── builtin.themes/                        # 内置主题 tokens (light-frosted / soft-mica / adaptive-clear)
+│   └── builtin.{desktop-organizer,todo,clipboard,commands,monitor-pomodoro}/
+├── docs/
+│   ├── ARCHITECTURE.md                        # 本架构指南
+│   ├── handoffs/tool-dock-design.md           # 研发交接与变更日志
+│   └── superpowers/{specs,plans}/             # 规格书与分步实施计划
+├── src/                                       # React + TypeScript 前端
+│   ├── windows/                               # DesktopApp / DrawerApp / SettingsApp
+│   ├── components/                            # CardShell / CardContent / 各类卡片 / Orb / Gallery
+│   ├── shared/                                # types / ipc / useCardWorkspace / layoutEngine / themeEngine / useNativeFileDrop / pluginBridge / schemaForm
+│   └── __tests__/                             # Vitest 测试套件
+└── src-tauri/                                 # Rust 后端与 Tauri 配置
+    ├── tauri.conf.json / Cargo.toml
+    ├── nsis/hooks.nsh                         # 安装/卸载刷新桌面快捷方式与 Shell 图标缓存
+    └── src/
+        ├── lib.rs                             # 应用初始化、托盘菜单、Win32 Hook 装配、IPC 注册
+        ├── commands.rs                        # AppState 与全部 #[tauri::command] 暴露接口
+        ├── storage/                           # paths / atomic_json / notes / vault / clipboard_db / mail_db
+        ├── mail/                              # 邮箱预设 / IMAP(SChannel) 客户端 / Gmail OAuth2 PKCE
+        ├── plugins/                           # manifest 权限校验 / 本地插件扫描与入口安全读取
+        └── win32/                             # 双态与系统集成 Win32 模块
+```
+
+---
+
+## 4. 卡片体系全景（核心扩展点）
+
+所有卡片在桌面态（`variant="desktop"`）与滑入抽屉态（`variant="drawer"`）**共用同一套组件与同一套数据源**，由 [CardContent.tsx](../src/components/CardContent.tsx) 统一分发：
+
+```mermaid
+flowchart LR
+  C["CardInstance (cards.json)"] --> D["CardContent.tsx"]
+  D -->|"kind = container"| K1["ContainerCard.tsx (通用容器)"]
+  D -->|"kind = folder_mirror"| K2["FolderMirrorCard.tsx (文件夹镜像)"]
+  D -->|"kind = notes"| K3["NotesCard.tsx (Markdown 随笔)"]
+  D -->|"kind = vault"| K4["VaultCard.tsx (密钥保险箱)"]
+  D -->|"kind = mail"| K5["MailCard.tsx (邮箱聚合)"]
+  D -->|"kind = plugin (builtin.*)"| K6["BuiltinPluginCards.tsx (免 iframe 原生组件)"]
+  D -->|"kind = plugin (第三方)"| K7["PluginCardHost.tsx (sandbox iframe + RPC Bridge)"]
+```
+
+### 4.1 公共外壳与布局管理
+- **`CardShell.tsx`**：统一承载卡片外观、标题重命名、16px 网格吸附拖拽移动、右下角拖拽缩放（尺寸预设 256×224 ~ 448×416）、44px 折叠态（`collapsed`）、抽屉排序按钮（`↑/↓`、`←/→`）、固定/隐藏/删除。
+- **`layoutEngine.ts` & `useCardWorkspace.ts`**：
+  - `desktopLayout`（`xPct` / `yPct` / `width` / `height`）仅作用于桌面画布；`drawerOrder` 与 `hiddenInDrawer` 控制抽屉列表展示，二者互不覆盖；
+  - 新建卡片自动查找桌面空白槽位（`findEmptyDesktopSlot`）；默认开箱支持 14px 错落 Bento 布局（`td_starter_bento_v4`）。
+- **`CardGalleryModal.tsx`**：定义所有内置模板入口（`BUILTIN_TEMPLATES`）与插件扩展模板入口，以及隐身卡片恢复、「一键补齐」与「重排紧凑布局」。
+
+### 4.2 当前已有卡片分类清单
+| `kind` / `pluginTypeId` | 组件实现 | 存储介质 | 同步广播事件 |
+| :--- | :--- | :--- | :--- |
+| `container` | `ContainerCard.tsx` | `cards.json` (`items`) | `state:cards-updated` |
+| `folder_mirror` | `FolderMirrorCard.tsx` | `cards.json` (`mirrorFolderPath`) | `state:cards-updated` |
+| `notes` | `NotesCard.tsx` | `notes/*.md` + `data.db` FTS5 | `state:notes-updated` |
+| `vault` | `VaultCard.tsx` | `vault/secrets.enc` | `state:vault-updated` |
+| `mail` | `MailCard.tsx` | `data.db` (`mail_*`) + `VaultStore` | `state:mail-updated` |
+| `plugin` (`builtin.*`) | `BuiltinPluginCards.tsx` | `cards.json` (`pluginConfig`) / `data.db` | `state:cards-updated` / `state:clipboard-updated` |
+| `plugin`（第三方外部） | `PluginCardHost.tsx` | `cards.json` (`pluginConfig`) | `state:cards-updated` + `td-plugin-context` |
+
+---
+
+## 5. 双态同步与安全/性能硬约束（改写或新增卡片必看）
+
+1. **桌面态 ⇄ 抽屉态数据一致**：
+   - 若卡片数据存在 `card.items` / `card.pluginConfig` / `card.mirrorFolderPath` 中，直接调用 `onUpdateCard(next)` 即可自动落盘并广播 `state:cards-updated`；
+   - 若卡片拥有独立 SQLite 表或文件存储（如 `notes`、`vault`、`mail`、`clipboard`），后端命令修改后**必须**在 `commands.rs` 广播自定义 `state:<domain>-updated` 事件，且卡片组件内部需同时监听该事件、`drawer:shown`、`focus` 与 `visibilitychange`。
+2. **命中穿透与弹出层守卫**：
+   - `CardShell` 根节点自带 `data-hit-region="card"` 与 `data-card-id={card.id}`；
+   - **任何卡片内的全屏弹窗/下拉浮层容器，必须加上 `data-hit-region="modal"`**，否则桌面态鼠标会直接穿透到壁纸；
+   - 在抽屉内打开弹窗/编辑态时，务必触发 `onModalOpenChange?.(true/false)`（或挂载 `data-hit-region="modal"`），防止抽屉失焦自动隐藏。
+3. **原生拖放体系**：
+   - Tauri 2 会截获 OS 级拖放事件，桌面与抽屉通过 [useNativeFileDrop.ts](../src/shared/useNativeFileDrop.ts) 监听 `onDragDropEvent`，由 Rust `classify_dropped_paths` 判断目录/工具/文件后，通过自定义事件 `td:native-file-drop` 精确派发给命中的 `[data-card-id]` 卡片。
+4. **低内存与渲染红线**：
+   - 官方新增内置卡片**一律采用原生 React 组件 + `CardKind`**，不要用 `iframe`（防 OOPIF 额外渲染进程），也不要在 `tauri.conf.json` 预建常驻窗体；
+   - **禁止**在桌面透明画布卡片、弹窗、悬浮球或抽屉内使用 CSS `backdrop-blur-xl/2xl`（会引发 `gpu-process` 大量离屏模糊纹理占用）；
+   - 后台轮询（如系统监控、邮箱定时拉取）必须在 `document.hidden` 或 `card.collapsed` 时停止/跳过。
+5. **凭据与安全渲染红线**：
+   - 任何密码/授权码/Token 必须加密存进 `VaultStore`（参考 `mail:<account_id>`），`Debug` 脱敏为 `<REDACTED>`，绝不返回明文给前端；
+   - 展示外部不可信 HTML（如邮件正文）时必须先清洗危险标签与脚本协议，并放入无脚本 `sandbox=""` `iframe`。
+6. **主题系统一致**：
+   - 颜色/圆角严格使用 CSS 变量：`--td-card-bg`、`--td-card-border`、`--td-card-radius`、`--td-text-primary`、`--td-text-muted`、`--td-item-bg`、`--td-accent`；
+   - 开关与复选框统一使用 [src/index.css](../src/index.css) 提供的 `.td-switch` 与 `.td-checkbox`。
+
+---
+
+## 6. 开发新卡片的标准步骤与验证门禁
+
+### 新增一种原生内置卡片的标准改动路径
+1. **类型扩展**：在 `src/shared/types.ts` 的 `CardKind` 中追加新类型（若有独立后端状态，在 `src/shared/ipc.ts` 增加类型、`invoke` 封装与 `IpcEventMap` 事件）。
+2. **后端支撑（按需）**：在 `src-tauri/src/storage/`（或业务子模块）建立持久化与单元测试，在 `src-tauri/src/commands.rs` 新增命令并于 `src-tauri/src/lib.rs` 的 `invoke_handler!` 注册。
+3. **卡片组件**：在 `src/components/` 新建 `<Name>Card.tsx`，用 `<CardShell>` 包裹（含 `collapsed`、`variant="desktop" | "drawer"` 与弹窗 `data-hit-region="modal"` 适配）。
+4. **调度与新建入口**：在 `src/components/CardContent.tsx` 分发该 `kind`；在 `src/components/CardGalleryModal.tsx` 的 `BUILTIN_TEMPLATES` 增加模板及默认宽高。
+5. **测试补齐**：在 `src/__tests__/` 增加组件测试（模拟桌面/抽屉状态与跨窗口事件广播）并在 Rust 侧补单测。
+
+### 每次改完必须全绿通过的验证门禁
+```powershell
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+npx vitest run
+npm run tauri build
+```
+
+*(工程约束提醒：代码注释使用中文；未获用户明确指令禁止擅自执行 `git commit`；公开开源前注意避免在默认模板或文档中硬编码私有服务器域名或真实凭据。)*
