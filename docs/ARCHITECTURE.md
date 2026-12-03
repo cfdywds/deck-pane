@@ -77,7 +77,7 @@ flowchart LR
   D -->|"kind = folder_mirror"| K2["FolderMirrorCard.tsx (文件夹镜像)"]
   D -->|"kind = notes"| K3["NotesCard.tsx (Markdown 随笔)"]
   D -->|"kind = vault"| K4["VaultCard.tsx (密钥保险箱)"]
-  D -->|"kind = mail"| K5["MailCard.tsx (邮箱聚合·内置扩展卡)"]
+  D -->|"plugin + mail"| K5["MailCard.tsx (邮箱聚合·原生渲染插件)"]
   D -->|"kind = plugin (builtin.*)"| K6["BuiltinPluginCards.tsx (免 iframe 原生组件)"]
   D -->|"kind = plugin (第三方)"| K7["PluginCardHost.tsx (sandbox iframe + RPC Bridge)"]
 ```
@@ -91,7 +91,7 @@ flowchart LR
 
 ### 4.2 当前已有卡片分类清单
 
-> 卡片分为「核心卡片」（工作台骨架）与「扩展卡片」（可插拔能力）。核心卡片声明在 `src/shared/cardTemplates.ts` 的 `CORE_CARD_TEMPLATES`，内置扩展卡声明在 `EXTENSION_CARD_TEMPLATES`，第三方插件通过 `manifest.json` 的 `contributes.cardTypes` 声明。
+> 卡片分为「核心卡片」（工作台骨架）与「扩展卡片」（可插拔能力）。核心卡片声明在 `src/shared/cardTemplates.ts` 的 `CORE_CARD_TEMPLATES`；**扩展卡一律以插件形式交付**，通过 `manifest.json` 的 `contributes.cardTypes` 声明（官方邮箱聚合为 `plugins/builtin.mail`，用 `rendering: "native"` 交给宿主原生组件渲染）。新增卡片不再扩展 `CardKind`。
 >
 > **唯一卡片**：声明 `unique: true` 的卡片同类只允许存在一张（画廊置灰 + 隐藏卡片计数 + 创建守卫三层保障）。当前唯一：`vault`、`mail`、`clipboard-history`、`quick-commands`、`desktop-organizer`、`system-monitor`、`todo-list`；可多实例：`container`、`folder_mirror`、`notes`、`pomodoro-timer`。
 | `kind` / `pluginTypeId` | 组件实现 | 存储介质 | 同步广播事件 |
@@ -100,7 +100,7 @@ flowchart LR
 | `folder_mirror` | `FolderMirrorCard.tsx` | `cards.json` (`mirrorFolderPath`) | `state:cards-updated` |
 | `notes` | `NotesCard.tsx` | `notes/*.md` + `data.db` FTS5 | `state:notes-updated` |
 | `vault`（唯一） | `VaultCard.tsx` | `vault/secrets.enc` | `state:vault-updated` |
-| `mail`（内置扩展卡） | `MailCard.tsx` | `data.db` (`mail_*`) + `VaultStore` | `state:mail-updated` |
+| `plugin`（`builtin.mail` / `mail`） | `MailCard.tsx` | `data.db` (`mail_*`) + `VaultStore` | `state:mail-updated` |
 | `plugin` (`builtin.*`) | `BuiltinPluginCards.tsx` | `cards.json` (`pluginConfig`) / `data.db` | `state:cards-updated` / `state:clipboard-updated` |
 | `plugin`（第三方外部） | `PluginCardHost.tsx` | `cards.json` (`pluginConfig`) | `state:cards-updated` + `td-plugin-context` |
 

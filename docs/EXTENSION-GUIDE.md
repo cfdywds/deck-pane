@@ -9,7 +9,9 @@
 | 主题插件 | `contributes.themes[]` | 纯 CSS 变量注入 | 覆盖配色、圆角、字体等 `--td-*` 令牌 |
 | 卡片插件 | `contributes.cardTypes[]` | 受控沙箱 `iframe` + Host Bridge | 新增卡片类型及其交互 |
 
-宿主自带的「核心卡片」（容器 / 文件夹镜像 / 随笔 / 保险箱）与「内置扩展卡」（邮箱聚合）不走插件目录，但**扩展卡契约对它们同样成立**，可作为实现参考。
+宿主自带的「核心卡片」（容器 / 文件夹镜像 / 随笔 / 保险箱）不走插件目录；**所有扩展卡都以插件形式交付**（含官方的邮箱聚合 `plugins/builtin.mail`），因此扩展卡契约就是唯一契约。
+
+> **政策**：新增卡片一律以插件形式接入，不再往 `CardKind` 里加类型。需要宿主原生渲染时使用 `rendering: "native"`（见 §4.2）。
 
 ## 2. 目录与加载
 
@@ -71,6 +73,7 @@ plugins/
 | `defaultSize` | 是 | 首次创建尺寸，宿主会按 16px 网格吸附 |
 | `configSchema` | 否 | 配置表单描述，宿主据此自动生成表单并写入 `card.pluginConfig` |
 | `unique` | 否 | **唯一卡片**，见下节 |
+| `rendering` | 否 | `sandbox`（默认）或 `native`（宿主原生组件渲染），见 §4.2 |
 
 ### 4.1 唯一卡片（`unique: true`）
 
@@ -85,6 +88,25 @@ plugins/
 3. **创建守卫**：即使绕过画廊（脚本调用、批量导入），创建入口仍会拒绝第二张同类卡片。
 
 不声明 `unique`（默认 `false`）表示允许多实例，例如容器、文件夹镜像、番茄钟。
+
+### 4.2 原生渲染（`rendering: "native"`）
+
+宿主内置的原生卡片（如邮箱聚合）通过插件清单声明，但由宿主原生 React 组件渲染，不加载 iframe：
+
+```json
+{
+  "typeId": "mail",
+  "title": "邮箱聚合",
+  "entry": "",
+  "rendering": "native",
+  "defaultSize": { "width": 352, "height": 384 },
+  "unique": true
+}
+```
+
+- `rendering: "native"` 时 `entry` 可以留空，宿主按 `typeId` 映射到内置组件；`rendering: "sandbox"`（默认）时 `entry` 必填且必须指向插件目录内的文件；
+- 原生卡片的 `permissions` 仅作展示与审计用途（它不经过沙箱 Bridge，权限不构成实际边界）；
+- 第三方插件**不应**声明 `native`——宿主只对官方 `builtin.*` 插件提供原生映射，声明后会被拒绝渲染并提示。
 
 唯一卡片仍可删除后重新创建；删除是"释放名额"的唯一途径。
 
