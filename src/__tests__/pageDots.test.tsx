@@ -110,7 +110,7 @@ const oversizeCard: CardInstance = {
   items: [],
   hidden: false,
   pinnedInDrawer: false,
-  desktopLayout: { xPct: 0.95, yPct: 0.1, width: 480, height: 320 },
+  desktopLayout: { xPct: 1.2, yPct: 0.1, width: 480, height: 320 },
   drawerOrder: 1,
 };
 
@@ -165,66 +165,55 @@ describe("DesktopApp 视口翻页接线", () => {
     });
   });
 
-  it("左栏整理卡留在平移容器外，右侧卡片随页码点平移", async () => {
+  it("左栏整理卡在分页容器外，右栏只渲染当前页的卡片", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
 
-    // 左栏固定卡在容器外，右侧卡片在平移容器内
     const organizer = (await screen.findByText("桌面快捷整理")).closest(
       "section",
     )!;
     expect(
       organizer.closest('[data-testid="desktop-paged-layer"]'),
     ).toBeNull();
-    const pagedCard = screen.getByText("开发工具 & 入口").closest("section")!;
-    expect(
-      pagedCard.closest('[data-testid="desktop-paged-layer"]'),
-    ).not.toBeNull();
 
-    const layer = screen.getByTestId("desktop-paged-layer");
-    expect(layer.style.transform).toBe("translateX(0px)");
-
-    // 三页以下时页码点只在多页时出现，点击第 2 页按页宽整页平移
-    expect(screen.getAllByTestId(/page-dot-/)).toHaveLength(2);
+    // 第 2 页的卡片在首页不渲染
+    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
     fireEvent.click(screen.getByTestId("page-dot-1"));
-    expect(layer.style.transform).toBe(`translateX(-${PAGE_WIDTH_PX}px)`);
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("page-dot-0"));
-    expect(layer.style.transform).toBe("translateX(0px)");
+    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
   });
-
-  it("横向滚轮超过 40px 才翻页且 400ms 内不连翻，PageUp/PageDown 可翻页", async () => {
+  it("横向滚轮超过 40px 才翻页，PageUp/PageDown 与方向键可切页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
-    await screen.findByText("开发工具 & 入口");
-    const layer = screen.getByTestId("desktop-paged-layer");
+    await screen.findByText("桌面快捷整理");
 
-    // 阈值内的横向滚动不翻页
+    // 阈值内不翻页
     act(() => {
       window.dispatchEvent(new WheelEvent("wheel", { deltaX: 30 }));
     });
-    expect(layer.style.transform).toBe("translateX(0px)");
+    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
 
-    // 超过阈值翻到第 2 页，紧接着的滚动被 400ms 冷却吞掉（不越界翻页）
+    // 超过阈值切到第 2 页
     act(() => {
       window.dispatchEvent(new WheelEvent("wheel", { deltaX: 60 }));
     });
-    expect(layer.style.transform).toBe(`translateX(-${PAGE_WIDTH_PX}px)`);
-    act(() => {
-      window.dispatchEvent(new WheelEvent("wheel", { deltaX: 60 }));
-    });
-    expect(layer.style.transform).toBe(`translateX(-${PAGE_WIDTH_PX}px)`);
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
 
-    // PageUp / PageDown 回到首页并再次翻页
     fireEvent.keyDown(window, { key: "PageUp" });
-    expect(layer.style.transform).toBe("translateX(0px)");
-    fireEvent.keyDown(window, { key: "PageDown" });
-    expect(layer.style.transform).toBe(`translateX(-${PAGE_WIDTH_PX}px)`);
-  });
+    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
 
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
+  });
   it("拖拽落点被夹在左栏固定区右侧，不会侵入左栏", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
+    fireEvent.click(await screen.findByTestId("page-dot-1"));
     const title = await screen.findByText("开发工具 & 入口");
     ipcMocks.saveCards.mockClear();
 

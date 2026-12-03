@@ -22,6 +22,7 @@ import type { DesktopRect } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
 import type { Recurrence } from "../shared/reminderTypes";
+import { ThemeSelect } from "./ThemeSelect";
 import { RecurrenceEditor, ReminderTimeField } from "./TodoCardParts";
 
 const BUILTIN_NATIVE_TYPES = new Set<string>([
@@ -879,25 +880,20 @@ function ReminderBoardNativeCard({
                     </span>
                   )}
                 </button>
-                <select
-                value=""
-                data-testid={`reminder-snooze-${row.todo.id}`}
-                disabled={!editable}
+                <ThemeSelect
+                label="稍后"
+                testId={`reminder-snooze-${row.todo.id}`}
                 title="稍后提醒"
-                onChange={(e) => {
-                  const minutes = Number(e.target.value);
-                  if (minutes > 0) {
-                    snooze(row, minutes);
-                  }
-                }}
-                className="shrink-0 rounded-md border td-border-soft px-0.5 py-0.5 text-[9px] td-input-surface text-[var(--td-text-muted)]"
-              >
-                <option value="">稍后</option>
-                <option value="5">5 分钟</option>
-                <option value="10">10 分钟</option>
-                <option value="30">30 分钟</option>
-                <option value="60">1 小时</option>
-              </select>
+                disabled={!editable}
+                placement="up"
+                items={[
+                  { value: "5", label: "5 分钟" },
+                  { value: "10", label: "10 分钟" },
+                  { value: "30", label: "30 分钟" },
+                  { value: "60", label: "1 小时" },
+                ]}
+                onSelect={(value) => snooze(row, Number(value))}
+              />
                 <button
                   type="button"
                   data-testid={`reminder-skip-${todo.id}`}
