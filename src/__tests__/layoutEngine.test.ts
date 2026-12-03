@@ -1,0 +1,108 @@
+// 桌面/抽屉双模布局引擎单元测试
+import { describe } from "vitest";
+import { expect } from "vitest";
+import { it } from "vitest";
+import { autoAlignDesktopCards } from "../shared/layoutEngine";
+import { findEmptyDesktopSlot } from "../shared/layoutEngine";
+import { removeCardWithoutReflow } from "../shared/layoutEngine";
+import { reorderDrawerCards } from "../shared/layoutEngine";
+import type { CardInstance } from "../shared/types";
+
+/** 构造测试用卡片实例 */
+const makeCard = (
+  id: string,
+  xPct: number,
+  yPct: number,
+  drawerOrder: number,
+  hidden = false,
+): CardInstance => ({
+  id,
+  kind: "container",
+  title: id,
+  items: [],
+  hidden,
+  pinnedInDrawer: false,
+  desktopLayout: {
+    xPct,
+    yPct,
+    width: 280,
+    height: 220,
+  },
+  drawerOrder,
+});
+
+describe("layoutEngine", () => {
+  it("finds a non-overlapping desktop slot for a newly added card", () => {
+    const vp = { width: 1920, height: 1040 };
+    const existing = [makeCard("c1", 0.82, 0.04, 0)];
+    const slot = findEmptyDesktopSlot(existing, { width: 280, height: 220 }, vp);
+
+    const c1Left = 0.82 * vp.width;
+    const c1Top = 0.04 * vp.height;
+    const slotLeft = slot.xPct * vp.width;
+    const slotTop = slot.yPct * vp.height;
+    const overlaps =
+      slotLeft < c1Left + 280 &&
+      slotLeft + 280 > c1Left &&
+      slotTop < c1Top + 220 &&
+      slotTop + 220 > c1Top;
+
+    expect(overlaps).toBe(false);
+  });
+
+  it("keeps remaining desktop coordinates untouched when deleting a card, while compacting drawer order", () => {
+    const c1 = makeCard("c1", 0.8, 0.05, 0);
+    const c2 = makeCard("c2", 0.8, 0.35, 1);
+    const remaining = removeCardWithoutReflow([c1, c2], "c1");
+
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].desktopLayout).toEqual(c2.desktopLayout);
+    expect(remaining[0].drawerOrder).toBe(0);
+  });
+
+  it("reorders drawer sequence without mutating desktop coordinates", () => {
+    const c1 = makeCard("c1", 0.7, 0.1, 0);
+    const c2 = makeCard("c2", 0.7, 0.4, 1);
+    const next = reorderDrawerCards([c1, c2], "c2", "c1");
+
+    expect(next.find((c) => c.id === "c2")?.drawerOrder).toBe(0);
+    expect(next.find((c) => c.id === "c2")?.desktopLayout).toEqual(c2.desktopLayout);
+  });
+
+  it("aligns 3 overlapping desktop cards into non-overlapping slots while preserving hidden card positions", () => {
+    const vp = { width: 1920, height: 1040 };
+    const c1 = makeCard("c1", 0.5, 0.2, 0, false);
+    const c2 = makeCard("c2", 0.51, 0.21, 1, false);
+    const c3 = makeCard("c3", 0.52, 0.22, 2, false);
+    const hiddenCard = makeCard("c4-hidden", 0.12, 0.34, 3, true);
+
+    const aligned = autoAlignDesktopCards([c1, c2, c3, hiddenCard], vp);
+    const visibleAligned = aligned.filter((c) => !c.hidden);
+
+    expect(aligned).toHaveLength(4);
+    expect(visibleAligned).toHaveLength(3);
+
+    // 验证 3 张可见卡片两两之间均不重叠
+    for (let i = 0; i < visibleAligned.length; i += 1) {
+      for (let j = i + 1; j < visibleAligned.length; j += 1) {
+        const a = visibleAligned[i].desktopLayout;
+        const b = visibleAligned[j].desktopLayout;
+        const aLeft = Math.round(a.xPct * vp.width);
+        const aTop = Math.round(a.yPct * vp.height);
+        const bLeft = Math.round(b.xPct * vp.width);
+        const bTop = Math.round(b.yPct * vp.height);
+        const overlaps =
+          aLeft < bLeft + b.width &&
+          aLeft + a.width > bLeft &&
+          aTop < bTop + b.height &&
+          aTop + a.height > bTop;
+
+        expect(overlaps).toBe(false);
+      }
+    }
+
+    // 验证隐藏卡片保持原始桌面坐标不变
+    const alignedHidden = aligned.find((c) => c.id === "c4-hidden");
+    expect(alignedHidden?.desktopLayout).toEqual(hiddenCard.desktopLayout);
+  });
+});
