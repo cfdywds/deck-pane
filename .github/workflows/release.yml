@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "手动指定发布 Tag（如 v0.1.1；留空则读取 version.json）"
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ github.event.inputs.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  PYTHONIOENCODING: utf-8
+  RUST_BACKTRACE: "1"
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag_name || '' }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate release tag and version parity
+        id: meta
+        shell: pwsh
+        run: |
+          $tagArg = "${{ github.event.inputs.tag_name }}"
+          if ([string]::IsNullOrWhiteSpace($tagArg)) {
+            python scripts/version_tool.py verify-ci
+          } else {
+            python scripts/version_tool.py verify-ci --tag "$tagArg"
+          }
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies (official registry)
+        shell: pwsh
+        run: npm ci --registry=https://registry.npmjs.org
+
+      - name: Frontend typecheck and unit tests
+        shell: pwsh
+        run: |
+          npx tsc --noEmit
+          npx vitest run
+
+      - name: Rust format, clippy, and unit tests
+        shell: pwsh
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri application and NSIS installer
+        shell: pwsh
+        run: npm run tauri build
+
+      - name: Assemble and verify Windows release artifacts
+        shell: pwsh
+        run: python scripts/package_windows.py --mode release --tag "$env:TAG" --out-dir dist-release
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            dist-release/*.exe
+            dist-release/*.zip
+            dist-release/SHA256SUMS.txt
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build-windows.outputs.tag }}
+      VERSION: ${{ needs.build-windows.outputs.version }}
+      PRERELEASE: ${{ needs.build-windows.outputs.prerelease }}
+    steps:
+      - name: Checkout repository for changelog
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-windows.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: release-assets
+
+      - name: Generate SHA256SUMS and Release Notes
+        run: |
+          python3 scripts/generate_release_notes.py \
+            --tag "${TAG}" \
+            --assets-dir release-assets \
+            --out release_notes.md \
+            --version-file version.json
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Deck Pane ${{ env.TAG }}
+          body_path: release_notes.md
+          prerelease: ${{ env.PRERELEASE == 'true' }}
+          files: |
+            release-assets/*.exe
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
+
+      - name: Checkout main for CI hash sync
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main-sync
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Sync CI Hashes into version.json [skip ci]
+        run: |
+          python3 scripts/generate_release_notes.py \
+            --tag "${TAG}" \
+            --assets-dir release-assets \
+            --version-file main-sync/version.json \
+            --sync-version-file
+          cd main-sync
+          if ! git diff --quiet -- version.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- version.json
+            git commit -m "chore(release): 回写 ${TAG} 产物校验哈希 [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "version.json 无变更或非当前主干版本，跳过回写。"
+          fi

@@ -83,7 +83,24 @@ cd deck-pane
 
 npm install            # 安装前端依赖
 npm run tauri dev      # 启动开发模式（热重载 + 桌面态）
+npm run dev:build      # 开发调试打包（自动产出 vX.Y.Z.<时间戳> 4段产物到 dist-dev/）
 npm run tauri build    # 构建 Release 可执行文件与 NSIS 安装包
+```
+
+### 版本规范与自动发版
+
+- **正式 Release Tag 规范**：`vX.Y.Z`（3 段语义化版本，如 `v0.1.1`），每次正式发版**至少递增其中一位**；仅用于触发 GitHub Release（带 `-beta` / `-rc.1` 等后缀时自动标为 Pre-release）。
+- **开发调试构建规范**：`vX.Y.Z.<时间戳>`（4 段格式，如 `v0.1.0.202612031520`），只迭代第 4 位时间戳；运行 `npm run dev:build` 自动输出至 `dist-dev/<tag>/` 且不改动仓库内清单版本号。
+- **CI 自动构建与发布**（[.github/workflows/release.yml](.github/workflows/release.yml)）：
+  - 推送 `v*` Tag 或手动触发 `workflow_dispatch` 后，先在 `windows-latest` 执行全部类型检查、单测、Rust fmt/clippy 与 `cargo test`，再产出并校验免管理员用户态 NSIS 安装包与绿色 `.zip` 便携包；最后生成更新日志、`SHA256SUMS.txt` 并发布 Release，同时回写产物校验哈希至 [version.json](version.json)（`[skip ci]`）。
+
+```powershell
+# 标准发版命令（不会由脚手架自动提交或推送）
+npm run version:bump patch
+git add -- version.json package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json src-tauri/src/mail/presets.rs
+git commit -m "chore(release): 升级版本至 v0.1.1"
+git tag v0.1.1
+git push origin main --tags
 ```
 
 默认构建产物位置（名称随当前工作区 `productName` / Cargo 包名生成）：

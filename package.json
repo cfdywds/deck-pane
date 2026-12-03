@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "dev:build": "python scripts/package_windows.py --mode dev --run-build",
+    "version:bump": "python scripts/version_tool.py bump"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

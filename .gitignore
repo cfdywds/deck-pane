@@ -14,3 +14,7 @@ docs/handoffs/
 secrets.enc
 *.tsbuildinfo
 .tmp/
+dist-dev/
+dist-release/
+release-assets/
+release_notes.md
