@@ -296,6 +296,13 @@ export function DesktopApp() {
         : splitterSnap(centerX, pageWidthPx);
       const nextX = Math.max(paneLeftPx, snappedCenter - layout.width / 2);
       const nextXPct = Number((nextX / viewportWidth).toFixed(4));
+      // 松手后视图跟到卡片所在页：拖到右边松手即“落在第 2 页”（拖拽中不切页，避免容器平移把卡片从光标下带走）
+      if (persist && pageWidthPx > 0) {
+        const targetPage = Math.floor((nextX + layout.width / 2) / pageWidthPx);
+        if (targetPage >= 0 && targetPage !== currentPage && targetPage < 8) {
+          setPage(targetPage);
+        }
+      }
       if (nextXPct === layout.xPct) {
         handleUpdateLayout(cardId, layout, persist);
         return;
@@ -582,11 +589,31 @@ export function DesktopApp() {
 
       {organizerCard && pagedLayout.pageCount > 1 && (
         <div className="fixed bottom-3 left-1/2 z-[68] -translate-x-1/2">
+          <button
+            type="button"
+            data-testid="page-prev"
+            aria-label="上一页"
+            onClick={() => setPage((prev) => Math.max(0, prev - 1))}
+            disabled={currentPage === 0}
+            className="px-1 text-xs leading-none rounded-md td-surface-hover text-[var(--td-text-muted)] disabled:opacity-30"
+          >
+            ‹
+          </button>
           <PageDots
             page={currentPage}
             pageCount={pagedLayout.pageCount}
             onJump={setPage}
           />
+          <button
+            type="button"
+            data-testid="page-next"
+            aria-label="下一页"
+            onClick={() => setPage((prev) => Math.min(pagedLayout.pageCount - 1, prev + 1))}
+            disabled={currentPage >= pagedLayout.pageCount - 1}
+            className="px-1 text-xs leading-none rounded-md td-surface-hover text-[var(--td-text-muted)] disabled:opacity-30"
+          >
+            ›
+          </button>
         </div>
       )}
 
