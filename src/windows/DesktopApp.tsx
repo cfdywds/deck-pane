@@ -51,7 +51,7 @@ export function DesktopApp() {
   const [viewportWidth, setViewportWidth] = useState(() =>
     Math.max(window.innerWidth, 320),
   );
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(() => Number(window.localStorage.getItem("td_desktop_page") ?? 0) || 0);
   const lastFlipRef = useRef(0);
 
   // 窗口尺寸变化时同步页宽基准（翻页为纯视图层，不触碰卡片坐标）
@@ -263,6 +263,10 @@ export function DesktopApp() {
     [contentRightPx, organizerCard, pageWidthPx, paneLeftPx, viewportWidth],
   );
   const currentPage = Math.min(page, pagedLayout.pageCount - 1);
+  // 页码持久化：重启后回到上次停留的页
+  useEffect(() => {
+    window.localStorage.setItem("td_desktop_page", String(currentPage));
+  }, [currentPage]);
   // 完全落在左栏固定区内的卡片不参与平移（桌面整理卡本身即为左栏）
   const fixedCardIds = new Set(
     visibleCards
@@ -331,7 +335,8 @@ export function DesktopApp() {
       return;
     }
     const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaX) <= 40) {
+      const delta = event.shiftKey ? event.deltaY : event.deltaX;
+      if (Math.abs(delta) <= 40) {
         return;
       }
       const now = Date.now();
@@ -340,7 +345,7 @@ export function DesktopApp() {
       }
       lastFlipRef.current = now;
       setPage((prev) =>
-        Math.min(pageCount - 1, Math.max(0, prev + Math.sign(event.deltaX))),
+        Math.min(pageCount - 1, Math.max(0, prev + Math.sign(delta))),
       );
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -354,7 +359,11 @@ export function DesktopApp() {
       ) {
         return;
       }
-      if (event.key === "PageDown") {
+      if (event.key === "ArrowRight") {
+        setPage((prev) => Math.min(pageCount - 1, prev + 1));
+      } else if (event.key === "ArrowLeft") {
+        setPage((prev) => Math.max(0, prev - 1));
+      } else if (event.key === "PageDown") {
         setPage((prev) => Math.min(pageCount - 1, prev + 1));
       } else if (event.key === "PageUp") {
         setPage((prev) => Math.max(0, prev - 1));
@@ -370,6 +379,8 @@ export function DesktopApp() {
 
   // 翻页动画（220ms）结束后重算穿透命中矩形，避免过渡中间位置被固化
   useEffect(() => {
+    // 切页瞬间先同步一次，避免动画期间的旧命中区挡住点击
+    reportHitRects();
     const timer = window.setTimeout(() => {
       reportHitRects();
     }, 260);
@@ -471,6 +482,16 @@ export function DesktopApp() {
   useEffect(() => {
     const unlisten = listenReminderDue((payload) => {
       setReminderFlash({ title: payload.title });
+      const target = cards.find((c) => c.id === payload.cardId);
+      if (target) {
+        // 置顶并翻到该卡所在页，否则提醒了也看不见
+        bringToFront(target.id);
+        const centerX = target.desktopLayout.xPct * window.innerWidth + target.desktopLayout.width / 2;
+        const targetPage = Math.floor(centerX / Math.max(1, pageWidthPx));
+        if (targetPage > 0) {
+          setPage(targetPage);
+        }
+      }
       window.setTimeout(() => setReminderFlash(null), 8000);
     });
     return () => {

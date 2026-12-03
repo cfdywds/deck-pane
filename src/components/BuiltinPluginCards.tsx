@@ -582,6 +582,7 @@ function TodoListNativeCard({
                       {item.recurrence?.human ?? "周期"} ✎
                     </button>
                   ) : (
+                    <>
                   <ReminderTimeField
                     value={item.remindAt}
                     onChange={(iso) =>
@@ -590,6 +591,12 @@ function TodoListNativeCard({
                       )
                     }
                   />
+                  {item.snoozedUntil && new Date(item.snoozedUntil).getTime() > Date.now() && (
+                    <span className="shrink-0 text-[9px] text-[var(--td-text-muted)]">
+                      已稍后 {new Date(item.snoozedUntil).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  )}
+                    </>
                 )}
                 <button
                   type="button"
@@ -798,7 +805,10 @@ function ReminderBoardNativeCard({
       list.map((t) => {
         if (t.id !== row.todo.id) return t;
         if (t.kind === "recurring") {
-          return { ...t, lastDoneDate: todayStampValue };
+            const tomorrow = new Date();
+            tomorrow.setDate(tomorrow.getDate() + 1);
+            tomorrow.setHours(0, 0, 0, 0);
+            return { ...t, snoozedUntil: tomorrow.toISOString() };
         }
         const base = t.remindAt ? new Date(t.remindAt) : new Date();
         base.setDate(base.getDate() + 1);
@@ -869,16 +879,25 @@ function ReminderBoardNativeCard({
                     </span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  data-testid={`reminder-snooze-${todo.id}`}
-                  title={editable ? "稍后 10 分钟" : "未接线跨卡写回，暂不可改"}
-                  disabled={!editable}
-                  onClick={() => snooze(row, 10)}
-                  className="text-[9px] px-1 py-0.5 rounded-md td-surface-hover shrink-0 disabled:opacity-40"
-                >
-                  稍后
-                </button>
+                <select
+                value=""
+                data-testid={`reminder-snooze-${row.todo.id}`}
+                disabled={!editable}
+                title="稍后提醒"
+                onChange={(e) => {
+                  const minutes = Number(e.target.value);
+                  if (minutes > 0) {
+                    snooze(row, minutes);
+                  }
+                }}
+                className="shrink-0 rounded-md border td-border-soft px-0.5 py-0.5 text-[9px] td-input-surface text-[var(--td-text-muted)]"
+              >
+                <option value="">稍后</option>
+                <option value="5">5 分钟</option>
+                <option value="10">10 分钟</option>
+                <option value="30">30 分钟</option>
+                <option value="60">1 小时</option>
+              </select>
                 <button
                   type="button"
                   data-testid={`reminder-skip-${todo.id}`}
