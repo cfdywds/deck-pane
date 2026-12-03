@@ -72,18 +72,48 @@ jobs:
         shell: pwsh
         run: npm ci --registry=https://registry.npmjs.org
 
-      - name: Frontend typecheck and unit tests
+      - name: Frontend typecheck, unit tests, and bundle build
         shell: pwsh
         run: |
           npx tsc --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx vitest run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Rust format, clippy, and unit tests
+      - name: Rust format check
         shell: pwsh
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "::error::cargo fmt check failed"
+            exit $LASTEXITCODE
+          }
+
+      - name: Rust clippy check
+        shell: pwsh
+        run: |
+          $out = cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          if ($code -ne 0) {
+            $tail = ($out | Select-Object -Last 25) -join " | "
+            Write-Output "::error::$tail"
+            exit $code
+          }
+
+      - name: Rust unit tests
+        shell: pwsh
+        run: |
+          $out = cargo test --manifest-path src-tauri/Cargo.toml 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          if ($code -ne 0) {
+            $tail = ($out | Select-Object -Last 25) -join " | "
+            Write-Output "::error::$tail"
+            exit $code
+          }
 
       - name: Build Tauri application and NSIS installer
         shell: pwsh
