@@ -240,7 +240,8 @@ export function DesktopApp() {
         open={galleryOpen}
         plugins={plugins}
         enabledPluginIds={settings.enabledPlugins}
-        hiddenCards={hiddenCards}
+        cards={cards}
+      hiddenCards={hiddenCards}
         onRestoreCard={handleRestoreCard}
         onAddStarterCards={() => {
           handleAddStarterCards();

@@ -1,5 +1,7 @@
-// 新建卡片画廊弹窗：内置卡片类型与已启用插件卡片类型选择
+// 新建卡片画廊弹窗：核心卡片与扩展卡片（内置扩展 + 插件扩展）选择
 import { useState } from "react";
+import { CORE_CARD_TEMPLATES, EXTENSION_CARD_TEMPLATES, isDuplicateUniqueCard } from "../shared/cardTemplates";
+import type { BuiltinCardTemplate } from "../shared/cardTemplates";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
 import type { CardKind } from "../shared/types";
@@ -11,12 +13,16 @@ export interface CardTemplateDraft {
   pluginTypeId?: string;
   pluginConfig?: Record<string, unknown>;
   defaultSize: DefaultCardSize;
+  /** 唯一卡片：由模板或插件 manifest 声明，添加过一次后不可重复添加 */
+  unique?: boolean;
 }
 
 interface Props {
   open: boolean;
   plugins: LoadedPlugin[];
   enabledPluginIds: string[];
+  /** 现有卡片（含隐藏），用于判定唯一卡片是否已添加 */
+  cards?: CardInstance[];
   hiddenCards?: CardInstance[];
   onRestoreCard?: (cardId: string) => void;
   onAddStarterCards?: () => void;
@@ -24,51 +30,6 @@ interface Props {
   onCreateCard: (draft: CardTemplateDraft) => void;
   onClose: () => void;
 }
-
-const BUILTIN_TEMPLATES: Array<{
-  kind: CardKind;
-  title: string;
-  desc: string;
-  icon: string;
-  defaultSize: DefaultCardSize;
-}> = [
-  {
-    kind: "container",
-    title: "通用容器",
-    desc: "聚合工具、文件夹、网页链接与快捷条目",
-    icon: "🧰",
-    defaultSize: { width: 304, height: 320 },
-  },
-  {
-    kind: "folder_mirror",
-    title: "文件夹镜像",
-    desc: "绑定本地目录并一键打开资源管理器或终端",
-    icon: "📁",
-    defaultSize: { width: 288, height: 224 },
-  },
-  {
-    kind: "notes",
-    title: "Markdown 随笔",
-    desc: "支持回车快速记录、FTS5 检索与弹窗编辑",
-    icon: "📝",
-    defaultSize: { width: 320, height: 320 },
-  },
-  {
-    kind: "vault",
-    title: "密钥保险箱",
-    desc: "本地加密存储凭据，点击脱敏复制并在 30 秒清空",
-    icon: "🛡️",
-    defaultSize: { width: 304, height: 288 },
-  },
-  {
-    kind: "mail",
-    title: "邮箱聚合",
-    desc: "绑定 QQ / 163 / 企业邮箱 / Gmail，聚合未读并按账号分段或按时间混排，网页端快捷回复",
-    icon: "✉️",
-    defaultSize: { width: 352, height: 384 },
-  },
-];
-
 /**
  * 桌面卡片画廊弹窗：列出内置卡片模板与插件扩展卡片
  */
@@ -76,6 +37,7 @@ export function CardGalleryModal({
   open,
   plugins,
   enabledPluginIds,
+  cards = [],
   hiddenCards = [],
   onRestoreCard,
   onAddStarterCards,
@@ -99,11 +61,19 @@ export function CardGalleryModal({
       })),
     );
 
-  const handleSelectBuiltin = (tpl: (typeof BUILTIN_TEMPLATES)[number]) => {
+  // 唯一卡片：已存在（含隐藏）则置灰，避免重复添加
+  const isAdded = (draft: {
+    kind: CardKind;
+    pluginTypeId?: string;
+    unique?: boolean;
+  }) => isDuplicateUniqueCard(cards, draft);
+
+  const handleSelectBuiltin = (tpl: BuiltinCardTemplate) => {
     onCreateCard({
       kind: tpl.kind,
       title: customTitle.trim() || tpl.title,
       defaultSize: tpl.defaultSize,
+      unique: tpl.unique,
     });
     setCustomTitle("");
     onClose();
@@ -175,79 +145,119 @@ export function CardGalleryModal({
 
         <div className="space-y-2">
           <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
-            内置核心卡片
+            核心卡片
           </div>
           <div className="grid grid-cols-2 gap-2.5">
-            {BUILTIN_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.kind}
-                type="button"
-                onClick={() => handleSelectBuiltin(tpl)}
-                className="text-left rounded-xl p-3 border border-white/30 bg-[var(--td-item-bg)] hover:brightness-105 transition space-y-1"
-              >
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <span>{tpl.icon}</span>
-                  <span>{tpl.title}</span>
-                </div>
-                <p className="text-[10px] text-[var(--td-text-muted)] leading-relaxed">
-                  {tpl.desc}
-                </p>
-              </button>
-            ))}
+            {CORE_CARD_TEMPLATES.map((tpl) => {
+              const added = isAdded({ kind: tpl.kind, unique: tpl.unique });
+              return (
+                <button
+                  key={tpl.kind}
+                  type="button"
+                  data-testid={`gallery-core-${tpl.kind}`}
+                  disabled={added}
+                  title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
+                  onClick={() => handleSelectBuiltin(tpl)}
+                  className="relative text-left rounded-xl p-3 border border-white/30 bg-[var(--td-item-bg)] hover:brightness-105 transition space-y-1 disabled:opacity-55 disabled:cursor-not-allowed disabled:hover:brightness-100"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <span>{tpl.icon}</span>
+                    <span>{tpl.title}</span>
+                    {added && (
+                      <span className="ml-auto text-[9px] px-1 py-px rounded bg-black/10 text-[var(--td-text-muted)] shrink-0">
+                        已添加
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-[var(--td-text-muted)] leading-relaxed">
+                    {tpl.desc}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {pluginCards.length > 0 && (
-          <div className="space-y-2">
-            <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
-              插件扩展卡片
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              {pluginCards.map(({ pluginName, cardType }) => {
-                const defaultConfig: Record<string, unknown> = {};
-                if (cardType.configSchema) {
-                  for (const [key, field] of Object.entries(
-                    cardType.configSchema,
-                  )) {
-                    if (field.default !== undefined) {
-                      defaultConfig[key] = field.default;
-                    }
+        <div className="space-y-2">
+          <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
+            扩展卡片
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            {EXTENSION_CARD_TEMPLATES.map((tpl) => {
+              const added = isAdded({ kind: tpl.kind, unique: tpl.unique });
+              return (
+                <button
+                  key={tpl.kind}
+                  type="button"
+                  data-testid={`gallery-extension-${tpl.kind}`}
+                  disabled={added}
+                  title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
+                  onClick={() => handleSelectBuiltin(tpl)}
+                  className="relative text-left rounded-xl p-3 border border-white/30 bg-[var(--td-item-bg)] hover:brightness-105 transition space-y-1 disabled:opacity-55 disabled:cursor-not-allowed disabled:hover:brightness-100"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <span>{tpl.icon}</span>
+                    <span>{tpl.title}</span>
+                    <span className="ml-auto text-[9px] px-1 py-px rounded bg-black/10 text-[var(--td-text-muted)] shrink-0">
+                      {added ? "已添加" : "内置扩展"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-[var(--td-text-muted)] leading-relaxed">
+                    {tpl.desc}
+                  </p>
+                </button>
+              );
+            })}
+
+            {pluginCards.map(({ pluginName, cardType }) => {
+              const added = isAdded({
+                kind: "plugin",
+                pluginTypeId: cardType.typeId,
+                unique: cardType.unique,
+              });
+              const defaultConfig: Record<string, unknown> = {};
+              if (cardType.configSchema) {
+                for (const [key, field] of Object.entries(cardType.configSchema)) {
+                  if (field.default !== undefined) {
+                    defaultConfig[key] = field.default;
                   }
                 }
-                return (
-                  <button
-                    key={cardType.typeId}
-                    type="button"
-                    onClick={() => {
-                      onCreateCard({
-                        kind: "plugin",
-                        title: customTitle.trim() || cardType.title,
-                        pluginTypeId: cardType.typeId,
-                        pluginConfig: defaultConfig,
-                        defaultSize: cardType.defaultSize,
-                      });
-                      setCustomTitle("");
-                      onClose();
-                    }}
-                    className="text-left rounded-xl p-3 border border-white/30 bg-[var(--td-item-bg)] hover:brightness-105 transition space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">
-                        {cardType.title}
-                      </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/10">
-                        {pluginName}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-[var(--td-text-muted)]">
-                      {cardType.description ?? "沙箱插件卡片"}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
+              }
+              return (
+                <button
+                  key={cardType.typeId}
+                  type="button"
+                  data-testid={`gallery-plugin-${cardType.typeId}`}
+                  disabled={added}
+                  title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
+                  onClick={() => {
+                    onCreateCard({
+                      kind: "plugin",
+                      title: customTitle.trim() || cardType.title,
+                      pluginTypeId: cardType.typeId,
+                      pluginConfig: defaultConfig,
+                      defaultSize: cardType.defaultSize,
+                      unique: cardType.unique,
+                    });
+                    setCustomTitle("");
+                    onClose();
+                  }}
+                  className="relative text-left rounded-xl p-3 border border-white/30 bg-[var(--td-item-bg)] hover:brightness-105 transition space-y-1 disabled:opacity-55 disabled:cursor-not-allowed disabled:hover:brightness-100"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">{cardType.title}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/10">
+                      {added ? "已添加" : pluginName}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-[var(--td-text-muted)]">
+                    {cardType.description ?? "沙箱插件卡片"}
+                  </p>
+                </button>
+              );
+            })}
           </div>
-        )}
+        </div>
 
         {hiddenCards.length > 0 && (
           <div className="space-y-2 pt-2 border-t border-black/10">

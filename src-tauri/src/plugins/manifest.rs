@@ -48,6 +48,9 @@ pub struct CardTypeContribution {
     pub default_size: SizeSpec,
     #[serde(default)]
     pub config_schema: HashMap<String, serde_json::Value>,
+    /// 唯一卡片：同一 typeId 只允许存在一张（如桌面整理、待办清单）
+    #[serde(default)]
+    pub unique: bool,
 }
 
 /// 卡片默认尺寸规格

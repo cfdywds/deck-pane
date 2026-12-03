@@ -9,6 +9,7 @@
     "cardTypes": [
       {
         "typeId": "clipboard-history",
+      "unique": true,
         "title": "剪贴板历史",
         "description": "支持文本、图片、链接分类筛选与搜索置顶",
         "entry": "dist/index.html",

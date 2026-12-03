@@ -9,6 +9,7 @@
     "cardTypes": [
       {
         "typeId": "todo-list",
+      "unique": true,
         "title": "待办清单",
         "description": "回车快速记录待办、优先级圆点与未完成角标",
         "entry": "dist/index.html",

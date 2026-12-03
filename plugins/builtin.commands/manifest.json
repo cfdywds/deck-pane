@@ -9,6 +9,7 @@
     "cardTypes": [
       {
         "typeId": "quick-commands",
+      "unique": true,
         "title": "快捷命令台",
         "description": "常用命令静默预览末尾 20 行输出或一键在终端打开",
         "entry": "dist/index.html",

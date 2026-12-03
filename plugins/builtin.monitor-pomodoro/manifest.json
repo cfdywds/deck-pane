@@ -9,6 +9,7 @@
     "cardTypes": [
       {
         "typeId": "system-monitor",
+      "unique": true,
         "title": "系统资源监控",
         "description": "按需采样 CPU 与内存占用，隐藏态零后台耗电",
         "entry": "dist/monitor.html",

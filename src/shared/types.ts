@@ -111,6 +111,8 @@ export interface DefaultCardSize {
 }
 
 export interface CardTypeContribution {
+  /** 唯一卡片：同一改 typeId 只允许存在一张，已添加时画廊置灰 */
+  unique?: boolean;
   typeId: string;
   title: string;
   description?: string;

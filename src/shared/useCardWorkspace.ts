@@ -22,6 +22,7 @@ import { applyThemeTokens } from "./themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
 import { resolveAvailableThemes } from "./themeEngine";
+import { isDuplicateUniqueCard } from "./cardTemplates";
 import type { CardInstance } from "./types";
 import type { DesktopRect } from "./types";
 import type { DockSettings } from "./types";
@@ -505,6 +506,10 @@ export function useCardWorkspace({
   const handleCreateCard = useCallback((draft: CardTemplateDraft) => {
     const vp = getViewportSizeRef.current();
     setCards((prev) => {
+      // 唯一卡片二次防线：即使绕过画廊也不允许出现第二张（隐藏卡片同样计入）
+      if (isDuplicateUniqueCard(prev, draft)) {
+        return prev;
+      }
       const slot = findEmptyDesktopSlot(prev, draft.defaultSize, vp);
       const created: CardInstance = {
         id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
