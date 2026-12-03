@@ -110,7 +110,9 @@ reminders/
 
 ## 7. 提醒卡（`reminder-board`）
 
-- 在 `plugins/builtin.todo/manifest.json` 的 `contributes.cardTypes` 增加 `reminder-board`（`unique: true`），与 `todo-list` 共享同一份 `todos` 数据（两个卡片各自持有 `todos` 时以进入编辑的那张为准，本期不做双向实时合并，卡片保存时按条目 id 合并）；
+- 在 `plugins/builtin.todo/manifest.json` 的 `contributes.cardTypes` 增加 `reminder-board`（`unique: true`）；
+- **数据聚合**：提醒卡通过 `TodoSourcesContext`（`src/shared/todoSources.tsx`）拿到全部启用卡片的 `todos`，按来源卡片聚合展示；未提供 provider 时回退到自身 `pluginConfig.todos`。勾选/稍后/跳过写回**来源卡片**（`onPatchCard(cardId, todos)`），来源不是本卡且没有该回调时只读展示，禁止静默改错卡；
+- 卡片每 60 秒重渲染一次（仅本地 tick），保证跨零点后 `lastDoneDate` 分组与勾选态自动刷新；
 - 分组：今天 / 明天 / 未来 7 天 / 已过期；
 - 周期条目只显示当天这一次；已完成显示为灰色勾选；
 - 每行操作：完成、稍后 10 分钟、今天跳过（周期条目）；
