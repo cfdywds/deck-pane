@@ -1,0 +1,1303 @@
+// 官方内置插件原生 React 卡片组件：免除沙箱 iframe 站点隔离多进程开销，与插件协议及主题变量保持 100% 一致
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getSystemStats } from "../shared/ipc";
+import { launchTool } from "../shared/ipc";
+import { listDesktopShortcuts } from "../shared/ipc";
+import { listenEvent } from "../shared/ipc";
+import { openFolderOrTerminal } from "../shared/ipc";
+import { queryClipboardHistory } from "../shared/ipc";
+import { runQuickCommand } from "../shared/ipc";
+import { setDesktopIconsHidden } from "../shared/ipc";
+import { syncSystemClipboard } from "../shared/ipc";
+import { toggleClipboardPin } from "../shared/ipc";
+import { writeSystemClipboard } from "../shared/ipc";
+import type { ClipboardEntry } from "../shared/ipc";
+import type { DesktopShortcut } from "../shared/ipc";
+import type { LoadedPlugin } from "../shared/ipc";
+import type { QuickCommandResult } from "../shared/ipc";
+import { SchemaForm } from "../shared/schemaForm";
+import type { CardInstance } from "../shared/types";
+import type { DesktopRect } from "../shared/types";
+import { CardShell } from "./CardShell";
+
+const BUILTIN_NATIVE_TYPES = new Set([
+  "desktop-organizer",
+  "todo-list",
+  "clipboard-history",
+  "quick-commands",
+  "system-monitor",
+  "pomodoro-timer",
+]);
+
+/**
+ * 判断卡片是否属于官方内置可信卡片类型（仅 builtin.* 插件直通轻量化 React 渲染，第三方插件仍走沙箱 iframe）
+ */
+export function isBuiltinOfficialCard(
+  plugin: LoadedPlugin | undefined,
+  pluginTypeId?: string,
+): boolean {
+  return Boolean(
+    plugin?.manifest.id.startsWith("builtin.") &&
+      pluginTypeId &&
+      BUILTIN_NATIVE_TYPES.has(pluginTypeId),
+  );
+}
+
+/**
+ * 安全订阅 Tauri IPC 事件（兼容测试环境 mock 返回 undefined）
+ */
+function safeSubscribe(
+  subscribe: () => Promise<(() => void) | void> | undefined,
+  cleanups: Array<() => void>,
+) {
+  try {
+    const res = subscribe();
+    if (res && typeof res.then === "function") {
+      void res.then((unsub) => {
+        if (typeof unsub === "function") {
+          cleanups.push(unsub);
+        }
+      });
+    }
+  } catch {
+    // 忽略测试降级环境事件绑定异常
+  }
+}
+
+interface BuiltinCardProps {
+  card: CardInstance;
+  plugin: LoadedPlugin;
+  layoutLocked: boolean;
+  variant?: "desktop" | "drawer";
+  drawerAxis?: "vertical" | "horizontal";
+  onMoveInDrawer?: (direction: -1 | 1) => void;
+  onModalOpenChange?: (open: boolean) => void;
+  onUpdateCard: (next: CardInstance) => void;
+  onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
+  onDeleteCard: (cardId: string) => void;
+}
+
+type OrganizerGroupKind = "app" | "url" | "folder" | "file";
+
+const ORGANIZER_GROUP_META: Record<
+  OrganizerGroupKind,
+  { title: string; icon: string }
+> = {
+  app: { title: "应用与快捷方式", icon: "🚀" },
+  url: { title: "网页捷径", icon: "🌐" },
+  folder: { title: "桌面文件夹", icon: "📁" },
+  file: { title: "桌面文件", icon: "📄" },
+};
+
+/**
+ * 原生桌面快捷整理卡片（单次拉取缓存图标 + 隐藏系统桌面图标联动）
+ */
+function DesktopOrganizerNativeCard({
+  card,
+  onUpdateCard,
+}: {
+  card: CardInstance;
+  onUpdateCard: (next: CardInstance) => void;
+}) {
+  const cfg = card.pluginConfig ?? {};
+  const hideSystemIcons =
+    typeof cfg.hideSystemIcons === "boolean"
+      ? cfg.hideSystemIcons
+      : typeof cfg.hideSystemDesktopIcons === "boolean"
+        ? cfg.hideSystemDesktopIcons
+        : true;
+
+  const [shortcuts, setShortcuts] = useState<DesktopShortcut[]>([]);
+  const [activeKind, setActiveKind] = useState<"all" | OrganizerGroupKind>(
+    "all",
+  );
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const syncedMissingPrefRef = useRef(false);
+
+  const loadShortcuts = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await listDesktopShortcuts();
+      setShortcuts(Array.isArray(list) ? list : []);
+    } catch {
+      setShortcuts([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadShortcuts();
+    const hasPref =
+      typeof cfg.hideSystemIcons === "boolean" ||
+      typeof cfg.hideSystemDesktopIcons === "boolean";
+    if (!hasPref && !syncedMissingPrefRef.current) {
+      syncedMissingPrefRef.current = true;
+      void setDesktopIconsHidden(true).catch(() => {});
+      onUpdateCard({
+        ...cardRef.current,
+        pluginConfig: {
+          ...(cardRef.current.pluginConfig ?? {}),
+          hideSystemIcons: true,
+        },
+      });
+    }
+  }, [loadShortcuts]);
+
+  const handleToggleIcons = async (checked: boolean) => {
+    setErrorMsg(null);
+    onUpdateCard({
+      ...card,
+      pluginConfig: {
+        ...(card.pluginConfig ?? {}),
+        hideSystemIcons: checked,
+      },
+    });
+    try {
+      await setDesktopIconsHidden(checked);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "切换桌面图标显示状态失败",
+      );
+    }
+  };
+
+  const filtered = shortcuts.filter(
+    (item) => activeKind === "all" || item.kind === activeKind,
+  );
+  const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
+
+  return (
+    <div className="h-full flex flex-col gap-1.5 min-h-0">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10 shrink-0">
+        <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={hideSystemIcons}
+            onChange={(e) => void handleToggleIcons(e.target.checked)}
+            className="td-switch"
+          />
+          <span>隐藏系统桌面图标</span>
+        </label>
+        <button
+          type="button"
+          onClick={() => void loadShortcuts()}
+          disabled={loading}
+          className="px-2 py-0.5 rounded-md border border-black/15 bg-[var(--td-item-bg)] text-[10px] hover:brightness-105 disabled:opacity-60"
+        >
+          {loading ? "扫描中" : "刷新"}
+        </button>
+      </div>
+
+      <div className="flex gap-1 shrink-0">
+        {(
+          [
+            { id: "all", label: "全部" },
+            { id: "app", label: "应用" },
+            { id: "url", label: "网页" },
+            { id: "folder", label: "目录" },
+            { id: "file", label: "文件" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveKind(tab.id)}
+            className={`flex-1 py-1 px-1.5 rounded-md text-[10px] transition ${
+              activeKind === tab.id
+                ? "bg-[var(--td-accent)] text-white font-semibold"
+                : "text-[var(--td-text-muted)] hover:bg-black/5"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {errorMsg && (
+        <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[10px] shrink-0">
+          <span className="truncate">{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="px-1 leading-none"
+            aria-label="关闭错误提示"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-2">
+        {filtered.length === 0 ? (
+          <div className="h-full min-h-[100px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+            当前分类下暂无桌面项目
+          </div>
+        ) : (
+          order.map((kind) => {
+            const groupItems = filtered.filter((i) => i.kind === kind);
+            if (groupItems.length === 0) {
+              return null;
+            }
+            return (
+              <div key={kind}>
+                <div className="text-[10px] font-bold text-[var(--td-text-muted)] mb-1">
+                  {ORGANIZER_GROUP_META[kind].title} ({groupItems.length})
+                </div>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-1.5">
+                  {groupItems.map((item) => (
+                    <button
+                      key={`${kind}-${item.path}`}
+                      type="button"
+                      title={item.path}
+                      onClick={() => {
+                        setErrorMsg(null);
+                        const action =
+                          kind === "folder"
+                            ? openFolderOrTerminal(item.path, false)
+                            : launchTool({ path: item.path });
+                        void action.catch((err) => {
+                          setErrorMsg(
+                            `打开「${item.name}」失败：${
+                              err instanceof Error ? err.message : "未知错误"
+                            }`,
+                          );
+                        });
+                      }}
+                      className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10 hover:border-[var(--td-accent)] text-left min-w-0 transition"
+                    >
+                      {item.iconDataUrl ? (
+                        <img
+                          src={item.iconDataUrl}
+                          alt=""
+                          className="w-5 h-5 object-contain shrink-0 rounded"
+                        />
+                      ) : (
+                        <span className="w-5 h-5 inline-flex items-center justify-center shrink-0 text-sm">
+                          {ORGANIZER_GROUP_META[kind].icon}
+                        </span>
+                      )}
+                      <span className="text-[11px] truncate flex-1">
+                        {item.name}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface TodoEntry {
+  id: string;
+  text: string;
+  priority: "high" | "medium" | "low";
+  done: boolean;
+}
+
+const TODO_PRIORITIES: Array<"high" | "medium" | "low"> = [
+  "high",
+  "medium",
+  "low",
+];
+const TODO_PRIORITY_DOT: Record<"high" | "medium" | "low", string> = {
+  high: "bg-red-500",
+  medium: "bg-amber-500",
+  low: "bg-blue-500",
+};
+const TODO_PRIORITY_LABEL: Record<"high" | "medium" | "low", string> = {
+  high: "高优先级",
+  medium: "中优先级",
+  low: "低优先级",
+};
+
+/**
+ * 原生快捷待办清单卡片（与 cards.json 实时双态双向同步）
+ */
+function TodoListNativeCard({
+  card,
+  onUpdateCard,
+}: {
+  card: CardInstance;
+  onUpdateCard: (next: CardInstance) => void;
+}) {
+  const cfg = card.pluginConfig ?? {};
+  const todos: TodoEntry[] = Array.isArray(cfg.todos)
+    ? (cfg.todos as TodoEntry[])
+    : [];
+  const defaultPriority =
+    typeof cfg.defaultPriority === "string" &&
+    TODO_PRIORITIES.includes(cfg.defaultPriority as TodoEntry["priority"])
+      ? (cfg.defaultPriority as TodoEntry["priority"])
+      : "medium";
+
+  const [filter, setFilter] = useState<"all" | "active" | "done">("all");
+  const [draftPriority, setDraftPriority] =
+    useState<TodoEntry["priority"]>(defaultPriority);
+  const [draftText, setDraftText] = useState("");
+
+  useEffect(() => {
+    setDraftPriority(defaultPriority);
+  }, [defaultPriority]);
+
+  const updateTodos = (nextTodos: TodoEntry[]) => {
+    onUpdateCard({
+      ...card,
+      pluginConfig: {
+        ...(card.pluginConfig ?? {}),
+        todos: nextTodos,
+      },
+    });
+  };
+
+  const pendingCount = todos.filter((t) => !t.done).length;
+  const visible = todos.filter((t) => {
+    if (filter === "active") return !t.done;
+    if (filter === "done") return Boolean(t.done);
+    return true;
+  });
+
+  return (
+    <div className="h-full flex flex-col gap-1.5 min-h-0">
+      <div className="flex items-center justify-between gap-2 shrink-0">
+        <div className="flex gap-1">
+          {(
+            [
+              { id: "all", label: "全部" },
+              { id: "active", label: "未完成" },
+              { id: "done", label: "已完成" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id)}
+              className={`px-2 py-0.5 rounded-md text-[11px] transition ${
+                filter === tab.id
+                  ? "bg-[var(--td-item-bg)] text-[var(--td-text-primary)] font-semibold"
+                  : "text-[var(--td-text-muted)] hover:bg-black/5"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <span className="px-2 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[10px] font-semibold">
+          {pendingCount} 待办
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          title={`优先级：${TODO_PRIORITY_LABEL[draftPriority]}（点击切换）`}
+          onClick={() => {
+            const idx = TODO_PRIORITIES.indexOf(draftPriority);
+            setDraftPriority(TODO_PRIORITIES[(idx + 1) % TODO_PRIORITIES.length]);
+          }}
+          className="w-6 h-6 rounded-lg border border-black/15 bg-[var(--td-item-bg)] flex items-center justify-center shrink-0"
+        >
+          <span
+            className={`w-2.5 h-2.5 rounded-full ${TODO_PRIORITY_DOT[draftPriority]}`}
+          />
+        </button>
+        <input
+          type="text"
+          value={draftText}
+          onChange={(e) => setDraftText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            const text = draftText.trim();
+            if (!text) return;
+            setDraftText("");
+            updateTodos([
+              {
+                id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                text,
+                priority: draftPriority,
+                done: false,
+              },
+              ...todos,
+            ]);
+          }}
+          placeholder="输入待办后按 Enter 添加..."
+          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+        />
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+        {visible.length === 0 ? (
+          <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+            暂无待办事项，输入后回车添加
+          </div>
+        ) : (
+          visible.map((item) => {
+            const p: TodoEntry["priority"] = TODO_PRIORITIES.includes(
+              item.priority,
+            )
+              ? item.priority
+              : "medium";
+            return (
+              <div
+                key={item.id}
+                className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(item.done)}
+                  onChange={(e) => {
+                    updateTodos(
+                      todos.map((t) =>
+                        t.id === item.id ? { ...t, done: e.target.checked } : t,
+                      ),
+                    );
+                  }}
+                  className="td-checkbox"
+                />
+                <button
+                  type="button"
+                  title="点击切换优先级"
+                  onClick={() => {
+                    const idx = TODO_PRIORITIES.indexOf(p);
+                    const nextP =
+                      TODO_PRIORITIES[(idx + 1) % TODO_PRIORITIES.length];
+                    updateTodos(
+                      todos.map((t) =>
+                        t.id === item.id ? { ...t, priority: nextP } : t,
+                      ),
+                    );
+                  }}
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${TODO_PRIORITY_DOT[p]}`}
+                />
+                <span
+                  style={
+                    item.done
+                      ? {
+                          textDecorationLine: "line-through",
+                          textDecorationThickness: "1.6px",
+                          textDecorationColor: "currentColor",
+                        }
+                      : undefined
+                  }
+                  className={`flex-1 min-w-0 text-[11px] break-words ${
+                    item.done
+                      ? "line-through opacity-65 text-[var(--td-text-muted)]"
+                      : "text-[var(--td-text-primary)]"
+                  }`}
+                >
+                  {item.text}
+                </span>
+                <button
+                  type="button"
+                  title="删除"
+                  onClick={() =>
+                    updateTodos(todos.filter((t) => t.id !== item.id))
+                  }
+                  className="text-xs text-[var(--td-text-muted)] hover:text-rose-500 px-1 leading-none"
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 原生剪贴板历史卡片（支持双态同步刷新、星标置顶与防保险箱泄密跳过）
+ */
+function ClipboardHistoryNativeCard() {
+  const [activeKind, setActiveKind] = useState<"all" | "text" | "image" | "link">(
+    "all",
+  );
+  const [keyword, setKeyword] = useState("");
+  const [items, setItems] = useState<ClipboardEntry[]>([]);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const filterRef = useRef({ activeKind, keyword });
+  filterRef.current = { activeKind, keyword };
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 1200);
+  }, []);
+
+  const refresh = useCallback(
+    async (syncFirst: boolean, kindOverride?: string, kwOverride?: string) => {
+      try {
+        if (syncFirst) {
+          await syncSystemClipboard().catch(() => false);
+        }
+        const kind = kindOverride ?? filterRef.current.activeKind;
+        const kw = kwOverride ?? filterRef.current.keyword;
+        const list = await queryClipboardHistory(kind, kw);
+        setItems(Array.isArray(list) ? list : []);
+      } catch {
+        setItems([]);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    void refresh(true, activeKind, keyword);
+  }, [activeKind, keyword, refresh]);
+
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+    const onVisible = () => {
+      if (!document.hidden) {
+        void refresh(true);
+      }
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    safeSubscribe(
+      () =>
+        listenEvent("state:clipboard-updated", () => {
+          void refresh(false);
+        }),
+      cleanups,
+    );
+    safeSubscribe(
+      () =>
+        listenEvent("drawer:shown", () => {
+          void refresh(true);
+        }),
+      cleanups,
+    );
+    return () => {
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+      cleanups.forEach((fn) => fn());
+    };
+  }, [refresh]);
+
+  const kindLabel = (kind: string) => {
+    if (kind === "image") return "图片";
+    if (kind === "link") return "链接";
+    return "文本";
+  };
+
+  return (
+    <div className="relative h-full flex flex-col gap-1.5 min-h-0">
+      <div className="flex items-center gap-1 shrink-0">
+        <input
+          type="text"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          placeholder="搜索剪贴板历史..."
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+        />
+        <button
+          type="button"
+          title="同步系统剪贴板"
+          onClick={() => void refresh(true)}
+          className="px-2 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] hover:brightness-105 shrink-0"
+        >
+          同步
+        </button>
+      </div>
+
+      <div className="flex gap-1 shrink-0">
+        {(
+          [
+            { id: "all", label: "全部" },
+            { id: "text", label: "文本" },
+            { id: "image", label: "图片" },
+            { id: "link", label: "链接" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveKind(tab.id)}
+            className={`flex-1 py-1 px-1.5 rounded-md text-[11px] transition ${
+              activeKind === tab.id
+                ? "bg-[var(--td-accent)] text-white font-semibold"
+                : "text-[var(--td-text-muted)] hover:bg-black/5"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+        {items.length === 0 ? (
+          <div className="h-full min-h-[80px] flex items-center justify-center text-center text-[11px] text-[var(--td-text-muted)] px-3">
+            暂无匹配的剪贴板记录（自动跳过保险箱敏感凭据）
+          </div>
+        ) : (
+          items.map((entry) => (
+            <div
+              key={entry.id}
+              onClick={() => {
+                void writeSystemClipboard(entry.content)
+                  .then(() => showToast("已复制到剪贴板"))
+                  .catch(() => showToast("复制失败"));
+              }}
+              className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10 hover:border-[var(--td-accent)] cursor-pointer transition"
+            >
+              <div className="flex-1 min-w-0">
+                <div className="text-[11px] leading-snug break-all line-clamp-2">
+                  {entry.content || entry.imagePath || ""}
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--td-text-muted)]">
+                  {kindLabel(entry.kind)}
+                </div>
+              </div>
+              <button
+                type="button"
+                title={entry.pinned ? "取消星标" : "星标置顶"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleClipboardPin(entry.id)
+                    .then(() => refresh(false))
+                    .catch(() => showToast("置顶失败"));
+                }}
+                className={`text-xs px-1 leading-none ${
+                  entry.pinned
+                    ? "text-amber-500"
+                    : "text-[var(--td-text-muted)] hover:text-amber-500"
+                }`}
+              >
+                {entry.pinned ? "★" : "☆"}
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+
+      {toastMsg && (
+        <div className="absolute right-1 bottom-1 px-2.5 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[10px] shadow pointer-events-none">
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface QuickCommandItem {
+  id: string;
+  label: string;
+  command: string;
+  workingDir?: string;
+}
+
+const DEFAULT_COMMANDS: QuickCommandItem[] = [
+  { id: "c-ip", label: "网络信息", command: "ipconfig" },
+  { id: "c-git", label: "Git 状态", command: "git status -s" },
+  { id: "c-node", label: "Node 版本", command: "node -v" },
+  { id: "c-cargo", label: "Cargo 版本", command: "cargo --version" },
+];
+
+/**
+ * 原生快捷命令台卡片
+ */
+function QuickCommandsNativeCard({
+  card,
+  onUpdateCard,
+}: {
+  card: CardInstance;
+  onUpdateCard: (next: CardInstance) => void;
+}) {
+  const cfg = card.pluginConfig ?? {};
+  const commands: QuickCommandItem[] = Array.isArray(cfg.commands)
+    ? (cfg.commands as QuickCommandItem[])
+    : DEFAULT_COMMANDS;
+  const defaultWorkDir =
+    typeof cfg.defaultWorkDir === "string" ? cfg.defaultWorkDir : "";
+
+  const [cmdInput, setCmdInput] = useState("");
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [output, setOutput] = useState<{
+    title: string;
+    exitCode: number;
+    text: string;
+  } | null>(null);
+
+  const saveCommands = (nextCmds: QuickCommandItem[]) => {
+    onUpdateCard({
+      ...card,
+      pluginConfig: {
+        ...(card.pluginConfig ?? {}),
+        commands: nextCmds,
+      },
+    });
+  };
+
+  const addCommand = () => {
+    const raw = cmdInput.trim();
+    if (!raw) return;
+    setCmdInput("");
+    saveCommands([
+      {
+        id: `cmd-${Date.now()}`,
+        label: raw.split(/\s+/)[0] || "命令",
+        command: raw,
+      },
+      ...commands,
+    ]);
+  };
+
+  const runItem = async (item: QuickCommandItem, silent: boolean) => {
+    if (silent) {
+      setRunningId(item.id);
+    }
+    try {
+      const res: QuickCommandResult = await runQuickCommand(
+        item.command,
+        item.workingDir || defaultWorkDir || null,
+        silent,
+      );
+      if (silent) {
+        const merged = [res.stdout, res.stderr].filter(Boolean).join("\n");
+        setOutput({
+          title: `${item.label} · 末尾 20 行`,
+          exitCode: res.exitCode ?? 0,
+          text: merged || "(无输出)",
+        });
+      }
+    } catch (err) {
+      setOutput({
+        title: `${item.label} · ${silent ? "失败" : "打开终端失败"}`,
+        exitCode: -1,
+        text: err instanceof Error ? err.message : "未知错误",
+      });
+    } finally {
+      if (silent) {
+        setRunningId(null);
+      }
+    }
+  };
+
+  return (
+    <div className="h-full flex flex-col gap-1.5 min-h-0">
+      <div className="flex gap-1 shrink-0">
+        <input
+          type="text"
+          value={cmdInput}
+          onChange={(e) => setCmdInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") addCommand();
+          }}
+          placeholder="输入新命令（如 git status -s）..."
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+        />
+        <button
+          type="button"
+          onClick={addCommand}
+          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] font-medium shrink-0"
+        >
+          添加
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+        {commands.map((item) => (
+          <div
+            key={item.id}
+            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10"
+          >
+            <div className="flex-1 min-w-0">
+              <div className="text-[11px] font-semibold truncate">
+                {item.label || item.command}
+              </div>
+              <div className="text-[10px] font-mono text-[var(--td-text-muted)] truncate">
+                {item.command}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={runningId === item.id}
+                onClick={() => void runItem(item, true)}
+                className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-60"
+              >
+                {runningId === item.id ? "执行中" : "静默运行"}
+              </button>
+              <button
+                type="button"
+                title="在交互终端中打开运行"
+                onClick={() => void runItem(item, false)}
+                className="px-2 py-0.5 rounded-md border border-black/15 bg-[var(--td-item-bg)] text-[10px]"
+              >
+                终端
+              </button>
+              <button
+                type="button"
+                title="移除"
+                onClick={() =>
+                  saveCommands(commands.filter((c) => c.id !== item.id))
+                }
+                className="px-1.5 py-0.5 rounded-md border border-black/15 bg-[var(--td-item-bg)] text-[10px] hover:text-rose-500"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {output && (
+        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[10px] leading-snug whitespace-pre-wrap break-all shrink-0">
+          <div className="flex justify-between text-slate-400 mb-0.5">
+            <span>{output.title}</span>
+            <span>exit: {output.exitCode}</span>
+          </div>
+          <div>{output.text}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 原生系统资源监控卡片（仅在窗口可见且未折叠时按需采样，隐藏态零轮询）
+ */
+function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
+  const cfg = card.pluginConfig ?? {};
+  const refreshSec =
+    typeof cfg.refreshSec === "number"
+      ? Math.max(1, Math.min(60, cfg.refreshSec))
+      : 2;
+
+  const [cpu, setCpu] = useState(0);
+  const [memPct, setMemPct] = useState(0);
+  const [usedMb, setUsedMb] = useState(0);
+  const [totalMb, setTotalMb] = useState(0);
+  const [status, setStatus] = useState("等待采样...");
+
+  useEffect(() => {
+    if (card.collapsed) {
+      return;
+    }
+    let timerId: number | null = null;
+    let active = true;
+
+    const sampleOnce = async () => {
+      if (!active || document.hidden) return;
+      try {
+        const stats = await getSystemStats();
+        if (!active) return;
+        setCpu(Math.max(0, Math.min(100, Number(stats.cpuPercent || 0))));
+        setMemPct(
+          Math.max(0, Math.min(100, Number(stats.memoryPercent || 0))),
+        );
+        setUsedMb(Number(stats.usedMemoryMb || 0));
+        setTotalMb(Number(stats.totalMemoryMb || 0));
+        setStatus("运行中 · 仅可见时采样");
+      } catch {
+        if (active) setStatus("采样异常");
+      }
+    };
+
+    const start = () => {
+      if (timerId !== null) window.clearInterval(timerId);
+      if (document.hidden) {
+        setStatus("已暂停（窗口隐藏）");
+        return;
+      }
+      void sampleOnce();
+      timerId = window.setInterval(() => void sampleOnce(), refreshSec * 1000);
+    };
+
+    const onVis = () => {
+      if (document.hidden) {
+        if (timerId !== null) {
+          window.clearInterval(timerId);
+          timerId = null;
+        }
+        setStatus("已暂停（窗口隐藏）");
+      } else {
+        start();
+      }
+    };
+
+    start();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVis);
+      if (timerId !== null) window.clearInterval(timerId);
+    };
+  }, [card.collapsed, refreshSec]);
+
+  return (
+    <div className="h-full flex flex-col justify-between gap-2">
+      <div className="p-2.5 rounded-xl bg-[var(--td-item-bg)] border border-black/10 space-y-1.5">
+        <div className="flex items-baseline justify-between">
+          <span className="text-[11px] font-semibold">CPU 占用率</span>
+          <span className="text-sm font-bold font-mono text-[var(--td-accent)]">
+            {cpu.toFixed(1)}%
+          </span>
+        </div>
+        <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
+          <div
+            style={{ width: `${cpu.toFixed(1)}%` }}
+            className="h-full rounded-full bg-[var(--td-accent)] transition-all duration-300"
+          />
+        </div>
+        <div className="text-[10px] text-[var(--td-text-muted)]">
+          按需采样 · 隐藏态 0% 后台轮询
+        </div>
+      </div>
+
+      <div className="p-2.5 rounded-xl bg-[var(--td-item-bg)] border border-black/10 space-y-1.5">
+        <div className="flex items-baseline justify-between">
+          <span className="text-[11px] font-semibold">内存使用</span>
+          <span className="text-sm font-bold font-mono text-[var(--td-accent)]">
+            {memPct.toFixed(1)}%
+          </span>
+        </div>
+        <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
+          <div
+            style={{ width: `${memPct.toFixed(1)}%` }}
+            className="h-full rounded-full bg-[var(--td-accent)] transition-all duration-300"
+          />
+        </div>
+        <div className="text-[10px] text-[var(--td-text-muted)]">
+          {usedMb} MB / {totalMb} MB
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between text-[10px] text-[var(--td-text-muted)]">
+        <span>{status}</span>
+        <span>间隔 {refreshSec}s</span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 原生番茄专注时钟卡片
+ */
+function PomodoroTimerNativeCard({
+  card,
+  onUpdateCard,
+}: {
+  card: CardInstance;
+  onUpdateCard: (next: CardInstance) => void;
+}) {
+  const cfg = card.pluginConfig ?? {};
+  const focusSec =
+    typeof cfg.focusMinutes === "number" && cfg.focusMinutes > 0
+      ? Math.round(cfg.focusMinutes) * 60
+      : 25 * 60;
+  const breakSec =
+    typeof cfg.breakMinutes === "number" && cfg.breakMinutes > 0
+      ? Math.round(cfg.breakMinutes) * 60
+      : 5 * 60;
+  const completedCount =
+    typeof cfg.completedCount === "number" ? cfg.completedCount : 0;
+
+  const [phase, setPhase] = useState<"focus" | "break">("focus");
+  const [remainingSec, setRemainingSec] = useState(focusSec);
+  const [running, setRunning] = useState(false);
+
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const onUpdateCardRef = useRef(onUpdateCard);
+  onUpdateCardRef.current = onUpdateCard;
+
+  useEffect(() => {
+    if (!running && phase === "focus") {
+      setRemainingSec(focusSec);
+    }
+  }, [focusSec, phase, running]);
+
+  useEffect(() => {
+    if (!running && phase === "break") {
+      setRemainingSec(breakSec);
+    }
+  }, [breakSec, phase, running]);
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      setRemainingSec((prev) => {
+        if (prev > 1) return prev - 1;
+        setRunning(false);
+        if (phase === "focus") {
+          const latest = cardRef.current;
+          const prevDone =
+            typeof latest.pluginConfig?.completedCount === "number"
+              ? latest.pluginConfig.completedCount
+              : 0;
+          onUpdateCardRef.current({
+            ...latest,
+            pluginConfig: {
+              ...(latest.pluginConfig ?? {}),
+              completedCount: prevDone + 1,
+            },
+          });
+          setPhase("break");
+          return breakSec;
+        }
+        setPhase("focus");
+        return focusSec;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [breakSec, focusSec, phase, running]);
+
+  const total = phase === "focus" ? focusSec : breakSec;
+  const circumference = 2 * Math.PI * 52;
+  const ratio = total > 0 ? remainingSec / total : 0;
+  const m = String(Math.floor(remainingSec / 60)).padStart(2, "0");
+  const s = String(remainingSec % 60).padStart(2, "0");
+
+  const switchPhase = (nextPhase: "focus" | "break") => {
+    setRunning(false);
+    setPhase(nextPhase);
+    setRemainingSec(nextPhase === "focus" ? focusSec : breakSec);
+  };
+
+  return (
+    <div className="h-full flex flex-col items-center justify-between py-1">
+      <div className="flex gap-1 bg-[var(--td-item-bg)] p-0.5 rounded-full">
+        <button
+          type="button"
+          onClick={() => switchPhase("focus")}
+          className={`px-2.5 py-0.5 rounded-full text-[10px] ${
+            phase === "focus"
+              ? "bg-[var(--td-accent)] text-white font-semibold"
+              : "text-[var(--td-text-muted)]"
+          }`}
+        >
+          专注 {Math.round(focusSec / 60)}m
+        </button>
+        <button
+          type="button"
+          onClick={() => switchPhase("break")}
+          className={`px-2.5 py-0.5 rounded-full text-[10px] ${
+            phase === "break"
+              ? "bg-[var(--td-accent)] text-white font-semibold"
+              : "text-[var(--td-text-muted)]"
+          }`}
+        >
+          休息 {Math.round(breakSec / 60)}m
+        </button>
+      </div>
+
+      <div className="relative w-28 h-28 flex items-center justify-center">
+        <svg className="absolute inset-0 -rotate-90" viewBox="0 0 120 120">
+          <circle
+            cx="60"
+            cy="60"
+            r="52"
+            fill="none"
+            stroke="rgba(128,128,128,0.2)"
+            strokeWidth="7"
+          />
+          <circle
+            cx="60"
+            cy="60"
+            r="52"
+            fill="none"
+            stroke="var(--td-accent)"
+            strokeWidth="7"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - ratio)}
+            className="transition-[stroke-dashoffset] duration-300"
+          />
+        </svg>
+        <div className="text-center z-10">
+          <div className="text-xl font-bold font-mono leading-tight">
+            {m}:{s}
+          </div>
+          <div className="text-[10px] text-[var(--td-text-muted)] mt-0.5">
+            {running
+              ? phase === "focus"
+                ? "专注中"
+                : "休息中"
+              : phase === "focus"
+                ? "准备专注"
+                : "准备休息"}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setRunning((prev) => !prev)}
+          className="px-3 py-1 rounded-full bg-[var(--td-accent)] text-white text-[11px] font-semibold"
+        >
+          {running ? "暂停" : "开始"}
+        </button>
+        <button
+          type="button"
+          onClick={() => switchPhase(phase)}
+          className="px-3 py-1 rounded-full border border-black/15 bg-[var(--td-item-bg)] text-[11px]"
+        >
+          重置
+        </button>
+      </div>
+
+      <div className="text-[10px] text-[var(--td-text-muted)]">
+        已完成 {completedCount} 个番茄
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 官方内置插件原生 React 外壳组件（含 CardShell、SchemaForm ⚙ 配置弹窗）
+ */
+export function BuiltinPluginCard({
+  card,
+  plugin,
+  layoutLocked,
+  variant = "desktop",
+  drawerAxis = "vertical",
+  onMoveInDrawer,
+  onModalOpenChange,
+  onUpdateCard,
+  onUpdateLayout,
+  onDeleteCard,
+}: BuiltinCardProps) {
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configDraft, setConfigDraft] = useState<Record<string, unknown>>(
+    card.pluginConfig ?? {},
+  );
+
+  const cardType = plugin.manifest.contributes.cardTypes?.find(
+    (ct) => ct.typeId === card.pluginTypeId,
+  );
+  const hasSchema = Boolean(
+    cardType?.configSchema && Object.keys(cardType.configSchema).length > 0,
+  );
+
+  useEffect(() => {
+    setConfigDraft(card.pluginConfig ?? {});
+  }, [card.pluginConfig]);
+
+  useEffect(() => {
+    onModalOpenChange?.(configOpen);
+  }, [configOpen, onModalOpenChange]);
+
+  const renderBody = () => {
+    switch (card.pluginTypeId) {
+      case "desktop-organizer":
+        return (
+          <DesktopOrganizerNativeCard
+            card={card}
+            onUpdateCard={onUpdateCard}
+          />
+        );
+      case "todo-list":
+        return <TodoListNativeCard card={card} onUpdateCard={onUpdateCard} />;
+      case "clipboard-history":
+        return <ClipboardHistoryNativeCard />;
+      case "quick-commands":
+        return (
+          <QuickCommandsNativeCard card={card} onUpdateCard={onUpdateCard} />
+        );
+      case "system-monitor":
+        return <SystemMonitorNativeCard card={card} />;
+      case "pomodoro-timer":
+        return (
+          <PomodoroTimerNativeCard card={card} onUpdateCard={onUpdateCard} />
+        );
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <>
+      <CardShell
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+        extraHeaderActions={
+          hasSchema ? (
+            <button
+              type="button"
+              title="插件配置"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfigOpen(true);
+              }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+            >
+              ⚙
+            </button>
+          ) : null
+        }
+      >
+        <div className="h-full min-h-[120px]">{renderBody()}</div>
+      </CardShell>
+
+      {configOpen && cardType?.configSchema && (
+        <div
+          data-hit-region="modal"
+          onClick={() => setConfigOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-80 rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">{card.title} · 配置</h3>
+              <button
+                type="button"
+                onClick={() => setConfigOpen(false)}
+                className="w-6 h-6 rounded-lg hover:bg-black/10 text-xs"
+              >
+                ×
+              </button>
+            </div>
+
+            <SchemaForm
+              schema={cardType.configSchema}
+              value={configDraft}
+              onChange={setConfigDraft}
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfigOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-black/10 text-xs"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateCard({
+                    ...card,
+                    pluginConfig: configDraft,
+                  });
+                  setConfigOpen(false);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-xs font-medium"
+              >
+                保存配置
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

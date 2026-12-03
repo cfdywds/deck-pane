@@ -1,0 +1,565 @@
+// 桌面散开态与边缘抽屉共享的卡片/设置/插件工作区 Hook
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CardTemplateDraft } from "../components/CardGalleryModal";
+import { isTauriRuntime } from "./ipc";
+import { listPlugins } from "./ipc";
+import { listenCardsUpdated } from "./ipc";
+import { listenDrawerShown } from "./ipc";
+import { listenEvent } from "./ipc";
+import { listenHotkeyNewCard } from "./ipc";
+import { listenHotkeyQuickNote } from "./ipc";
+import { listenPluginsUpdated } from "./ipc";
+import { listenSettingsUpdated } from "./ipc";
+import { loadCards } from "./ipc";
+import { loadSettings } from "./ipc";
+import { saveCards } from "./ipc";
+import { saveSettings } from "./ipc";
+import type { LoadedPlugin } from "./ipc";
+import type { LoadedTheme } from "./ipc";
+import { findEmptyDesktopSlot } from "./layoutEngine";
+import { removeCardWithoutReflow } from "./layoutEngine";
+import { applyThemeTokens } from "./themeEngine";
+import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
+import { resolveActiveTheme } from "./themeEngine";
+import { resolveAvailableThemes } from "./themeEngine";
+import type { CardInstance } from "./types";
+import type { DesktopRect } from "./types";
+import type { DockSettings } from "./types";
+
+const STARTER_BENTO_VERSION_KEY = "td_starter_bento_v4";
+
+/**
+ * 根据当前屏幕视口生成左侧大菜单卡 + 右侧非等高错落 14px 紧致布局模板（仍支持任意自由拖拽与缩放）
+ */
+export function buildStarterTemplates(vp: { width: number; height: number }) {
+  const vpW = Math.max(vp.width, 960);
+  const vpH = Math.max(vp.height, 640);
+  const snap16 = (val: number) => Math.max(16, Math.round(val / 16) * 16);
+  const clamp = (val: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, val));
+
+  const margin = 20;
+  const gap = 14;
+  const leftW = snap16(clamp(vpW * 0.46, 448, Math.max(448, vpW - 560)));
+  const leftH = snap16(clamp(vpH - 64, 480, vpH - 48));
+
+  const rightX = margin + leftW + gap;
+  const colW = snap16(Math.max(240, (vpW - rightX - margin - gap) / 2));
+  const rightCol2X = rightX + colW + gap;
+
+  // 按卡片类型天然尺寸设定非等高错落高度，避免机械均分且上下严格保持 14px 间隙
+  const toolsH = snap16(clamp(vpH * 0.48, 288, 416));
+  const notesTop = margin + toolsH + gap;
+  const notesH = snap16(
+    clamp(vpH * 0.27, 208, Math.max(208, vpH - notesTop - 24)),
+  );
+
+  const todoH = snap16(clamp(vpH * 0.37, 256, 336));
+  const clipTop = margin + todoH + gap;
+  const clipH = snap16(
+    clamp(vpH * 0.27, 208, Math.max(208, vpH - clipTop - 96)),
+  );
+
+  const toRect = (
+    px: number,
+    py: number,
+    width: number,
+    height: number,
+  ): DesktopRect => ({
+    xPct: Number((px / vpW).toFixed(4)),
+    yPct: Number((py / vpH).toFixed(4)),
+    width,
+    height,
+  });
+
+  return [
+    {
+      id: "starter-organizer",
+      kind: "plugin" as const,
+      title: "桌面快捷整理",
+      pluginTypeId: "desktop-organizer",
+      pluginConfig: { hideSystemIcons: true },
+      hiddenInDrawer: true,
+      drawerOrder: 0,
+      preferredLayout: toRect(margin, margin, leftW, leftH),
+    },
+    {
+      id: "starter-tools",
+      kind: "container" as const,
+      title: "开发工具 & 入口",
+      hiddenInDrawer: false,
+      drawerOrder: 1,
+      preferredLayout: toRect(rightX, margin, colW, toolsH),
+    },
+    {
+      id: "starter-todo",
+      kind: "plugin" as const,
+      title: "Todo 待办",
+      pluginTypeId: "todo-list",
+      pluginConfig: { defaultPriority: "medium" },
+      hiddenInDrawer: false,
+      drawerOrder: 2,
+      preferredLayout: toRect(rightCol2X, margin, colW, todoH),
+    },
+    {
+      id: "starter-notes",
+      kind: "notes" as const,
+      title: "随笔速记",
+      hiddenInDrawer: false,
+      drawerOrder: 3,
+      preferredLayout: toRect(rightX, notesTop, colW, notesH),
+    },
+    {
+      id: "starter-clipboard",
+      kind: "plugin" as const,
+      title: "剪贴板历史",
+      pluginTypeId: "clipboard-history",
+      pluginConfig: { maxText: 200, maxImages: 30 },
+      hiddenInDrawer: false,
+      drawerOrder: 4,
+      preferredLayout: toRect(rightCol2X, clipTop, colW, clipH),
+    },
+  ];
+}
+
+/**
+ * 将已有卡片与 14px 错落 Bento 推荐布局合并（更新已存在引导卡位置并按需补齐缺失模板）
+ */
+function applyCompactStarterBento(
+  prev: CardInstance[],
+  vp: { width: number; height: number },
+  appendMissing: boolean,
+): CardInstance[] {
+  const templates = buildStarterTemplates(vp);
+  let next = prev.map((card) => {
+    const matched = templates.find(
+      (tpl) =>
+        tpl.id === card.id ||
+        (tpl.pluginTypeId
+          ? card.pluginTypeId === tpl.pluginTypeId
+          : card.kind === tpl.kind),
+    );
+    if (!matched) {
+      return card;
+    }
+    return {
+      ...card,
+      hiddenInDrawer: card.hiddenInDrawer ?? matched.hiddenInDrawer,
+      desktopLayout: matched.preferredLayout,
+    };
+  });
+
+  if (appendMissing) {
+    for (const tpl of templates) {
+      const exists = next.some(
+        (c) =>
+          c.id === tpl.id ||
+          (tpl.pluginTypeId
+            ? c.pluginTypeId === tpl.pluginTypeId
+            : c.kind === tpl.kind && c.title === tpl.title),
+      );
+      if (!exists) {
+        next = [
+          ...next,
+          {
+            id: tpl.id,
+            kind: tpl.kind,
+            title: tpl.title,
+            pluginTypeId: tpl.pluginTypeId,
+            pluginConfig: tpl.pluginConfig,
+            items: [],
+            hidden: false,
+            hiddenInDrawer: tpl.hiddenInDrawer,
+            pinnedInDrawer: false,
+            desktopLayout: tpl.preferredLayout,
+            drawerOrder: next.length,
+          },
+        ];
+      }
+    }
+  }
+  return next;
+}
+
+export interface UseCardWorkspaceOptions {
+  initialCards?: CardInstance[];
+  initialSettings?: DockSettings;
+  initialPlugins?: LoadedPlugin[];
+  autoApplyStarterBento?: boolean;
+  getViewportSize: () => { width: number; height: number };
+  onAfterInitialLoad?: () => void;
+}
+
+/**
+ * 封装双态画布共享的卡片增删改、随笔速记呼出、主题合并注入与事件同步状态
+ */
+export function useCardWorkspace({
+  initialCards,
+  initialSettings,
+  initialPlugins,
+  autoApplyStarterBento = false,
+  getViewportSize,
+  onAfterInitialLoad,
+}: UseCardWorkspaceOptions) {
+  const [cards, setCards] = useState<CardInstance[]>(initialCards ?? []);
+  const [settings, setSettings] = useState<DockSettings>(
+    initialSettings ?? DEFAULT_DOCK_SETTINGS,
+  );
+  const [plugins, setPlugins] = useState<LoadedPlugin[]>(initialPlugins ?? []);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+
+  const getViewportSizeRef = useRef(getViewportSize);
+  getViewportSizeRef.current = getViewportSize;
+
+  const onAfterInitialLoadRef = useRef(onAfterInitialLoad);
+  onAfterInitialLoadRef.current = onAfterInitialLoad;
+
+  const hasInitialCardsRef = useRef(initialCards !== undefined);
+  const hasInitialSettingsRef = useRef(initialSettings !== undefined);
+  const hasInitialPluginsRef = useRef(initialPlugins !== undefined);
+
+  const refreshWorkspace = useCallback(async () => {
+    const [loadedCards, loadedSettings, loadedPlugins] = await Promise.all([
+      loadCards(),
+      loadSettings(),
+      listPlugins(),
+    ]);
+    if (!hasInitialCardsRef.current) {
+      setCards((prev) =>
+        JSON.stringify(prev) === JSON.stringify(loadedCards)
+          ? prev
+          : loadedCards,
+      );
+    }
+    if (!hasInitialSettingsRef.current) {
+      setSettings((prev) =>
+        JSON.stringify(prev) === JSON.stringify(loadedSettings)
+          ? prev
+          : loadedSettings,
+      );
+    }
+    if (!hasInitialPluginsRef.current) {
+      setPlugins((prev) =>
+        JSON.stringify(prev) === JSON.stringify(loadedPlugins)
+          ? prev
+          : loadedPlugins,
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      await refreshWorkspace();
+      if (!active) {
+        return;
+      }
+
+      // 桌面首次启动新版时自动应用一次 14px 非等高 Bento 默认排布并补齐卡片，无需用户手动点击按钮
+      if (
+        autoApplyStarterBento &&
+        !hasInitialCardsRef.current &&
+        isTauriRuntime()
+      ) {
+        try {
+          if (
+            window.localStorage.getItem(STARTER_BENTO_VERSION_KEY) !== "1"
+          ) {
+            const vp = getViewportSizeRef.current();
+            if (vp.width >= 960) {
+              setCards((prev) => {
+                const next = applyCompactStarterBento(prev, vp, true);
+                void saveCards(next);
+                return next;
+              });
+              window.localStorage.setItem(STARTER_BENTO_VERSION_KEY, "1");
+            }
+          }
+        } catch {
+          // 忽略禁用 localStorage 的受限环境异常
+        }
+      }
+
+      onAfterInitialLoadRef.current?.();
+    })();
+
+    const handleResumeRefresh = () => {
+      if (active && isTauriRuntime() && !document.hidden) {
+        void refreshWorkspace();
+      }
+    };
+    window.addEventListener("focus", handleResumeRefresh);
+    document.addEventListener("visibilitychange", handleResumeRefresh);
+
+    const unlistenPromises = [
+      listenCardsUpdated((nextCards) => {
+        if (active) {
+          setCards(nextCards);
+        }
+      }),
+      listenSettingsUpdated((nextSettings) => {
+        if (active) {
+          setSettings(nextSettings);
+        }
+      }),
+      listenPluginsUpdated((nextPlugins) => {
+        if (active) {
+          setPlugins(nextPlugins);
+        }
+      }),
+      listenDrawerShown(() => {
+        if (active) {
+          void refreshWorkspace();
+        }
+      }),
+      listenEvent("dual-mode:foreground-changed", () => {
+        if (active && isTauriRuntime()) {
+          void refreshWorkspace();
+        }
+      }),
+      listenHotkeyNewCard(() => {
+        if (active) {
+          setGalleryOpen(true);
+        }
+      }),
+      listenHotkeyQuickNote(() => {
+        if (!active) {
+          return;
+        }
+        setCards((prev) => {
+          const existingNote = prev.find((c) => c.kind === "notes");
+          if (existingNote) {
+            if (!existingNote.hidden) {
+              return prev;
+            }
+            const next = prev.map((c) =>
+              c.id === existingNote.id ? { ...c, hidden: false } : c,
+            );
+            void saveCards(next);
+            return next;
+          }
+          const vp = getViewportSizeRef.current();
+          const slot = findEmptyDesktopSlot(
+            prev,
+            { width: 320, height: 320 },
+            vp,
+          );
+          const created: CardInstance = {
+            id: `card-${Date.now()}`,
+            kind: "notes",
+            title: "Markdown 随笔",
+            items: [],
+            hidden: false,
+            pinnedInDrawer: false,
+            desktopLayout: slot,
+            drawerOrder: prev.length,
+          };
+          const next = [...prev, created];
+          void saveCards(next);
+          return next;
+        });
+      }),
+    ];
+
+    return () => {
+      active = false;
+      window.removeEventListener("focus", handleResumeRefresh);
+      document.removeEventListener("visibilitychange", handleResumeRefresh);
+      void Promise.all(unlistenPromises).then((unsubs) => {
+        unsubs.forEach((fn) => fn());
+      });
+    };
+  }, [autoApplyStarterBento, refreshWorkspace]);
+
+  const availableThemes = useMemo<LoadedTheme[]>(() => {
+    return resolveAvailableThemes(plugins, settings.enabledPlugins);
+  }, [plugins, settings.enabledPlugins]);
+
+  const activeTheme = useMemo<LoadedTheme>(() => {
+    return resolveActiveTheme(availableThemes, settings.themeId);
+  }, [availableThemes, settings.themeId]);
+
+  useEffect(() => {
+    applyThemeTokens(document, activeTheme.tokens, activeTheme.css);
+  }, [activeTheme]);
+
+  const handleUpdateCard = useCallback((nextCard: CardInstance) => {
+    setCards((prev) => {
+      const next = prev.map((c) => (c.id === nextCard.id ? nextCard : c));
+      void saveCards(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateLayout = useCallback(
+    (cardId: string, layout: DesktopRect, persist: boolean) => {
+      setCards((prev) => {
+        const next = prev.map((c) =>
+          c.id === cardId ? { ...c, desktopLayout: layout } : c,
+        );
+        if (persist) {
+          void saveCards(next);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleDeleteCard = useCallback((cardId: string) => {
+    setCards((prev) => {
+      const next = removeCardWithoutReflow(prev, cardId);
+      void saveCards(next);
+      return next;
+    });
+  }, []);
+
+  // 恢复已隐藏卡片的显示状态并持久化
+  const handleRestoreCard = useCallback((cardId: string) => {
+    setCards((prev) => {
+      const next = prev.map((c) =>
+        c.id === cardId ? { ...c, hidden: false } : c,
+      );
+      void saveCards(next);
+      return next;
+    });
+  }, []);
+
+  // 一键补齐推荐初始卡片组（不覆盖已有卡片，仅追加缺失的默认卡片）
+  const handleAddStarterCards = useCallback(() => {
+    const vp = getViewportSizeRef.current();
+    const templates = buildStarterTemplates(vp);
+
+    setCards((prev) => {
+      let next = [...prev];
+      let added = false;
+      for (const tpl of templates) {
+        const exists = next.some(
+          (c) =>
+            c.id === tpl.id ||
+            (tpl.pluginTypeId
+              ? c.pluginTypeId === tpl.pluginTypeId
+              : c.kind === tpl.kind && c.title === tpl.title),
+        );
+        if (exists) {
+          continue;
+        }
+        const canUsePreferred = !next.some((other) => {
+          const vpW = Math.max(vp.width, 960);
+          const vpH = Math.max(vp.height, 640);
+          const ax1 = tpl.preferredLayout.xPct * vpW;
+          const ay1 = tpl.preferredLayout.yPct * vpH;
+          const ax2 = ax1 + tpl.preferredLayout.width;
+          const ay2 = ay1 + tpl.preferredLayout.height;
+          const bx1 = other.desktopLayout.xPct * vpW;
+          const by1 = other.desktopLayout.yPct * vpH;
+          const bx2 = bx1 + other.desktopLayout.width;
+          const by2 = by1 + other.desktopLayout.height;
+          return ax1 < bx2 && ax2 > bx1 && ay1 < by2 && ay2 > by1;
+        });
+        const slot = canUsePreferred
+          ? tpl.preferredLayout
+          : findEmptyDesktopSlot(
+              next,
+              {
+                width: tpl.preferredLayout.width,
+                height: tpl.preferredLayout.height,
+              },
+              vp,
+            );
+        next = [
+          ...next,
+          {
+            id: tpl.id,
+            kind: tpl.kind,
+            title: tpl.title,
+            pluginTypeId: tpl.pluginTypeId,
+            pluginConfig: tpl.pluginConfig,
+            items: [],
+            hidden: false,
+            hiddenInDrawer: tpl.hiddenInDrawer,
+            pinnedInDrawer: false,
+            desktopLayout: slot,
+            drawerOrder: next.length,
+          },
+        ];
+        added = true;
+      }
+      if (added) {
+        void saveCards(next);
+      }
+      return next;
+    });
+  }, []);
+
+  // 将现有桌面卡片一键重排为推荐紧凑布局（左侧大桌面整理卡 + 右侧非等高错落双列）
+  const handleApplyRecommendedLayout = useCallback(() => {
+    const vp = getViewportSizeRef.current();
+    setCards((prev) => {
+      const next = applyCompactStarterBento(prev, vp, false);
+      void saveCards(next);
+      return next;
+    });
+  }, []);
+
+  const handleCreateCard = useCallback((draft: CardTemplateDraft) => {
+    const vp = getViewportSizeRef.current();
+    setCards((prev) => {
+      const slot = findEmptyDesktopSlot(prev, draft.defaultSize, vp);
+      const created: CardInstance = {
+        id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: draft.kind,
+        title: draft.title,
+        pluginTypeId: draft.pluginTypeId,
+        pluginConfig: draft.pluginConfig,
+        items: [],
+        hidden: false,
+        hiddenInDrawer: draft.pluginTypeId === "desktop-organizer",
+        pinnedInDrawer: false,
+        desktopLayout: slot,
+        drawerOrder: prev.length,
+      };
+      const next = [...prev, created];
+      void saveCards(next);
+      return next;
+    });
+  }, []);
+
+  const handleCycleTheme = useCallback(() => {
+    if (availableThemes.length === 0) {
+      return;
+    }
+    setSettings((prev) => {
+      const idx = availableThemes.findIndex((t) => t.id === prev.themeId);
+      const nextTheme = availableThemes[(idx + 1) % availableThemes.length];
+      const next: DockSettings = {
+        ...prev,
+        themeId: nextTheme.id,
+      };
+      void saveSettings(next);
+      return next;
+    });
+  }, [availableThemes]);
+
+  return {
+    cards,
+    setCards,
+    settings,
+    setSettings,
+    plugins,
+    setPlugins,
+    availableThemes,
+    activeTheme,
+    galleryOpen,
+    setGalleryOpen,
+    handleUpdateCard,
+    handleUpdateLayout,
+    handleDeleteCard,
+    handleRestoreCard,
+    handleAddStarterCards,
+    handleApplyRecommendedLayout,
+    handleCreateCard,
+    handleCycleTheme,
+    refreshWorkspace,
+  };
+}

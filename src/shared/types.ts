@@ -1,0 +1,142 @@
+// 规范化数据模型类型定义
+
+export type DockEdge = "top" | "bottom" | "left" | "right";
+export type DockMode = "desktop" | "drawer";
+export type EntryType = "tool" | "file" | "folder" | "url" | "note" | "vault";
+
+export interface ToolLaunchConfig {
+  path: string;
+  args?: string;
+  workingDir?: string;
+  silent?: boolean;
+  runAsAdmin?: boolean;
+  subtype: "exe" | "script" | "web";
+}
+
+export interface CardItem {
+  id: string;
+  type: EntryType;
+  title: string;
+  subtitle?: string;
+  tags?: string[];
+  iconCacheKey?: string;
+  toolConfig?: ToolLaunchConfig;
+  targetPath?: string;
+  url?: string;
+  noteFile?: string;
+  vaultId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DesktopRect {
+  /** 相对工作区宽度的比例 0..1 */
+  xPct: number;
+  /** 相对工作区高度的比例 0..1 */
+  yPct: number;
+  /** 像素宽度，按微网格 16px 对齐 */
+  width: number;
+  /** 像素高度 */
+  height: number;
+}
+
+export type CardKind =
+  | "container"
+  | "folder_mirror"
+  | "notes"
+  | "vault"
+  | "mail"
+  | "plugin";
+
+export interface CardInstance {
+  id: string;
+  kind: CardKind;
+  title: string;
+  pluginTypeId?: string;
+  pluginConfig?: Record<string, unknown>;
+  mirrorFolderPath?: string;
+  items: CardItem[];
+  hidden: boolean;
+  /** 是否将卡片折叠为仅保留标题栏的紧凑状态 */
+  collapsed?: boolean;
+  /** 仅控制是否在边缘滑出抽屉中隐藏（如桌面整理菜单卡默认仅在桌面态显示） */
+  hiddenInDrawer?: boolean;
+  pinnedInDrawer: boolean;
+  desktopLayout: DesktopRect;
+  drawerOrder: number;
+}
+
+export interface HotkeyConfig {
+  toggleDrawer: string;
+  newCard: string;
+  quickNote: string;
+  globalSearch: string;
+}
+
+export interface OrbPosition {
+  xPct: number;
+  yPct: number;
+}
+
+export interface DockSettings {
+  themeId: string;
+  dockEdge: DockEdge;
+  hoverDebounceMs: number;
+  hideDelayMs: number;
+  fullscreenQuiet: boolean;
+  layoutLocked: boolean;
+  autostart: boolean;
+  customDataDir?: string;
+  orbPosition: OrbPosition;
+  hotkeys: HotkeyConfig;
+  enabledPlugins: string[];
+}
+
+export interface SchemaSelectOption {
+  label: string;
+  value: string;
+}
+
+export interface SchemaField {
+  type: "string" | "number" | "boolean" | "select";
+  title: string;
+  default?: unknown;
+  required?: boolean;
+  options?: SchemaSelectOption[];
+}
+
+export interface DefaultCardSize {
+  width: number;
+  height: number;
+}
+
+export interface CardTypeContribution {
+  typeId: string;
+  title: string;
+  description?: string;
+  entry: string;
+  defaultSize: DefaultCardSize;
+  configSchema?: Record<string, SchemaField>;
+}
+
+export interface ThemeContribution {
+  id: string;
+  name: string;
+  tokens: string;
+  css: string;
+}
+
+export interface PluginContributions {
+  themes?: ThemeContribution[];
+  cardTypes?: CardTypeContribution[];
+}
+
+export interface PluginManifest {
+  apiVersion: "1.0";
+  id: string;
+  name: string;
+  version: string;
+  author?: string;
+  permissions: string[];
+  contributes: PluginContributions;
+}

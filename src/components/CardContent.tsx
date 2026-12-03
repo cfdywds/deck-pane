@@ -1,0 +1,211 @@
+// 内置卡片（容器/文件夹镜像/随笔/保险箱/邮箱）与插件卡片统一分发渲染组件（供桌面态与抽屉态复用）
+import type { LoadedPlugin } from "../shared/ipc";
+import type { CardInstance } from "../shared/types";
+import type { DesktopRect } from "../shared/types";
+import type { DockEdge } from "../shared/types";
+import { BuiltinPluginCard, isBuiltinOfficialCard } from "./BuiltinPluginCards";
+import { CardShell } from "./CardShell";
+import { ContainerCard } from "./ContainerCard";
+import { FolderMirrorCard } from "./FolderMirrorCard";
+import { MailCard } from "./MailCard";
+import { NotesCard } from "./NotesCard";
+import { PluginCardHost } from "./PluginCardHost";
+import { VaultCard } from "./VaultCard";
+
+interface CardContentProps {
+  card: CardInstance;
+  plugins: LoadedPlugin[];
+  enabledPluginIds?: string[];
+  dockEdge: DockEdge;
+  themeTokens: Record<string, string>;
+  layoutLocked: boolean;
+  variant?: "desktop" | "drawer";
+  drawerAxis?: "vertical" | "horizontal";
+  onMoveInDrawer?: (direction: -1 | 1) => void;
+  onModalOpenChange?: (open: boolean) => void;
+  onUpdateCard: (next: CardInstance) => void;
+  onUpdateLayout: (
+    cardId: string,
+    layout: DesktopRect,
+    persist: boolean,
+  ) => void;
+  onDeleteCard: (cardId: string) => void;
+}
+
+/**
+ * 按插件贡献的 cardTypes.typeId 匹配对应插件资产
+ */
+export function findPluginForCard(
+  plugins: LoadedPlugin[],
+  pluginTypeId?: string,
+): LoadedPlugin | undefined {
+  if (!pluginTypeId) {
+    return undefined;
+  }
+  return plugins.find((p) =>
+    p.manifest.contributes.cardTypes?.some((ct) => ct.typeId === pluginTypeId),
+  );
+}
+
+/**
+ * 统一渲染 container / folder_mirror / notes / vault / mail 五类内置卡片与 plugin 插件卡片
+ */
+export function CardContent({
+  card,
+  plugins,
+  enabledPluginIds,
+  dockEdge,
+  themeTokens,
+  layoutLocked,
+  variant = "desktop",
+  drawerAxis = "vertical",
+  onMoveInDrawer,
+  onModalOpenChange,
+  onUpdateCard,
+  onUpdateLayout,
+  onDeleteCard,
+}: CardContentProps) {
+  if (card.kind === "container") {
+    return (
+      <ContainerCard
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
+  if (card.kind === "folder_mirror") {
+    return (
+      <FolderMirrorCard
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
+  if (card.kind === "notes") {
+    return (
+      <NotesCard
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
+  if (card.kind === "vault") {
+    return (
+      <VaultCard
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
+  if (card.kind === "mail") {
+    return (
+      <MailCard
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
+  const plugin = findPluginForCard(plugins, card.pluginTypeId);
+  const pluginEnabled =
+    !plugin ||
+    enabledPluginIds === undefined ||
+    enabledPluginIds.includes(plugin.manifest.id);
+
+  // 所属插件在设置中被禁用时阻止挂载沙箱 iframe，同时保留 CardShell 供拖拽/隐藏/删除
+  if (!pluginEnabled && plugin) {
+    return (
+      <CardShell
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      >
+        <div className="h-full min-h-[120px] flex flex-col items-center justify-center gap-1.5 p-3 text-center rounded-xl bg-black/5 border border-black/10">
+          <div className="text-xs font-semibold text-[var(--td-text-primary)]">
+            插件已禁用
+          </div>
+          <p className="text-[11px] text-[var(--td-text-muted)] leading-relaxed">
+            该卡片所属插件（{plugin.manifest.name}
+            ）已在设置中禁用，重新启用后即可恢复运行。
+          </p>
+        </div>
+      </CardShell>
+    );
+  }
+
+  if (plugin && isBuiltinOfficialCard(plugin, card.pluginTypeId)) {
+    return (
+      <BuiltinPluginCard
+        card={card}
+        plugin={plugin}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
+  return (
+    <PluginCardHost
+      card={card}
+      plugin={plugin}
+      dockEdge={dockEdge}
+      themeTokens={themeTokens}
+      layoutLocked={layoutLocked}
+      variant={variant}
+      drawerAxis={drawerAxis}
+      onMoveInDrawer={onMoveInDrawer}
+      onModalOpenChange={onModalOpenChange}
+      onUpdateCard={onUpdateCard}
+      onUpdateLayout={onUpdateLayout}
+      onDeleteCard={onDeleteCard}
+    />
+  );
+}

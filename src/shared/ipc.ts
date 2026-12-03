@@ -1,0 +1,800 @@
+// 类型安全的 Tauri IPC 命令调用与事件监听封装（含浏览器预览降级保护）
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
+import type { CardInstance } from "./types";
+import type { DockEdge } from "./types";
+import type { DockMode } from "./types";
+import type { DockSettings } from "./types";
+import type { PluginManifest } from "./types";
+
+/** 已加载的主题插件资产 */
+export interface LoadedTheme {
+  id: string;
+  name: string;
+  tokens: Record<string, string>;
+  css: string;
+}
+
+/** 后端扫描并校验通过的已加载插件 */
+export interface LoadedPlugin {
+  manifest: PluginManifest;
+  pluginDir: string;
+  themes: LoadedTheme[];
+}
+
+/** 随笔元数据摘要 */
+export interface NoteMeta {
+  id: string;
+  title: string;
+  tags: string[];
+  preview: string;
+  fileName: string;
+}
+
+/** 随笔完整内容详情 */
+export interface NoteDetail {
+  id: string;
+  title: string;
+  tags: string[];
+  body: string;
+}
+
+/** 保险箱脱敏展示条目 */
+export interface VaultMaskedEntry {
+  id: string;
+  label: string;
+  host: string;
+  username: string;
+  maskedSecret: string;
+  /** 条目来源：`manual` 用户手填 / `mail` 邮箱卡片联动写入 */
+  source?: string | null;
+}
+
+/** 保险箱写入条目（仅用于前端提交新增或修改） */
+export interface VaultPlainEntry {
+  id: string;
+  label: string;
+  host: string;
+  username: string;
+  /** 留空表示沿用原密钥（编辑场景） */
+  secret: string;
+  source?: string | null;
+}
+
+/** 网页链接元数据 */
+export interface UrlMetadata {
+  url: string;
+  title: string | null;
+  iconUrl: string | null;
+}
+
+/** 桌面层窗口可交互命中矩形 */
+export interface HitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 系统壁纸路径信息 */
+export interface WallpaperInfo {
+  path: string | null;
+}
+
+/** 启动自研工具或脚本的入参 */
+export interface LaunchToolParams {
+  path: string;
+  args?: string | null;
+  workingDir?: string | null;
+  silent?: boolean;
+}
+
+/** 剪贴板历史条目 */
+export interface ClipboardEntry {
+  id: string;
+  kind: string;
+  content: string;
+  imagePath: string | null;
+  pinned: boolean;
+}
+
+/** 系统实时资源统计 */
+export interface SystemStats {
+  cpuPercent: number;
+  usedMemoryMb: number;
+  totalMemoryMb: number;
+  memoryPercent: number;
+}
+
+/** 桌面快捷方式与项目只读元数据 */
+export interface DesktopShortcut {
+  name: string;
+  path: string;
+  kind: string;
+  scope: string;
+  iconDataUrl?: string | null;
+}
+
+/** 外部拖入路径分类元数据 */
+export interface DroppedPathItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+  kind: "folder" | "tool" | "file";
+  subtype?: string | null;
+}
+
+/** 快捷命令执行结果 */
+export interface QuickCommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  launchedInTerminal: boolean;
+}
+
+/** 邮箱服务商标识（第 1 期内置四类预设） */
+export type MailProviderId = "qq" | "163" | "enterprise" | "gmail";
+
+/** 邮箱 IMAP 加密方式 */
+export type MailTlsMode = "ssl" | "starttls";
+
+/** 邮箱登录方式（应用专用密码 / OAuth2） */
+export type MailAuthType = "password" | "oauth2";
+
+/**
+ * 脱敏邮箱账号摘要：仅含非敏感元数据，严禁携带密码、授权码或 Token 明文
+ */
+export interface MailAccountSummary {
+  id: string;
+  provider: MailProviderId;
+  label: string;
+  email: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  tlsMode: MailTlsMode;
+  authType: MailAuthType;
+  webmailUrl: string;
+  colorHex: string;
+  enabled: boolean;
+  unreadCount: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+/** 邮件头元数据（不含正文，正文按需懒加载） */
+export interface MailMessageHeader {
+  accountId: string;
+  uid: number;
+  subject: string;
+  sender: string;
+  recipients: string;
+  snippet: string;
+  dateTs: number;
+  dateDisplay: string;
+  seen: boolean;
+}
+
+/** 邮箱总览快照（全部账号 + 最新邮件头 + 未读聚合） */
+export interface MailOverview {
+  accounts: MailAccountSummary[];
+  messages: MailMessageHeader[];
+  totalUnread: number;
+  locked: boolean;
+  lockedReason: string | null;
+}
+
+/** 邮件正文详情（正文仅在后端缓存命中或按需拉取后返回） */
+export interface MailMessageDetail {
+  accountId: string;
+  uid: number;
+  subject: string;
+  sender: string;
+  recipients: string;
+  dateDisplay: string;
+  seen: boolean;
+  bodyText: string | null;
+  bodyHtml: string | null;
+}
+
+/** 邮箱账号新增/修改入参（secret 仅单向上行，绝不回传前端） */
+export interface MailAccountInput {
+  id?: string | null;
+  provider: string;
+  label: string;
+  email: string;
+  username?: string | null;
+  imapHost?: string | null;
+  imapPort?: number | null;
+  tlsMode?: string | null;
+  authType: string;
+  webmailUrl?: string | null;
+  color?: string | null;
+  enabled?: boolean | null;
+  secret?: string | null;
+  oauthClientId?: string | null;
+  oauthClientSecret?: string | null;
+}
+
+/** Gmail OAuth2 授权结果（仅返回已授权邮箱地址，不返回任何 Token） */
+export interface GmailOAuthResult {
+  email: string;
+  authorized: boolean;
+}
+
+/** 未保存账号的连接测试入参（授权码仅用于本次测试，不落盘、不回传） */
+export interface MailConnectionDraft {
+  provider: string;
+  email: string;
+  username?: string | null;
+  imapHost?: string | null;
+  imapPort?: number | null;
+  tlsMode?: string | null;
+  authType: string;
+  secret?: string | null;
+}
+
+/** 邮箱卡片默认每账号拉取条数 */
+export const DEFAULT_MAIL_FETCH_LIMIT = 25;
+
+/** 邮箱卡片每账号拉取条数下限 */
+export const MIN_MAIL_FETCH_LIMIT = 10;
+
+/** 邮箱卡片每账号拉取条数上限 */
+export const MAX_MAIL_FETCH_LIMIT = 50;
+
+/** 空邮箱总览降级快照 */
+export function emptyMailOverview(): MailOverview {
+  return {
+    accounts: [],
+    messages: [],
+    totalUnread: 0,
+    locked: false,
+    lockedReason: null,
+  };
+}
+
+/** 将每账号拉取条数规范化到 10~50 区间（默认 25） */
+export function normalizeMailFetchLimit(limit: number | null | undefined): number {
+  if (typeof limit !== "number" || !Number.isFinite(limit)) {
+    return DEFAULT_MAIL_FETCH_LIMIT;
+  }
+  return Math.min(
+    MAX_MAIL_FETCH_LIMIT,
+    Math.max(MIN_MAIL_FETCH_LIMIT, Math.round(limit)),
+  );
+}
+
+/** Tauri 全局广播事件与载荷类型映射 */
+export interface IpcEventMap {
+  "state:cards-updated": CardInstance[];
+  "state:settings-updated": DockSettings;
+  "state:plugins-updated": LoadedPlugin[];
+  "state:notes-updated": void;
+  "state:vault-updated": void;
+  "state:clipboard-updated": void;
+  "state:mail-updated": void;
+  "dock:mode-changed": DockMode;
+  "hotkey:new-card": void;
+  "hotkey:quick-note": void;
+  "hotkey:global-search": void;
+  "dual-mode:foreground-changed": boolean;
+  "dual-mode:edge-triggered": void;
+  "drawer:shown": void;
+  "ui:open-backup": void;
+}
+
+/** 判断当前是否处于 Tauri WebView 运行时环境中 */
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** 统一安全调用 Tauri invoke，在纯浏览器预览或测试环境返回降级结果 */
+async function safeInvoke<T>(
+  command: string,
+  args: Record<string, unknown> | undefined,
+  fallback: () => T,
+): Promise<T> {
+  if (!isTauriRuntime()) {
+    return fallback();
+  }
+  if (args === undefined) {
+    return invoke<T>(command);
+  }
+  return invoke<T>(command, args);
+}
+
+/** 订阅后端广播事件，在非 Tauri 环境下返回空注销函数 */
+export async function listenEvent<K extends keyof IpcEventMap>(
+  event: K,
+  handler: (payload: IpcEventMap[K]) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<IpcEventMap[K]>(event, (evt) => {
+    handler(evt.payload);
+  });
+}
+
+/** 加载全部卡片配置 */
+export function loadCards(): Promise<CardInstance[]> {
+  return safeInvoke("load_cards", undefined, () => []);
+}
+
+/** 保存全部卡片配置并广播同步 */
+export function saveCards(cards: CardInstance[]): Promise<void> {
+  return safeInvoke("save_cards", { cards }, () => undefined);
+}
+
+/** 加载应用全局设置 */
+export function loadSettings(): Promise<DockSettings> {
+  return safeInvoke("load_settings", undefined, () => ({
+    ...DEFAULT_DOCK_SETTINGS,
+    orbPosition: { ...DEFAULT_DOCK_SETTINGS.orbPosition },
+    hotkeys: { ...DEFAULT_DOCK_SETTINGS.hotkeys },
+    enabledPlugins: [...DEFAULT_DOCK_SETTINGS.enabledPlugins],
+  }));
+}
+
+/** 保存应用全局设置并同步运行时状态 */
+export function saveSettings(settings: DockSettings): Promise<void> {
+  return safeInvoke("save_settings", { settings }, () => undefined);
+}
+
+/** 列出当前已加载的本地插件 */
+export function listPlugins(): Promise<LoadedPlugin[]> {
+  return safeInvoke("list_plugins", undefined, () => []);
+}
+
+/** 重新扫描本地插件目录 */
+export function reloadPlugins(): Promise<LoadedPlugin[]> {
+  return safeInvoke("reload_plugins", undefined, () => []);
+}
+
+/** 保存独立 Markdown 随笔并更新 FTS5 索引 */
+export function saveNote(
+  id: string,
+  title: string,
+  tags: string[],
+  body: string,
+): Promise<NoteMeta> {
+  return safeInvoke(
+    "save_note",
+    { id, title, tags, body },
+    () => ({
+      id,
+      title,
+      tags: [...tags],
+      preview: body.slice(0, 120),
+      fileName: `${id}.md`,
+    }),
+  );
+}
+
+/** 列出全部随笔元数据摘要 */
+export function listNotes(): Promise<NoteMeta[]> {
+  return safeInvoke("list_notes", undefined, () => []);
+}
+
+/** 读取单条随笔完整内容详情 */
+export function readNote(id: string): Promise<NoteDetail> {
+  return safeInvoke("read_note", { id }, () => ({
+    id,
+    title: "",
+    tags: [],
+    body: "",
+  }));
+}
+
+/** 基于 SQLite FTS5 搜索随笔 */
+export function searchNotes(query: string): Promise<NoteMeta[]> {
+  return safeInvoke("search_notes", { query }, () => []);
+}
+
+/** 解锁本地密钥保险箱 */
+export function unlockVault(masterPassword?: string | null): Promise<void> {
+  return safeInvoke(
+    "unlock_vault",
+    { masterPassword: masterPassword ?? null },
+    () => undefined,
+  );
+}
+
+/** 列出脱敏后的保险箱条目 */
+export function listVaultEntries(): Promise<VaultMaskedEntry[]> {
+  return safeInvoke("list_vault_entries", undefined, () => []);
+}
+
+/** 新增或更新保险箱条目并加密落盘 */
+export function upsertVaultEntry(entry: VaultPlainEntry): Promise<void> {
+  return safeInvoke("upsert_vault_entry", { entry }, () => undefined);
+}
+
+/** 删除指定保险箱条目（锁定状态下会被后端拒绝） */
+export function deleteVaultEntry(id: string): Promise<boolean> {
+  return safeInvoke("delete_vault_entry", { id }, () => false);
+}
+
+/** 复制指定保险箱条目密文到隔离剪贴板 */
+export function copyVaultSecret(id: string): Promise<void> {
+  return safeInvoke("copy_vault_secret", { id }, () => undefined);
+}
+
+/** 复制保险箱条目密文并安排 30 秒后自动清空剪贴板 */
+export function copyVaultSecretAndScheduleClear(id: string): Promise<void> {
+  return safeInvoke(
+    "copy_vault_secret_and_schedule_clear",
+    { id },
+    () => undefined,
+  );
+}
+
+/** 启动本地工具或脚本 */
+export function launchTool(params: LaunchToolParams): Promise<void> {
+  return safeInvoke(
+    "launch_tool",
+    {
+      path: params.path,
+      args: params.args ?? null,
+      workingDir: params.workingDir ?? null,
+      silent: params.silent ?? false,
+    },
+    () => undefined,
+  );
+}
+
+/** 打开目标文件夹或终端 */
+export function openFolderOrTerminal(
+  path: string,
+  openTerminal: boolean,
+): Promise<void> {
+  return safeInvoke(
+    "open_folder_or_terminal",
+    { path, openTerminal },
+    () => undefined,
+  );
+}
+
+/** 抓取网页标题与图标元数据 */
+export function fetchUrlMetadata(url: string): Promise<UrlMetadata> {
+  return safeInvoke("fetch_url_metadata", { url }, () => ({
+    url,
+    title: null,
+    iconUrl: null,
+  }));
+}
+
+/** 设置系统桌面图标显隐状态 */
+export function setDesktopIconsHidden(hidden: boolean): Promise<void> {
+  return safeInvoke("set_desktop_icons_hidden", { hidden }, () => undefined);
+}
+
+/** 检查并恢复异常退出遗留的桌面图标隐藏状态 */
+export function restoreDesktopIconsIfDirty(): Promise<boolean> {
+  return safeInvoke("restore_desktop_icons_if_dirty", undefined, () => false);
+}
+
+/** 上报桌面态画布的可点击命中矩形集合 */
+export function updateDesktopHitRects(rects: HitRect[]): Promise<void> {
+  return safeInvoke("update_desktop_hit_rects", { rects }, () => undefined);
+}
+
+/** 切换边缘抽屉窗口显隐状态 */
+export function toggleDrawer(): Promise<boolean> {
+  return safeInvoke("toggle_drawer", undefined, () => false);
+}
+
+/** 隐藏并挂起边缘抽屉窗口 */
+export function hideDrawer(): Promise<void> {
+  return safeInvoke("hide_drawer", undefined, () => undefined);
+}
+
+/** 查询主显示器四个方向上是否存在相邻显示器 */
+export function getAdjacentEdges(): Promise<DockEdge[]> {
+  return safeInvoke("get_adjacent_edges", undefined, () => []);
+}
+
+/** 显示并聚焦设置与插件中心窗口 */
+export function openSettingsWindow(): Promise<void> {
+  return safeInvoke("open_settings_window", undefined, () => undefined);
+}
+
+/** 读取当前系统壁纸路径 */
+export function readWallpaperInfo(): Promise<WallpaperInfo> {
+  return safeInvoke("read_wallpaper_info", undefined, () => ({ path: null }));
+}
+
+/** 查询剪贴板历史记录 */
+export function queryClipboardHistory(
+  kindFilter = "all",
+  keyword = "",
+): Promise<ClipboardEntry[]> {
+  return safeInvoke(
+    "query_clipboard_history",
+    { kindFilter, keyword },
+    () => [],
+  );
+}
+
+/** 切换剪贴板记录星标置顶状态 */
+export function toggleClipboardPin(id: string): Promise<boolean> {
+  return safeInvoke("toggle_clipboard_pin", { id }, () => false);
+}
+
+/** 写入剪贴板历史记录（受后端防监听标记保护） */
+export function insertClipboardEntry(params: {
+  id: string;
+  kind: string;
+  content: string;
+  imagePath?: string | null;
+  pinned?: boolean;
+  fromClipboard?: boolean;
+}): Promise<boolean> {
+  return safeInvoke(
+    "insert_clipboard_entry",
+    {
+      id: params.id,
+      kind: params.kind,
+      content: params.content,
+      imagePath: params.imagePath ?? null,
+      pinned: params.pinned ?? false,
+      fromClipboard: params.fromClipboard ?? true,
+    },
+    () => false,
+  );
+}
+
+/** 按需同步一次系统剪贴板文本至历史库 */
+export function syncSystemClipboard(): Promise<boolean> {
+  return safeInvoke("sync_system_clipboard", undefined, () => false);
+}
+
+/** 将普通文本写回系统剪贴板 */
+export function writeSystemClipboard(text: string): Promise<void> {
+  return safeInvoke("write_system_clipboard", { text }, () => undefined);
+}
+
+/** 按需采样系统 CPU 与内存实时状态 */
+export function getSystemStats(): Promise<SystemStats> {
+  return safeInvoke("get_system_stats", undefined, () => ({
+    cpuPercent: 0,
+    usedMemoryMb: 0,
+    totalMemoryMb: 0,
+    memoryPercent: 0,
+  }));
+}
+
+/** 扫描当前用户桌面与公共桌面快捷方式元数据 */
+export function listDesktopShortcuts(): Promise<DesktopShortcut[]> {
+  return safeInvoke("list_desktop_shortcuts", undefined, () => []);
+}
+
+/** 执行快捷命令（静默模式截取末尾 20 行，否则打开终端） */
+export function runQuickCommand(
+  command: string,
+  workingDir?: string | null,
+  silent = true,
+): Promise<QuickCommandResult> {
+  return safeInvoke(
+    "run_quick_command",
+    {
+      command,
+      workingDir: workingDir ?? null,
+      silent,
+    },
+    () => ({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      launchedInTerminal: !silent,
+    }),
+  );
+}
+
+/** 读取已加载插件的入口 HTML 内容（供沙箱 srcDoc 渲染） */
+export function readPluginEntry(
+  pluginId: string,
+  entry: string,
+): Promise<string> {
+  return safeInvoke("read_plugin_entry", { pluginId, entry }, () => "");
+}
+
+/** 分类外部拖入的本地文件或目录路径 */
+export function classifyDroppedPaths(
+  paths: string[],
+): Promise<DroppedPathItem[]> {
+  return safeInvoke("classify_dropped_paths", { paths }, () =>
+    paths.map((p) => {
+      const name = p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+      const isScript = /\.(bat|cmd|ps1|sh)$/i.test(p);
+      const isExe = /\.exe$/i.test(p);
+      return {
+        path: p,
+        name,
+        isDir: false,
+        kind: isScript || isExe ? "tool" : "file",
+        subtype: isScript ? "script" : isExe ? "exe" : null,
+      };
+    }),
+  );
+}
+
+/** 列出全部已绑定邮箱账号（脱敏摘要，不含任何凭据） */
+export function listMailAccounts(): Promise<MailAccountSummary[]> {
+  return safeInvoke("list_mail_accounts", undefined, () => []);
+}
+
+/** 新增或更新邮箱账号，密码/授权码由后端写入加密保险箱 */
+export function upsertMailAccount(
+  input: MailAccountInput,
+): Promise<MailAccountSummary> {
+  return safeInvoke("upsert_mail_account", { input }, () => ({
+    id: input.id ?? `mail-${Date.now()}`,
+    provider: input.provider as MailProviderId,
+    label: input.label,
+    email: input.email,
+    username: input.username ?? input.email,
+    imapHost: input.imapHost ?? "",
+    imapPort: input.imapPort ?? 993,
+    tlsMode: (input.tlsMode as MailTlsMode) ?? "ssl",
+    authType: (input.authType as MailAuthType) ?? "password",
+    webmailUrl: input.webmailUrl ?? "",
+    colorHex: input.color ?? "#2563eb",
+    enabled: input.enabled ?? true,
+    unreadCount: 0,
+    lastSyncAt: null,
+    lastError: null,
+  }));
+}
+
+/** 删除邮箱账号及其本地缓存与加密凭据 */
+export function deleteMailAccount(accountId: string): Promise<void> {
+  return safeInvoke("delete_mail_account", { accountId }, () => undefined);
+}
+
+/** 测试邮箱账号连接；未保存的草稿可直接用表单中的授权码测试且不落盘 */
+export function testMailConnection(
+  accountId?: string | null,
+  draft?: MailConnectionDraft | null,
+): Promise<string> {
+  return safeInvoke(
+    "test_mail_connection",
+    { accountId: accountId ?? null, draft: draft ?? null },
+    () => "",
+  );
+}
+
+/** 拉起系统浏览器完成 Gmail OAuth2（Loopback + PKCE）授权 */
+export function startGmailOAuth(
+  accountId: string,
+  clientId: string,
+  clientSecret?: string | null,
+): Promise<GmailOAuthResult> {
+  return safeInvoke(
+    "start_gmail_oauth",
+    { accountId, clientId, clientSecret: clientSecret ?? null },
+    () => ({ email: "", authorized: false }),
+  );
+}
+
+/** 同步指定账号（或全部账号）邮件并返回最新总览快照 */
+export function syncMailAccounts(
+  accountId?: string | null,
+  limit: number = DEFAULT_MAIL_FETCH_LIMIT,
+): Promise<MailOverview> {
+  return safeInvoke(
+    "sync_mail_accounts",
+    { accountId: accountId ?? null, limit },
+    () => emptyMailOverview(),
+  );
+}
+
+/** 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头） */
+export function queryMailOverview(
+  limitPerAccount: number = DEFAULT_MAIL_FETCH_LIMIT,
+): Promise<MailOverview> {
+  return safeInvoke(
+    "query_mail_overview",
+    { limitPerAccount },
+    () => emptyMailOverview(),
+  );
+}
+
+/** 读取邮件正文详情（缓存命中直接返回，未命中按需连 IMAP 抓取） */
+export function readMailDetail(
+  accountId: string,
+  uid: number,
+): Promise<MailMessageDetail> {
+  return safeInvoke("read_mail_detail", { accountId, uid }, () => ({
+    accountId,
+    uid,
+    subject: "",
+    sender: "",
+    recipients: "",
+    dateDisplay: "",
+    seen: false,
+    bodyText: null,
+    bodyHtml: null,
+  }));
+}
+
+/** 标已读 / 标未读（双向同步 IMAP \Seen 与本地缓存） */
+export function setMailSeen(
+  accountId: string,
+  uid: number,
+  seen: boolean,
+): Promise<void> {
+  return safeInvoke("set_mail_seen", { accountId, uid, seen }, () => undefined);
+}
+
+/** 使用系统默认浏览器打开外部 http/https 链接 */
+export function openExternalUrl(url: string): Promise<void> {
+  return safeInvoke("open_external_url", { url }, () => undefined);
+}
+
+/** 监听邮箱同步与已读状态变更事件 */
+export function listenMailUpdated(handler: () => void): Promise<UnlistenFn> {
+  return listenEvent("state:mail-updated", () => handler());
+}
+
+/** 监听卡片列表更新事件 */
+export function listenCardsUpdated(
+  handler: (cards: CardInstance[]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:cards-updated", handler);
+}
+
+/** 监听全局设置更新事件 */
+export function listenSettingsUpdated(
+  handler: (settings: DockSettings) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:settings-updated", handler);
+}
+
+/** 监听双模切换事件 */
+export function listenDockModeChanged(
+  handler: (mode: DockMode) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("dock:mode-changed", handler);
+}
+
+/** 监听插件列表更新事件（对应后端 state:plugins-updated） */
+export function listenPluginsUpdated(
+  handler: (plugins: LoadedPlugin[]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:plugins-updated", handler);
+}
+
+/** 监听插件重载事件（兼容旧命名，订阅 state:plugins-updated） */
+export function listenPluginsReloaded(
+  handler: (plugins: LoadedPlugin[]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:plugins-updated", handler);
+}
+
+/** 监听新建卡片热键事件 */
+export function listenHotkeyNewCard(handler: () => void): Promise<UnlistenFn> {
+  return listenEvent("hotkey:new-card", () => handler());
+}
+
+/** 监听快速随笔热键事件 */
+export function listenHotkeyQuickNote(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return listenEvent("hotkey:quick-note", () => handler());
+}
+
+/** 监听全局搜索热键事件 */
+export function listenHotkeyGlobalSearch(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return listenEvent("hotkey:global-search", () => handler());
+}
+
+/** 监听抽屉唤醒显示事件（用于 TrySuspend 恢复后强制拉取最新工作区状态） */
+export function listenDrawerShown(handler: () => void): Promise<UnlistenFn> {
+  return listenEvent("drawer:shown", () => handler());
+}
