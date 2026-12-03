@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>系统资源监控</title>
+  <style>
+    :root {
+      --td-card-bg: rgba(255, 255, 255, 0.66);
+      --td-text-primary: #0f172a;
+      --td-text-muted: #475569;
+      --td-item-bg: rgba(255, 255, 255, 0.56);
+      --td-accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--td-text-primary);
+      background: transparent;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .metric {
+      padding: 10px;
+      border-radius: 10px;
+      background: var(--td-item-bg);
+      border: 1px solid rgba(128, 128, 128, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .metric-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+    }
+    .metric-label {
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .metric-val {
+      font-size: 15px;
+      font-weight: 700;
+      font-family: Consolas, monospace;
+      color: var(--td-accent);
+    }
+    .metric-sub {
+      font-size: 10px;
+      color: var(--td-text-muted);
+    }
+    .bar-bg {
+      height: 7px;
+      border-radius: 999px;
+      background: rgba(128, 128, 128, 0.2);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--td-accent);
+      transition: width 0.35s ease;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--td-text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="metric">
+      <div class="metric-top">
+        <span class="metric-label">CPU 占用率</span>
+        <span id="cpuVal" class="metric-val">0.0%</span>
+      </div>
+      <div class="bar-bg"><div id="cpuBar" class="bar-fill"></div></div>
+      <div class="metric-sub">按需采样 · 隐藏态 0% 后台轮询</div>
+    </div>
+
+    <div class="metric">
+      <div class="metric-top">
+        <span class="metric-label">内存使用</span>
+        <span id="memVal" class="metric-val">0.0%</span>
+      </div>
+      <div class="bar-bg"><div id="memBar" class="bar-fill"></div></div>
+      <div id="memSub" class="metric-sub">0 MB / 0 MB</div>
+    </div>
+
+    <div class="footer">
+      <span id="statusText">等待采样...</span>
+      <span id="intervalText">间隔 2s</span>
+    </div>
+  </div>
+
+  <script>
+    // 系统资源监控沙箱插件：仅在 document.hidden === false 时轮询 system.stats
+    const PLUGIN_ID = "builtin.monitor-pomodoro";
+    const pending = new Map();
+    let seq = 0;
+    let refreshMs = 2000;
+    let timerId = null;
+
+    function callHost(method, params) {
+      return new Promise((resolve, reject) => {
+        const reqId = "mon-" + (++seq);
+        pending.set(reqId, { resolve, reject });
+        window.parent.postMessage({
+          type: "td-rpc-request",
+          pluginId: PLUGIN_ID,
+          reqId,
+          method,
+          params: params || {}
+        }, "*");
+      });
+    }
+
+    function applyTheme(tokens) {
+      if (!tokens) return;
+      const root = document.documentElement.style;
+      Object.entries(tokens).forEach(([k, v]) => {
+        if (k.startsWith("--td-")) root.setProperty(k, v);
+      });
+    }
+
+    async function sampleOnce() {
+      if (document.hidden) return;
+      try {
+        const stats = await callHost("system.stats", {});
+        const cpu = Math.max(0, Math.min(100, Number(stats.cpuPercent || 0)));
+        const memPct = Math.max(0, Math.min(100, Number(stats.memoryPercent || 0)));
+        const usedMb = Number(stats.usedMemoryMb || 0);
+        const totalMb = Number(stats.totalMemoryMb || 0);
+
+        document.getElementById("cpuVal").textContent = cpu.toFixed(1) + "%";
+        document.getElementById("cpuBar").style.width = cpu.toFixed(1) + "%";
+        document.getElementById("memVal").textContent = memPct.toFixed(1) + "%";
+        document.getElementById("memBar").style.width = memPct.toFixed(1) + "%";
+        document.getElementById("memSub").textContent = usedMb + " MB / " + totalMb + " MB";
+        document.getElementById("statusText").textContent = "运行中 · 仅可见时采样";
+      } catch (err) {
+        document.getElementById("statusText").textContent = "采样异常";
+      }
+    }
+
+    function stopPolling() {
+      if (timerId !== null) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+    }
+
+    function startPolling() {
+      stopPolling();
+      if (document.hidden) {
+        document.getElementById("statusText").textContent = "已暂停（窗口隐藏）";
+        return;
+      }
+      sampleOnce();
+      timerId = setInterval(sampleOnce, refreshMs);
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "td-plugin-context") {
+        applyTheme(msg.themeTokens);
+        if (msg.config && typeof msg.config.refreshSec === "number") {
+          const sec = Math.max(1, Math.min(60, msg.config.refreshSec));
+          refreshMs = sec * 1000;
+          document.getElementById("intervalText").textContent = "间隔 " + sec + "s";
+        }
+        startPolling();
+        return;
+      }
+      if (msg.type === "td-rpc-response" && msg.reqId && pending.has(msg.reqId)) {
+        const { resolve, reject } = pending.get(msg.reqId);
+        pending.delete(msg.reqId);
+        if (msg.error) reject(new Error(msg.error));
+        else resolve(msg.result);
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopPolling();
+        document.getElementById("statusText").textContent = "已暂停（窗口隐藏）";
+      } else {
+        startPolling();
+      }
+    });
+  </script>
+</body>
+</html>

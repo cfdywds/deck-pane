@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>番茄专注时钟</title>
+  <style>
+    :root {
+      --td-card-bg: rgba(255, 255, 255, 0.66);
+      --td-text-primary: #0f172a;
+      --td-text-muted: #475569;
+      --td-item-bg: rgba(255, 255, 255, 0.56);
+      --td-accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--td-text-primary);
+      background: transparent;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      height: 100%;
+      padding: 4px 0;
+    }
+    .mode-tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--td-item-bg);
+      padding: 3px;
+      border-radius: 999px;
+    }
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--td-text-muted);
+      font-size: 10px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: var(--td-accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .dial-wrap {
+      position: relative;
+      width: 118px;
+      height: 118px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dial-svg {
+      position: absolute;
+      inset: 0;
+      transform: rotate(-90deg);
+    }
+    .dial-track {
+      fill: none;
+      stroke: rgba(128, 128, 128, 0.2);
+      stroke-width: 7;
+    }
+    .dial-progress {
+      fill: none;
+      stroke: var(--td-accent);
+      stroke-width: 7;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.3s linear;
+    }
+    .dial-center {
+      text-align: center;
+      z-index: 1;
+    }
+    .time-text {
+      font-size: 22px;
+      font-weight: 700;
+      font-family: Consolas, monospace;
+      line-height: 1.1;
+    }
+    .phase-label {
+      font-size: 10px;
+      color: var(--td-text-muted);
+      margin-top: 2px;
+    }
+    .controls {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .btn {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(128, 128, 128, 0.22);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--td-accent);
+      color: #fff;
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .stats {
+      font-size: 10px;
+      color: var(--td-text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="mode-tabs">
+      <button id="focusModeBtn" class="mode-btn active" type="button">专注 25m</button>
+      <button id="breakModeBtn" class="mode-btn" type="button">休息 5m</button>
+    </div>
+
+    <div class="dial-wrap">
+      <svg class="dial-svg" viewBox="0 0 120 120">
+        <circle class="dial-track" cx="60" cy="60" r="52"></circle>
+        <circle id="progressRing" class="dial-progress" cx="60" cy="60" r="52"></circle>
+      </svg>
+      <div class="dial-center">
+        <div id="timeDisplay" class="time-text">25:00</div>
+        <div id="phaseLabel" class="phase-label">准备专注</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="toggleBtn" class="btn btn-primary" type="button">开始</button>
+      <button id="resetBtn" class="btn" type="button">重置</button>
+    </div>
+
+    <div id="completedLabel" class="stats">已完成 0 个番茄</div>
+  </div>
+
+  <script>
+    // 番茄专注时钟沙箱插件客户端逻辑
+    const PLUGIN_ID = "builtin.monitor-pomodoro";
+    const CIRCUMFERENCE = 2 * Math.PI * 52;
+    const pending = new Map();
+    let seq = 0;
+    let focusSec = 25 * 60;
+    let breakSec = 5 * 60;
+    let phase = "focus";
+    let remainingSec = focusSec;
+    let running = false;
+    let tickTimer = null;
+    let completedCount = 0;
+
+    const ring = document.getElementById("progressRing");
+    ring.style.strokeDasharray = String(CIRCUMFERENCE);
+
+    function callHost(method, params) {
+      return new Promise((resolve, reject) => {
+        const reqId = "pom-" + (++seq);
+        pending.set(reqId, { resolve, reject });
+        window.parent.postMessage({
+          type: "td-rpc-request",
+          pluginId: PLUGIN_ID,
+          reqId,
+          method,
+          params: params || {}
+        }, "*");
+      });
+    }
+
+    function applyTheme(tokens) {
+      if (!tokens) return;
+      const root = document.documentElement.style;
+      Object.entries(tokens).forEach(([k, v]) => {
+        if (k.startsWith("--td-")) root.setProperty(k, v);
+      });
+    }
+
+    function formatTime(totalSec) {
+      const m = String(Math.floor(totalSec / 60)).padStart(2, "0");
+      const s = String(totalSec % 60).padStart(2, "0");
+      return m + ":" + s;
+    }
+
+    function render() {
+      const total = phase === "focus" ? focusSec : breakSec;
+      const ratio = total > 0 ? remainingSec / total : 0;
+      ring.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - ratio));
+      document.getElementById("timeDisplay").textContent = formatTime(remainingSec);
+      document.getElementById("phaseLabel").textContent = running
+        ? (phase === "focus" ? "专注中" : "休息中")
+        : (phase === "focus" ? "准备专注" : "准备休息");
+      document.getElementById("toggleBtn").textContent = running ? "暂停" : "开始";
+      document.getElementById("focusModeBtn").classList.toggle("active", phase === "focus");
+      document.getElementById("breakModeBtn").classList.toggle("active", phase === "break");
+      document.getElementById("focusModeBtn").textContent = "专注 " + Math.round(focusSec / 60) + "m";
+      document.getElementById("breakModeBtn").textContent = "休息 " + Math.round(breakSec / 60) + "m";
+      document.getElementById("completedLabel").textContent = "已完成 " + completedCount + " 个番茄";
+    }
+
+    function stopTimer() {
+      running = false;
+      if (tickTimer !== null) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      render();
+    }
+
+    function switchPhase(nextPhase) {
+      stopTimer();
+      phase = nextPhase;
+      remainingSec = phase === "focus" ? focusSec : breakSec;
+      render();
+    }
+
+    function startTimer() {
+      if (running) return;
+      running = true;
+      render();
+      tickTimer = setInterval(() => {
+        if (remainingSec > 0) {
+          remainingSec -= 1;
+          render();
+          return;
+        }
+        stopTimer();
+        if (phase === "focus") {
+          completedCount += 1;
+          callHost("storage.set", { key: "completedCount", value: completedCount }).catch(() => {});
+          switchPhase("break");
+        } else {
+          switchPhase("focus");
+        }
+      }, 1000);
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "td-plugin-context") {
+        applyTheme(msg.themeTokens);
+        if (msg.config) {
+          if (typeof msg.config.completedCount === "number") {
+            completedCount = msg.config.completedCount;
+          }
+          if (typeof msg.config.focusMinutes === "number" && msg.config.focusMinutes > 0) {
+            const nextFocus = Math.round(msg.config.focusMinutes) * 60;
+            if (nextFocus !== focusSec) {
+              focusSec = nextFocus;
+              if (!running && phase === "focus") remainingSec = focusSec;
+            }
+          }
+          if (typeof msg.config.breakMinutes === "number" && msg.config.breakMinutes > 0) {
+            const nextBreak = Math.round(msg.config.breakMinutes) * 60;
+            if (nextBreak !== breakSec) {
+              breakSec = nextBreak;
+              if (!running && phase === "break") remainingSec = breakSec;
+            }
+          }
+        }
+        render();
+        return;
+      }
+      if (msg.type === "td-rpc-response" && msg.reqId && pending.has(msg.reqId)) {
+        const { resolve, reject } = pending.get(msg.reqId);
+        pending.delete(msg.reqId);
+        if (msg.error) reject(new Error(msg.error));
+        else resolve(msg.result);
+      }
+    });
+
+    document.getElementById("toggleBtn").addEventListener("click", () => {
+      if (running) stopTimer();
+      else startTimer();
+    });
+    document.getElementById("resetBtn").addEventListener("click", () => switchPhase(phase));
+    document.getElementById("focusModeBtn").addEventListener("click", () => switchPhase("focus"));
+    document.getElementById("breakModeBtn").addEventListener("click", () => switchPhase("break"));
+
+    render();
+  </script>
+</body>
+</html>

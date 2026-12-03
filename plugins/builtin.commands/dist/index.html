@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>快捷命令台</title>
+  <style>
+    :root {
+      --td-card-bg: rgba(255, 255, 255, 0.66);
+      --td-text-primary: #0f172a;
+      --td-text-muted: #475569;
+      --td-item-bg: rgba(255, 255, 255, 0.56);
+      --td-accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--td-text-primary);
+      background: transparent;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      gap: 6px;
+    }
+    .add-row {
+      display: flex;
+      gap: 4px;
+    }
+    .input {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(128, 128, 128, 0.22);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 11px;
+      font-family: Consolas, monospace;
+      outline: none;
+    }
+    .input:focus { border-color: var(--td-accent); }
+    .btn {
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(128, 128, 128, 0.2);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 10px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-primary {
+      background: var(--td-accent);
+      color: #fff;
+      border-color: transparent;
+    }
+    .list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-right: 2px;
+    }
+    .list::-webkit-scrollbar { width: 6px; height: 6px; }
+    .list::-webkit-scrollbar-track { background: transparent; }
+    .list::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.28); border-radius: 999px; }
+    .list::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.5); }
+    .cmd-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 9px;
+      background: var(--td-item-bg);
+      border: 1px solid rgba(128, 128, 128, 0.14);
+    }
+    .cmd-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .cmd-label {
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cmd-code {
+      font-size: 10px;
+      color: var(--td-text-muted);
+      font-family: Consolas, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cmd-actions {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .output-box {
+      max-height: 92px;
+      overflow-y: auto;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.88);
+      color: #e2e8f0;
+      font-family: Consolas, monospace;
+      font-size: 10px;
+      line-height: 1.35;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .output-head {
+      display: flex;
+      justify-content: space-between;
+      color: #94a3b8;
+      margin-bottom: 3px;
+      font-size: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="add-row">
+      <input id="cmdInput" class="input" type="text" placeholder="输入新命令（如 git status -s）..." />
+      <button id="addBtn" class="btn btn-primary" type="button">添加</button>
+    </div>
+
+    <div id="list" class="list"></div>
+
+    <div id="outputWrap" class="output-box" style="display:none;">
+      <div class="output-head">
+        <span id="outputTitle">输出预览（末尾 20 行）</span>
+        <span id="outputCode"></span>
+      </div>
+      <div id="outputBody"></div>
+    </div>
+  </div>
+
+  <script>
+    // 快捷命令台沙箱插件客户端逻辑
+    const PLUGIN_ID = "builtin.commands";
+    const DEFAULT_COMMANDS = [
+      { id: "c-ip", label: "网络信息", command: "ipconfig" },
+      { id: "c-git", label: "Git 状态", command: "git status -s" },
+      { id: "c-node", label: "Node 版本", command: "node -v" },
+      { id: "c-cargo", label: "Cargo 版本", command: "cargo --version" }
+    ];
+    const pending = new Map();
+    let seq = 0;
+    let commands = [...DEFAULT_COMMANDS];
+    let defaultWorkDir = "";
+
+    function callHost(method, params) {
+      return new Promise((resolve, reject) => {
+        const reqId = "cmd-" + (++seq);
+        pending.set(reqId, { resolve, reject });
+        window.parent.postMessage({
+          type: "td-rpc-request",
+          pluginId: PLUGIN_ID,
+          reqId,
+          method,
+          params: params || {}
+        }, "*");
+      });
+    }
+
+    function applyTheme(tokens) {
+      if (!tokens) return;
+      const root = document.documentElement.style;
+      Object.entries(tokens).forEach(([k, v]) => {
+        if (k.startsWith("--td-")) root.setProperty(k, v);
+      });
+    }
+
+    function saveCommands() {
+      return callHost("storage.set", { key: "commands", value: commands });
+    }
+
+    function showOutput(title, exitCode, text) {
+      const wrap = document.getElementById("outputWrap");
+      wrap.style.display = "block";
+      document.getElementById("outputTitle").textContent = title;
+      document.getElementById("outputCode").textContent = "exit: " + exitCode;
+      document.getElementById("outputBody").textContent = text || "(无输出)";
+    }
+
+    function render() {
+      const listEl = document.getElementById("list");
+      listEl.innerHTML = "";
+      commands.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "cmd-item";
+
+        const meta = document.createElement("div");
+        meta.className = "cmd-meta";
+
+        const label = document.createElement("div");
+        label.className = "cmd-label";
+        label.textContent = item.label || item.command;
+
+        const code = document.createElement("div");
+        code.className = "cmd-code";
+        code.textContent = item.command;
+
+        meta.appendChild(label);
+        meta.appendChild(code);
+
+        const actions = document.createElement("div");
+        actions.className = "cmd-actions";
+
+        const silentBtn = document.createElement("button");
+        silentBtn.type = "button";
+        silentBtn.className = "btn btn-primary";
+        silentBtn.textContent = "静默运行";
+        silentBtn.addEventListener("click", async () => {
+          silentBtn.disabled = true;
+          silentBtn.textContent = "执行中";
+          try {
+            const res = await callHost("shell.launch", {
+              command: item.command,
+              workingDir: item.workingDir || defaultWorkDir || null,
+              silent: true
+            });
+            const merged = [res.stdout, res.stderr].filter(Boolean).join("\n");
+            showOutput(item.label + " · 末尾 20 行", res.exitCode ?? 0, merged);
+          } catch (err) {
+            showOutput(item.label + " · 失败", -1, err.message);
+          } finally {
+            silentBtn.disabled = false;
+            silentBtn.textContent = "静默运行";
+          }
+        });
+
+        const termBtn = document.createElement("button");
+        termBtn.type = "button";
+        termBtn.className = "btn";
+        termBtn.textContent = "终端";
+        termBtn.title = "在交互终端中打开运行";
+        termBtn.addEventListener("click", async () => {
+          try {
+            await callHost("shell.launch", {
+              command: item.command,
+              workingDir: item.workingDir || defaultWorkDir || null,
+              silent: false
+            });
+          } catch (err) {
+            showOutput(item.label + " · 打开终端失败", -1, err.message);
+          }
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn";
+        delBtn.textContent = "×";
+        delBtn.title = "移除";
+        delBtn.addEventListener("click", () => {
+          commands = commands.filter((c) => c.id !== item.id);
+          render();
+          saveCommands();
+        });
+
+        actions.appendChild(silentBtn);
+        actions.appendChild(termBtn);
+        actions.appendChild(delBtn);
+
+        row.appendChild(meta);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      });
+    }
+
+    function addCommandFromInput() {
+      const input = document.getElementById("cmdInput");
+      const raw = (input.value || "").trim();
+      if (!raw) return;
+      commands.unshift({
+        id: "cmd-" + Date.now(),
+        label: raw.split(/\s+/)[0] || "命令",
+        command: raw
+      });
+      input.value = "";
+      render();
+      saveCommands();
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "td-plugin-context") {
+        applyTheme(msg.themeTokens);
+        if (msg.config) {
+          if (Array.isArray(msg.config.commands)) {
+            commands = msg.config.commands;
+          }
+          if (typeof msg.config.defaultWorkDir === "string") {
+            defaultWorkDir = msg.config.defaultWorkDir;
+          }
+        }
+        render();
+        return;
+      }
+      if (msg.type === "td-rpc-response" && msg.reqId && pending.has(msg.reqId)) {
+        const { resolve, reject } = pending.get(msg.reqId);
+        pending.delete(msg.reqId);
+        if (msg.error) reject(new Error(msg.error));
+        else resolve(msg.result);
+      }
+    });
+
+    document.getElementById("addBtn").addEventListener("click", addCommandFromInput);
+    document.getElementById("cmdInput").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") addCommandFromInput();
+    });
+
+    render();
+  </script>
+</body>
+</html>

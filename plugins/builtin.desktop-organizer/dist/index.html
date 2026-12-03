@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>桌面整理收纳</title>
+  <style>
+    :root {
+      --td-card-bg: rgba(255, 255, 255, 0.66);
+      --td-text-primary: #0f172a;
+      --td-text-muted: #475569;
+      --td-item-bg: rgba(255, 255, 255, 0.56);
+      --td-accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--td-text-primary);
+      background: transparent;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      gap: 6px;
+    }
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 9px;
+      background: var(--td-item-bg);
+      border: 1px solid rgba(128, 128, 128, 0.14);
+    }
+    .switch-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+    .switch-input {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      width: 32px;
+      height: 18px;
+      border-radius: 999px;
+      background: rgba(100, 116, 139, 0.34);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      cursor: pointer;
+      transition: background-color 0.18s ease, box-shadow 0.18s ease;
+      flex-shrink: 0;
+    }
+    .switch-input::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+      transition: transform 0.18s ease;
+    }
+    .switch-input:checked {
+      background: var(--td-accent);
+      border-color: transparent;
+    }
+    .switch-input:checked::after {
+      transform: translateX(14px);
+    }
+    .list::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .list::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .list::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.28);
+      border-radius: 999px;
+    }
+    .list::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.5);
+    }
+    .btn {
+      padding: 3px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(128, 128, 128, 0.2);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+    }
+    .tab {
+      flex: 1;
+      padding: 3px 5px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--td-text-muted);
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--td-accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 2px;
+    }
+    .group-title {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--td-text-muted);
+      margin-bottom: 3px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+      gap: 6px;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 8px;
+      border-radius: 9px;
+      background: var(--td-item-bg);
+      border: 1px solid rgba(128, 128, 128, 0.14);
+      cursor: pointer;
+      min-width: 0;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .item:hover { border-color: var(--td-accent); }
+    .item-icon-img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+      flex-shrink: 0;
+      border-radius: 4px;
+    }
+    .item-icon-fallback {
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 14px;
+    }
+    .item-name {
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .empty {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--td-text-muted);
+      font-size: 11px;
+    }
+    .error-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #b91c1c;
+      font-size: 10px;
+      line-height: 1.3;
+    }
+    .error-banner[hidden] {
+      display: none;
+    }
+    .error-close {
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      font-size: 12px;
+      padding: 0 2px;
+      line-height: 1;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top-bar">
+      <label class="switch-label">
+        <input id="hideIconsSwitch" class="switch-input" type="checkbox" checked />
+        <span>隐藏系统桌面图标</span>
+      </label>
+      <button id="refreshBtn" class="btn" type="button">刷新</button>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-kind="all" type="button">全部</button>
+      <button class="tab" data-kind="app" type="button">应用</button>
+      <button class="tab" data-kind="url" type="button">网页</button>
+      <button class="tab" data-kind="folder" type="button">目录</button>
+      <button class="tab" data-kind="file" type="button">文件</button>
+    </div>
+
+    <div id="errorBanner" class="error-banner" hidden>
+      <span id="errorText"></span>
+      <button id="errorCloseBtn" class="error-close" type="button" aria-label="关闭错误提示">×</button>
+    </div>
+
+    <div id="list" class="list"></div>
+  </div>
+
+  <script>
+    // 桌面整理与收纳箱沙箱插件客户端逻辑
+    const PLUGIN_ID = "builtin.desktop-organizer";
+    const GROUP_META = {
+      app: { title: "应用与快捷方式", icon: "🚀" },
+      url: { title: "网页捷径", icon: "🌐" },
+      folder: { title: "桌面文件夹", icon: "📁" },
+      file: { title: "桌面文件", icon: "📄" }
+    };
+    const pending = new Map();
+    let seq = 0;
+    let shortcuts = [];
+    let activeKind = "all";
+
+    function callHost(method, params) {
+      return new Promise((resolve, reject) => {
+        const reqId = "org-" + (++seq);
+        pending.set(reqId, { resolve, reject });
+        window.parent.postMessage({
+          type: "td-rpc-request",
+          pluginId: PLUGIN_ID,
+          reqId,
+          method,
+          params: params || {}
+        }, "*");
+      });
+    }
+
+    function showError(message) {
+      const banner = document.getElementById("errorBanner");
+      const text = document.getElementById("errorText");
+      text.textContent = message;
+      banner.hidden = false;
+    }
+
+    function clearError() {
+      const banner = document.getElementById("errorBanner");
+      const text = document.getElementById("errorText");
+      text.textContent = "";
+      banner.hidden = true;
+    }
+
+    function applyTheme(tokens) {
+      if (!tokens) return;
+      const root = document.documentElement.style;
+      Object.entries(tokens).forEach(([k, v]) => {
+        if (k.startsWith("--td-")) root.setProperty(k, v);
+      });
+    }
+
+    function render() {
+      const listEl = document.getElementById("list");
+      listEl.innerHTML = "";
+      const filtered = shortcuts.filter((item) => activeKind === "all" || item.kind === activeKind);
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "当前分类下暂无桌面项目";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      const order = ["app", "url", "folder", "file"];
+      order.forEach((kind) => {
+        const groupItems = filtered.filter((i) => i.kind === kind);
+        if (groupItems.length === 0) return;
+
+        const section = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "group-title";
+        title.textContent = GROUP_META[kind].title + " (" + groupItems.length + ")";
+        section.appendChild(title);
+
+        const grid = document.createElement("div");
+        grid.className = "grid";
+
+        groupItems.forEach((item) => {
+          const btn = document.createElement("div");
+          btn.className = "item";
+          btn.title = item.path;
+
+          if (item.iconDataUrl) {
+            const img = document.createElement("img");
+            img.className = "item-icon-img";
+            img.src = item.iconDataUrl;
+            img.alt = "";
+            btn.appendChild(img);
+          } else {
+            const icon = document.createElement("span");
+            icon.className = "item-icon-fallback";
+            icon.textContent = GROUP_META[kind].icon;
+            btn.appendChild(icon);
+          }
+
+          const name = document.createElement("span");
+          name.className = "item-name";
+          name.textContent = item.name;
+
+          btn.appendChild(name);
+          btn.addEventListener("click", () => {
+            clearError();
+            callHost("shell.launch", {
+              path: item.path,
+              openFolder: kind === "folder"
+            }).catch((err) => {
+              const reason = err && err.message ? err.message : String(err || "未知错误");
+              showError("打开「" + item.name + "」失败：" + reason);
+            });
+          });
+          grid.appendChild(btn);
+        });
+
+        section.appendChild(grid);
+        listEl.appendChild(section);
+      });
+    }
+
+    async function loadShortcuts() {
+      try {
+        const list = await callHost("fs.read", { target: "desktop.shortcuts" });
+        shortcuts = Array.isArray(list) ? list : [];
+      } catch (_err) {
+        shortcuts = [];
+      }
+      render();
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "td-plugin-context") {
+        applyTheme(msg.themeTokens);
+        const cfg = msg.config || {};
+        const hasPref =
+          typeof cfg.hideSystemIcons === "boolean" ||
+          typeof cfg.hideSystemDesktopIcons === "boolean";
+        const desiredHidden =
+          typeof cfg.hideSystemIcons === "boolean"
+            ? cfg.hideSystemIcons
+            : typeof cfg.hideSystemDesktopIcons === "boolean"
+              ? cfg.hideSystemDesktopIcons
+              : true;
+        document.getElementById("hideIconsSwitch").checked = desiredHidden;
+        if (!hasPref) {
+          void callHost("desktop.icons", { hidden: true }).catch(() => {});
+          void callHost("storage.set", { key: "hideSystemIcons", value: true }).catch(() => {});
+        }
+        loadShortcuts();
+        return;
+      }
+      if (msg.type === "td-rpc-response" && msg.reqId && pending.has(msg.reqId)) {
+        const { resolve, reject } = pending.get(msg.reqId);
+        pending.delete(msg.reqId);
+        if (msg.error) reject(new Error(msg.error));
+        else resolve(msg.result);
+      }
+    });
+
+    document.getElementById("hideIconsSwitch").addEventListener("change", async (ev) => {
+      const hidden = Boolean(ev.target.checked);
+      try {
+        await callHost("desktop.icons", { hidden });
+        await callHost("storage.set", { key: "hideSystemIcons", value: hidden });
+      } catch (_err) {
+        ev.target.checked = !hidden;
+      }
+    });
+
+    document.getElementById("tabs").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-kind]");
+      if (!btn) return;
+      activeKind = btn.getAttribute("data-kind") || "all";
+      document.querySelectorAll(".tab").forEach((t) => {
+        t.classList.toggle("active", t === btn);
+      });
+      render();
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+      clearError();
+      loadShortcuts();
+    });
+
+    document.getElementById("errorCloseBtn").addEventListener("click", () => {
+      clearError();
+    });
+  </script>
+</body>
+</html>

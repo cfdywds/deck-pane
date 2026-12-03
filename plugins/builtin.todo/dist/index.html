@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>待办清单</title>
+  <style>
+    :root {
+      --td-card-bg: rgba(255, 255, 255, 0.66);
+      --td-text-primary: #0f172a;
+      --td-text-muted: #475569;
+      --td-item-bg: rgba(255, 255, 255, 0.56);
+      --td-accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--td-text-primary);
+      background: transparent;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      gap: 6px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .badge {
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--td-accent);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+    }
+    .tab {
+      padding: 3px 7px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--td-text-muted);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-weight: 600;
+    }
+    .add-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .input {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(128, 128, 128, 0.22);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 11px;
+      outline: none;
+    }
+    .input:focus { border-color: var(--td-accent); }
+    .priority-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      border: 1px solid rgba(128, 128, 128, 0.2);
+      background: var(--td-item-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot-high { background: #ef4444; }
+    .dot-medium { background: #f59e0b; }
+    .dot-low { background: #3b82f6; }
+    .list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-right: 2px;
+    }
+    .list::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .list::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .list::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.28);
+      border-radius: 999px;
+    }
+    .list::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.5);
+    }
+    .todo {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 8px;
+      border-radius: 9px;
+      background: var(--td-item-bg);
+      border: 1px solid rgba(128, 128, 128, 0.14);
+    }
+    .todo input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      width: 15px;
+      height: 15px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1.5px solid rgba(100, 116, 139, 0.45);
+      cursor: pointer;
+      margin: 0;
+      flex-shrink: 0;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+    .todo input[type="checkbox"]:checked {
+      background: var(--td-accent);
+      border-color: var(--td-accent);
+    }
+    .todo input[type="checkbox"]:checked::after {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: 1px;
+      width: 4px;
+      height: 8px;
+      border: solid #ffffff;
+      border-width: 0 1.8px 1.8px 0;
+      transform: rotate(42deg);
+    }
+    .todo-text {
+      flex: 1;
+      min-width: 0;
+      font-size: 11px;
+      word-break: break-word;
+    }
+    .todo.done .todo-text {
+      text-decoration: line-through;
+      color: var(--td-text-muted);
+    }
+    .del-btn {
+      border: none;
+      background: transparent;
+      color: var(--td-text-muted);
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+      padding: 0 3px;
+    }
+    .del-btn:hover { color: #ef4444; }
+    .empty {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--td-text-muted);
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="header">
+      <div class="tabs" id="tabs">
+        <button class="tab active" data-filter="all" type="button">全部</button>
+        <button class="tab" data-filter="active" type="button">未完成</button>
+        <button class="tab" data-filter="done" type="button">已完成</button>
+      </div>
+      <span id="unreadBadge" class="badge">0 待办</span>
+    </div>
+
+    <div class="add-row">
+      <button id="priorityToggle" class="priority-btn" type="button" title="切换新待办优先级">
+        <span id="priorityDot" class="dot dot-medium"></span>
+      </button>
+      <input id="todoInput" class="input" type="text" placeholder="输入待办后按 Enter 添加..." />
+    </div>
+
+    <div id="list" class="list"></div>
+  </div>
+
+  <script>
+    // 快捷待办沙箱插件客户端逻辑（通过 storage.get / storage.set 持久化到 card.pluginConfig）
+    const PLUGIN_ID = "builtin.todo";
+    const PRIORITIES = ["high", "medium", "low"];
+    const PRIORITY_LABELS = { high: "高优先级", medium: "中优先级", low: "低优先级" };
+    const pending = new Map();
+    let seq = 0;
+    let todos = [];
+    let filter = "all";
+    let draftPriority = "medium";
+
+    function callHost(method, params) {
+      return new Promise((resolve, reject) => {
+        const reqId = "td-" + (++seq);
+        pending.set(reqId, { resolve, reject });
+        window.parent.postMessage({
+          type: "td-rpc-request",
+          pluginId: PLUGIN_ID,
+          reqId,
+          method,
+          params: params || {}
+        }, "*");
+      });
+    }
+
+    function applyTheme(tokens) {
+      if (!tokens) return;
+      const root = document.documentElement.style;
+      Object.entries(tokens).forEach(([k, v]) => {
+        if (k.startsWith("--td-")) root.setProperty(k, v);
+      });
+    }
+
+    function updatePriorityDot() {
+      const dot = document.getElementById("priorityDot");
+      dot.className = "dot dot-" + draftPriority;
+      document.getElementById("priorityToggle").title = "优先级：" + PRIORITY_LABELS[draftPriority] + "（点击切换）";
+    }
+
+    async function saveTodos() {
+      await callHost("storage.set", { key: "todos", value: todos });
+    }
+
+    function render() {
+      const pendingCount = todos.filter((t) => !t.done).length;
+      document.getElementById("unreadBadge").textContent = pendingCount + " 待办";
+
+      const visible = todos.filter((t) => {
+        if (filter === "active") return !t.done;
+        if (filter === "done") return Boolean(t.done);
+        return true;
+      });
+
+      const listEl = document.getElementById("list");
+      listEl.innerHTML = "";
+      if (visible.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "暂无待办事项，输入后回车添加";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      visible.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "todo" + (item.done ? " done" : "");
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(item.done);
+        cb.addEventListener("change", () => {
+          item.done = cb.checked;
+          render();
+          saveTodos();
+        });
+
+        const dot = document.createElement("span");
+        dot.className = "dot dot-" + (item.priority || "medium");
+        dot.title = "点击切换优先级";
+        dot.style.cursor = "pointer";
+        dot.addEventListener("click", () => {
+          const idx = PRIORITIES.indexOf(item.priority || "medium");
+          item.priority = PRIORITIES[(idx + 1) % PRIORITIES.length];
+          render();
+          saveTodos();
+        });
+
+        const text = document.createElement("span");
+        text.className = "todo-text";
+        text.textContent = item.text;
+
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "del-btn";
+        del.textContent = "×";
+        del.title = "删除";
+        del.addEventListener("click", () => {
+          todos = todos.filter((t) => t.id !== item.id);
+          render();
+          saveTodos();
+        });
+
+        row.appendChild(cb);
+        row.appendChild(dot);
+        row.appendChild(text);
+        row.appendChild(del);
+        listEl.appendChild(row);
+      });
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "td-plugin-context") {
+        applyTheme(msg.themeTokens);
+        if (msg.config) {
+          if (Array.isArray(msg.config.todos)) {
+            todos = msg.config.todos;
+          }
+          if (typeof msg.config.defaultPriority === "string" && PRIORITIES.includes(msg.config.defaultPriority)) {
+            draftPriority = msg.config.defaultPriority;
+            updatePriorityDot();
+          }
+        }
+        render();
+        return;
+      }
+      if (msg.type === "td-rpc-response" && msg.reqId && pending.has(msg.reqId)) {
+        const { resolve, reject } = pending.get(msg.reqId);
+        pending.delete(msg.reqId);
+        if (msg.error) reject(new Error(msg.error));
+        else resolve(msg.result);
+      }
+    });
+
+    document.getElementById("priorityToggle").addEventListener("click", () => {
+      const idx = PRIORITIES.indexOf(draftPriority);
+      draftPriority = PRIORITIES[(idx + 1) % PRIORITIES.length];
+      updatePriorityDot();
+    });
+
+    document.getElementById("todoInput").addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      const input = ev.target;
+      const text = (input.value || "").trim();
+      if (!text) return;
+      todos.unshift({
+        id: "todo-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+        text,
+        priority: draftPriority,
+        done: false
+      });
+      input.value = "";
+      render();
+      saveTodos();
+    });
+
+    document.getElementById("tabs").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-filter]");
+      if (!btn) return;
+      filter = btn.getAttribute("data-filter") || "all";
+      document.querySelectorAll(".tab").forEach((t) => {
+        t.classList.toggle("active", t === btn);
+      });
+      render();
+    });
+
+    updatePriorityDot();
+    render();
+  </script>
+</body>
+</html>

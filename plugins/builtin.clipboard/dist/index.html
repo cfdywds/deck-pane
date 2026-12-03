@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>剪贴板历史</title>
+  <style>
+    :root {
+      --td-card-bg: rgba(255, 255, 255, 0.66);
+      --td-card-border: rgba(255, 255, 255, 0.78);
+      --td-text-primary: #0f172a;
+      --td-text-muted: #475569;
+      --td-item-bg: rgba(255, 255, 255, 0.56);
+      --td-accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--td-text-primary);
+      background: transparent;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      gap: 6px;
+    }
+    .toolbar {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .search {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(128, 128, 128, 0.22);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 11px;
+      outline: none;
+    }
+    .search:focus { border-color: var(--td-accent); }
+    .btn {
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(128, 128, 128, 0.2);
+      background: var(--td-item-bg);
+      color: var(--td-text-primary);
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { filter: brightness(1.06); }
+    .tabs {
+      display: flex;
+      gap: 4px;
+    }
+    .tab {
+      flex: 1;
+      padding: 3px 6px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--td-text-muted);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--td-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-right: 2px;
+    }
+    .list::-webkit-scrollbar { width: 6px; height: 6px; }
+    .list::-webkit-scrollbar-track { background: transparent; }
+    .list::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.28); border-radius: 999px; }
+    .list::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.5); }
+    .entry {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 9px;
+      background: var(--td-item-bg);
+      border: 1px solid rgba(128, 128, 128, 0.14);
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .entry:hover { border-color: var(--td-accent); }
+    .entry-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .entry-text {
+      font-size: 11px;
+      line-height: 1.35;
+      word-break: break-all;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .entry-meta {
+      margin-top: 2px;
+      font-size: 10px;
+      color: var(--td-text-muted);
+      display: flex;
+      gap: 6px;
+    }
+    .pin-btn {
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+      padding: 2px;
+      color: var(--td-text-muted);
+    }
+    .pin-btn.pinned { color: #f59e0b; }
+    .empty {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: var(--td-text-muted);
+      font-size: 11px;
+      padding: 12px;
+    }
+    .toast {
+      position: fixed;
+      right: 8px;
+      bottom: 8px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--td-accent);
+      color: #fff;
+      font-size: 10px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="toolbar">
+      <input id="searchInput" class="search" type="text" placeholder="搜索剪贴板历史..." />
+      <button id="syncBtn" class="btn" type="button" title="同步系统剪贴板">同步</button>
+    </div>
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-kind="all" type="button">全部</button>
+      <button class="tab" data-kind="text" type="button">文本</button>
+      <button class="tab" data-kind="image" type="button">图片</button>
+      <button class="tab" data-kind="link" type="button">链接</button>
+    </div>
+    <div id="list" class="list"></div>
+  </div>
+  <div id="toast" class="toast">已复制到剪贴板</div>
+
+  <script>
+    // 剪贴板历史沙箱插件客户端逻辑
+    const PLUGIN_ID = "builtin.clipboard";
+    const pending = new Map();
+    let seq = 0;
+    let activeKind = "all";
+    let keyword = "";
+    let items = [];
+
+    function callHost(method, params) {
+      return new Promise((resolve, reject) => {
+        const reqId = "cb-" + (++seq);
+        pending.set(reqId, { resolve, reject });
+        window.parent.postMessage({
+          type: "td-rpc-request",
+          pluginId: PLUGIN_ID,
+          reqId,
+          method,
+          params: params || {}
+        }, "*");
+      });
+    }
+
+    function applyTheme(tokens) {
+      if (!tokens) return;
+      const root = document.documentElement.style;
+      Object.entries(tokens).forEach(([k, v]) => {
+        if (k.startsWith("--td-")) root.setProperty(k, v);
+      });
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 1200);
+    }
+
+    function kindLabel(kind) {
+      if (kind === "image") return "图片";
+      if (kind === "link") return "链接";
+      return "文本";
+    }
+
+    function render() {
+      const listEl = document.getElementById("list");
+      listEl.innerHTML = "";
+      if (!Array.isArray(items) || items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "暂无匹配的剪贴板记录（自动跳过保险箱敏感凭据）";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      items.forEach((entry) => {
+        const row = document.createElement("div");
+        row.className = "entry";
+
+        const body = document.createElement("div");
+        body.className = "entry-body";
+
+        const text = document.createElement("div");
+        text.className = "entry-text";
+        text.textContent = entry.content || entry.imagePath || "";
+
+        const meta = document.createElement("div");
+        meta.className = "entry-meta";
+        const tag = document.createElement("span");
+        tag.textContent = kindLabel(entry.kind);
+        meta.appendChild(tag);
+
+        body.appendChild(text);
+        body.appendChild(meta);
+
+        const pinBtn = document.createElement("button");
+        pinBtn.type = "button";
+        pinBtn.className = "pin-btn" + (entry.pinned ? " pinned" : "");
+        pinBtn.title = entry.pinned ? "取消星标" : "星标置顶";
+        pinBtn.textContent = entry.pinned ? "★" : "☆";
+        pinBtn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          try {
+            await callHost("clipboard.write", { action: "pin", id: entry.id });
+            await refresh(false);
+          } catch (err) {
+            showToast("置顶失败");
+          }
+        });
+
+        row.addEventListener("click", async () => {
+          try {
+            await callHost("clipboard.write", { text: entry.content });
+            showToast("已复制到剪贴板");
+          } catch (err) {
+            showToast("复制失败");
+          }
+        });
+
+        row.appendChild(body);
+        row.appendChild(pinBtn);
+        listEl.appendChild(row);
+      });
+    }
+
+    async function refresh(syncFirst) {
+      try {
+        const data = await callHost("clipboard.read", {
+          kindFilter: activeKind,
+          keyword,
+          sync: syncFirst !== false
+        });
+        items = Array.isArray(data) ? data : [];
+        render();
+      } catch (_err) {
+        items = [];
+        render();
+      }
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "td-plugin-context") {
+        applyTheme(msg.themeTokens);
+        refresh(true);
+        return;
+      }
+      if (msg.type === "td-rpc-response" && msg.reqId && pending.has(msg.reqId)) {
+        const { resolve, reject } = pending.get(msg.reqId);
+        pending.delete(msg.reqId);
+        if (msg.error) reject(new Error(msg.error));
+        else resolve(msg.result);
+      }
+    });
+
+    document.getElementById("tabs").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-kind]");
+      if (!btn) return;
+      activeKind = btn.getAttribute("data-kind") || "all";
+      document.querySelectorAll(".tab").forEach((t) => {
+        t.classList.toggle("active", t === btn);
+      });
+      refresh(false);
+    });
+
+    document.getElementById("searchInput").addEventListener("input", (ev) => {
+      keyword = ev.target.value || "";
+      refresh(false);
+    });
+
+    document.getElementById("syncBtn").addEventListener("click", () => {
+      refresh(true);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        refresh(true);
+      }
+    });
+  </script>
+</body>
+</html>
