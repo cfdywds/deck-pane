@@ -77,7 +77,7 @@ flowchart LR
   D -->|"kind = folder_mirror"| K2["FolderMirrorCard.tsx (文件夹镜像)"]
   D -->|"kind = notes"| K3["NotesCard.tsx (Markdown 随笔)"]
   D -->|"kind = vault"| K4["VaultCard.tsx (密钥保险箱)"]
-  D -->|"kind = mail"| K5["MailCard.tsx (邮箱聚合)"]
+  D -->|"kind = mail"| K5["MailCard.tsx (邮箱聚合·内置扩展卡)"]
   D -->|"kind = plugin (builtin.*)"| K6["BuiltinPluginCards.tsx (免 iframe 原生组件)"]
   D -->|"kind = plugin (第三方)"| K7["PluginCardHost.tsx (sandbox iframe + RPC Bridge)"]
 ```
@@ -90,13 +90,17 @@ flowchart LR
 - **`CardGalleryModal.tsx`**：定义所有内置模板入口（`BUILTIN_TEMPLATES`）与插件扩展模板入口，以及隐身卡片恢复、「一键补齐」与「重排紧凑布局」。
 
 ### 4.2 当前已有卡片分类清单
+
+> 卡片分为「核心卡片」（工作台骨架）与「扩展卡片」（可插拔能力）。核心卡片声明在 `src/shared/cardTemplates.ts` 的 `CORE_CARD_TEMPLATES`，内置扩展卡声明在 `EXTENSION_CARD_TEMPLATES`，第三方插件通过 `manifest.json` 的 `contributes.cardTypes` 声明。
+>
+> **唯一卡片**：声明 `unique: true` 的卡片同类只允许存在一张（画廊置灰 + 隐藏卡片计数 + 创建守卫三层保障）。当前唯一：`vault`、`mail`、`clipboard-history`、`quick-commands`、`desktop-organizer`、`system-monitor`、`todo-list`；可多实例：`container`、`folder_mirror`、`notes`、`pomodoro-timer`。
 | `kind` / `pluginTypeId` | 组件实现 | 存储介质 | 同步广播事件 |
 | :--- | :--- | :--- | :--- |
 | `container` | `ContainerCard.tsx` | `cards.json` (`items`) | `state:cards-updated` |
 | `folder_mirror` | `FolderMirrorCard.tsx` | `cards.json` (`mirrorFolderPath`) | `state:cards-updated` |
 | `notes` | `NotesCard.tsx` | `notes/*.md` + `data.db` FTS5 | `state:notes-updated` |
-| `vault` | `VaultCard.tsx` | `vault/secrets.enc` | `state:vault-updated` |
-| `mail` | `MailCard.tsx` | `data.db` (`mail_*`) + `VaultStore` | `state:mail-updated` |
+| `vault`（唯一） | `VaultCard.tsx` | `vault/secrets.enc` | `state:vault-updated` |
+| `mail`（内置扩展卡） | `MailCard.tsx` | `data.db` (`mail_*`) + `VaultStore` | `state:mail-updated` |
 | `plugin` (`builtin.*`) | `BuiltinPluginCards.tsx` | `cards.json` (`pluginConfig`) / `data.db` | `state:cards-updated` / `state:clipboard-updated` |
 | `plugin`（第三方外部） | `PluginCardHost.tsx` | `cards.json` (`pluginConfig`) | `state:cards-updated` + `td-plugin-context` |
 
@@ -134,6 +138,10 @@ flowchart LR
 3. **卡片组件**：在 `src/components/` 新建 `<Name>Card.tsx`，用 `<CardShell>` 包裹（含 `collapsed`、`variant="desktop" | "drawer"` 与弹窗 `data-hit-region="modal"` 适配）。
 4. **调度与新建入口**：在 `src/components/CardContent.tsx` 分发该 `kind`；在 `src/components/CardGalleryModal.tsx` 的 `BUILTIN_TEMPLATES` 增加模板及默认宽高。
 5. **测试补齐**：在 `src/__tests__/` 增加组件测试（模拟桌面/抽屉状态与跨窗口事件广播）并在 Rust 侧补单测。
+
+### 扩展开发与文档
+
+新增或修改卡片/插件前，先读 [EXTENSION-GUIDE.md](EXTENSION-GUIDE.md)：它定义了 `manifest.json` 契约、`unique` 唯一性规则、`configSchema` 自动表单、沙箱 Bridge、样式与低内存红线、发布检查清单。仓库根目录 [README.md](../README.md) 提供快速开始与命令速查。
 
 ### 每次改完必须全绿通过的验证门禁
 ```powershell
