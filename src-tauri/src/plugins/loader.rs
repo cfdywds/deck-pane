@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_all_six_builtin_official_plugins_and_reads_entry_safely() {
+    fn loads_all_builtin_official_plugins_and_reads_entry_safely() {
         let workspace_plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("应存在工作区根目录")
@@ -381,6 +381,7 @@ mod tests {
             "builtin.commands",
             "builtin.monitor-pomodoro",
             "builtin.desktop-organizer",
+            "builtin.mail",
         ] {
             assert!(
                 ids.contains(&expected_id),
@@ -401,6 +402,16 @@ mod tests {
             .collect();
         assert!(card_type_ids.contains(&"system-monitor"));
         assert!(card_type_ids.contains(&"pomodoro-timer"));
+
+        // 邮箱卡片是原生渲染插件：无沙箱入口，标记 rendering = native
+        let mail_plugin = loaded
+            .iter()
+            .find(|p| p.manifest.id == "builtin.mail")
+            .expect("应存在 builtin.mail");
+        let mail_card = &mail_plugin.manifest.contributes.card_types[0];
+        assert_eq!(mail_card.type_id, "mail");
+        assert_eq!(mail_card.rendering.as_deref(), Some("native"));
+        assert!(mail_card.unique);
 
         let html = read_plugin_entry_from_plugins(&loaded, "builtin.clipboard", "dist/index.html")
             .expect("应成功读取官方插件入口 HTML");

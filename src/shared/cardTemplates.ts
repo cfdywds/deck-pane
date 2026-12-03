@@ -1,9 +1,9 @@
-// 卡片模板注册表：核心卡片 / 内置扩展卡的统一声明，以及唯一卡片判定
+// 卡片模板注册表：核心卡片声明、唯一卡片判定与历史卡片迁移
 import type { CardKind } from "./types";
 import type { CardInstance } from "./types";
 import type { DefaultCardSize } from "./types";
 
-/** 内置卡片模板声明（扩展卡由插件 manifest 通过 contributes.cardTypes 提供） */
+/** 内置核心卡片模板声明（扩展卡一律由插件 manifest 的 contributes.cardTypes 提供） */
 export interface BuiltinCardTemplate {
   kind: CardKind;
   title: string;
@@ -15,7 +15,10 @@ export interface BuiltinCardTemplate {
 }
 
 /**
- * 核心卡片：工作台骨架能力，随应用内置且多实例（容器/镜像）或唯一（保险箱）
+ * 核心卡片：工作台骨架能力，随应用内置
+ *
+ * 容器/镜像/随笔允许多实例，保险箱全局只有一份，因此标记 unique。
+ * 扩展卡（邮箱聚合等）不再出现在这里——它们在 `plugins/<id>/manifest.json` 中声明。
  */
 export const CORE_CARD_TEMPLATES: BuiltinCardTemplate[] = [
   {
@@ -50,25 +53,22 @@ export const CORE_CARD_TEMPLATES: BuiltinCardTemplate[] = [
 ];
 
 /**
- * 内置扩展卡：按扩展卡契约注册的原生卡片，能力可插拔，与第三方插件同处「扩展卡片」区
+ * 唯一卡片的身份键：内置卡按 kind，插件卡按 pluginTypeId
+ *
+ * 历史 `kind: "mail"` 与迁移后的 `pluginTypeId: "mail"` 必须是同一个键，
+ * 否则迁移窗口期内会重复建卡。
  */
-export const EXTENSION_CARD_TEMPLATES: BuiltinCardTemplate[] = [
-  {
-    kind: "mail",
-    title: "邮箱聚合",
-    desc: "绑定 QQ / 163 / 企业邮箱 / Gmail，聚合未读并按账号分段或按时间混排，网页端快捷回复",
-    icon: "✉️",
-    defaultSize: { width: 352, height: 384 },
-    unique: true,
-  },
-];
-
-/** 唯一卡片的身份键：内置卡按 kind，插件卡按 pluginTypeId */
 export function uniqueCardKey(card: {
   kind: CardKind;
   pluginTypeId?: string;
 }): string {
-  return card.pluginTypeId ? `plugin:${card.pluginTypeId}` : `kind:${card.kind}`;
+  if (card.pluginTypeId) {
+    return `plugin:${card.pluginTypeId}`;
+  }
+  if (card.kind === "mail") {
+    return "plugin:mail";
+  }
+  return `kind:${card.kind}`;
 }
 
 /**
@@ -85,4 +85,33 @@ export function isDuplicateUniqueCard(
   }
   const key = uniqueCardKey(draft);
   return cards.some((card) => uniqueCardKey(card) === key);
+}
+
+/**
+ * 迁移期兼容：历史 `kind: "mail"` 卡片统一归一为 `kind: "plugin"` + `pluginTypeId: "mail"`
+ *
+ * 邮箱卡片自 2026-12-03 起作为内置扩展插件（`plugins/builtin.mail`）发布，
+ * 载入时归一可保证旧 `cards.json` 无需手工改数据。
+ */
+export function normalizeLegacyCards(cards: CardInstance[]): CardInstance[] {
+  return cards.map((card) =>
+    card.kind === "mail"
+      ? {
+          ...card,
+          kind: "plugin" as CardKind,
+          pluginTypeId: card.pluginTypeId ?? "mail",
+        }
+      : card,
+  );
+}
+
+/** 历史卡片依赖的插件：用于补全 `settings.enabledPlugins` */
+export function requiredPluginsForCards(cards: CardInstance[]): string[] {
+  const required = new Set<string>();
+  for (const card of cards) {
+    if (card.kind === "mail" || card.pluginTypeId === "mail") {
+      required.add("builtin.mail");
+    }
+  }
+  return [...required];
 }

@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CardGalleryModal } from "../components/CardGalleryModal";
-import { isDuplicateUniqueCard, uniqueCardKey } from "../shared/cardTemplates";
+import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards, uniqueCardKey } from "../shared/cardTemplates";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
 
@@ -29,6 +29,7 @@ function buildPlugin(
     title: string;
     description?: string;
     unique?: boolean;
+    rendering?: "sandbox" | "native";
   }>,
 ): LoadedPlugin {
   return {
@@ -46,6 +47,7 @@ function buildPlugin(
           entry: "index.html",
           defaultSize: { width: 304, height: 288 },
           unique: ct.unique,
+          rendering: ct.rendering,
         })),
       },
     },
@@ -58,21 +60,32 @@ afterEach(() => {
   cleanup();
 });
 
+const MAIL_PLUGIN = buildPlugin("builtin.mail", "邮箱聚合", [
+  {
+    typeId: "mail",
+    title: "邮箱聚合",
+    description: "绑定邮箱并聚合未读",
+    unique: true,
+    rendering: "native",
+  },
+]);
+
 describe("卡片画廊分类", () => {
-  it("邮箱聚合归入扩展卡片，核心卡片区不再出现", () => {
+  it("邮箱聚合作为插件扩展卡出现，核心卡片区不再出现", () => {
     render(
       <CardGalleryModal
         open
-        plugins={[]}
-        enabledPluginIds={[]}
+        plugins={[MAIL_PLUGIN]}
+        enabledPluginIds={["builtin.mail"]}
         onCreateCard={vi.fn()}
         onClose={vi.fn()}
       />,
     );
 
-    const mailTemplate = screen.getByTestId("gallery-extension-mail");
+    const mailTemplate = screen.getByTestId("gallery-plugin-mail");
     expect(mailTemplate).toHaveTextContent("邮箱聚合");
     expect(mailTemplate).toHaveTextContent("内置扩展");
+    expect(mailTemplate).toHaveTextContent("宿主原生渲染");
     expect(screen.queryByTestId("gallery-core-mail")).not.toBeInTheDocument();
     // 核心卡片仍在
     expect(screen.getByTestId("gallery-core-container")).toBeInTheDocument();
@@ -85,11 +98,11 @@ describe("唯一卡片约束", () => {
     render(
       <CardGalleryModal
         open
-        plugins={[]}
-        enabledPluginIds={[]}
+        plugins={[MAIL_PLUGIN]}
+        enabledPluginIds={["builtin.mail"]}
         cards={[
           buildCard({ id: "card-vault", kind: "vault", hidden: true }),
-          buildCard({ id: "card-mail", kind: "mail" }),
+          buildCard({ id: "card-mail", kind: "plugin", pluginTypeId: "mail" }),
         ]}
         onCreateCard={vi.fn()}
         onClose={vi.fn()}
@@ -100,7 +113,7 @@ describe("唯一卡片约束", () => {
     expect(vault).toBeDisabled();
     expect(vault).toHaveTextContent("已添加");
 
-    const mail = screen.getByTestId("gallery-extension-mail");
+    const mail = screen.getByTestId("gallery-plugin-mail");
     expect(mail).toBeDisabled();
     expect(mail).toHaveTextContent("已添加");
 
@@ -149,7 +162,11 @@ describe("唯一卡片约束", () => {
 
 describe("唯一卡片判定纯函数", () => {
   it("按 kind / pluginTypeId 区分身份键", () => {
-    expect(uniqueCardKey({ kind: "mail" })).toBe("kind:mail");
+    // 历史 kind:"mail" 与迁移后的 pluginTypeId:"mail" 归一到同一键
+    expect(uniqueCardKey({ kind: "mail" })).toBe("plugin:mail");
+    expect(uniqueCardKey({ kind: "plugin", pluginTypeId: "mail" })).toBe(
+      "plugin:mail",
+    );
     expect(uniqueCardKey({ kind: "plugin", pluginTypeId: "todo-list" })).toBe(
       "plugin:todo-list",
     );
@@ -162,6 +179,36 @@ describe("唯一卡片判定纯函数", () => {
     expect(
       isDuplicateUniqueCard(cards, { kind: "container", unique: true }),
     ).toBe(false);
+  });
+
+  it("历史 kind:mail 卡片归一为 plugin/mail 并保留其余字段", () => {
+    const legacy = buildCard({
+      id: "card-legacy-mail",
+      kind: "mail",
+      title: "邮箱聚合",
+      pluginConfig: { fetchLimit: 25 },
+    });
+    const [normalized] = normalizeLegacyCards([legacy]);
+    expect(normalized.kind).toBe("plugin");
+    expect(normalized.pluginTypeId).toBe("mail");
+    expect(normalized.id).toBe("card-legacy-mail");
+    expect(normalized.pluginConfig).toEqual({ fetchLimit: 25 });
+
+    // 已是插件形态的卡片保持原样
+    const pluginCard = buildCard({ kind: "plugin", pluginTypeId: "todo-list" });
+    expect(normalizeLegacyCards([pluginCard])[0]).toEqual(pluginCard);
+  });
+
+  it("历史邮箱卡片会要求启用 builtin.mail 插件", () => {
+    expect(requiredPluginsForCards([buildCard({ kind: "mail" })])).toEqual([
+      "builtin.mail",
+    ]);
+    expect(
+      requiredPluginsForCards([
+        buildCard({ kind: "plugin", pluginTypeId: "mail" }),
+      ]),
+    ).toEqual(["builtin.mail"]);
+    expect(requiredPluginsForCards([buildCard({ kind: "notes" })])).toEqual([]);
   });
 
   it("插件卡按 typeId 判重，不同类型互不影响", () => {

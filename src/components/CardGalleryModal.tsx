@@ -1,6 +1,6 @@
 // 新建卡片画廊弹窗：核心卡片与扩展卡片（内置扩展 + 插件扩展）选择
 import { useState } from "react";
-import { CORE_CARD_TEMPLATES, EXTENSION_CARD_TEMPLATES, isDuplicateUniqueCard } from "../shared/cardTemplates";
+import { CORE_CARD_TEMPLATES, isDuplicateUniqueCard } from "../shared/cardTemplates";
 import type { BuiltinCardTemplate } from "../shared/cardTemplates";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
@@ -183,32 +183,6 @@ export function CardGalleryModal({
             扩展卡片
           </div>
           <div className="grid grid-cols-2 gap-2.5">
-            {EXTENSION_CARD_TEMPLATES.map((tpl) => {
-              const added = isAdded({ kind: tpl.kind, unique: tpl.unique });
-              return (
-                <button
-                  key={tpl.kind}
-                  type="button"
-                  data-testid={`gallery-extension-${tpl.kind}`}
-                  disabled={added}
-                  title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
-                  onClick={() => handleSelectBuiltin(tpl)}
-                  className="relative text-left rounded-xl p-3 border border-white/30 bg-[var(--td-item-bg)] hover:brightness-105 transition space-y-1 disabled:opacity-55 disabled:cursor-not-allowed disabled:hover:brightness-100"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <span>{tpl.icon}</span>
-                    <span>{tpl.title}</span>
-                    <span className="ml-auto text-[9px] px-1 py-px rounded bg-black/10 text-[var(--td-text-muted)] shrink-0">
-                      {added ? "已添加" : "内置扩展"}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-[var(--td-text-muted)] leading-relaxed">
-                    {tpl.desc}
-                  </p>
-                </button>
-              );
-            })}
-
             {pluginCards.map(({ pluginName, cardType }) => {
               const added = isAdded({
                 kind: "plugin",
@@ -247,11 +221,16 @@ export function CardGalleryModal({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold">{cardType.title}</span>
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/10">
-                      {added ? "已添加" : pluginName}
+                      {added
+                        ? "已添加"
+                        : cardType.rendering === "native"
+                          ? "内置扩展"
+                          : pluginName}
                     </span>
                   </div>
                   <p className="text-[10px] text-[var(--td-text-muted)]">
                     {cardType.description ?? "沙箱插件卡片"}
+                    {cardType.rendering === "native" ? " · 宿主原生渲染" : ""}
                   </p>
                 </button>
               );

@@ -111,8 +111,10 @@ export interface DefaultCardSize {
 }
 
 export interface CardTypeContribution {
-  /** 唯一卡片：同一改 typeId 只允许存在一张，已添加时画廊置灰 */
+  /** 唯一卡片：同一 typeId 只允许存在一张，已添加时画廊置灰 */
   unique?: boolean;
+  /** 渲染形态：sandbox（默认，iframe + Bridge）或 native（宿主原生组件） */
+  rendering?: "sandbox" | "native";
   typeId: string;
   title: string;
   description?: string;

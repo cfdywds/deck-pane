@@ -1,0 +1,42 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.mail",
+  "name": "邮箱聚合",
+  "version": "1.0.0",
+  "author": "Tool-Dock",
+  "permissions": ["net.fetch"],
+  "contributes": {
+    "cardTypes": [
+      {
+        "typeId": "mail",
+        "title": "邮箱聚合",
+        "description": "绑定 QQ / 163 / 企业邮箱 / Gmail，聚合未读并按账号分段或按时间混排，网页端快捷回复",
+        "entry": "",
+        "rendering": "native",
+        "defaultSize": { "width": 352, "height": 384 },
+        "unique": true,
+        "configSchema": {
+          "fetchLimit": {
+            "type": "number",
+            "title": "每账号拉取封数",
+            "default": 25
+          },
+          "allAccountsLayout": {
+            "type": "select",
+            "title": "全部账号视图",
+            "default": "grouped",
+            "options": [
+              { "label": "按账号分组", "value": "grouped" },
+              { "label": "按时间混排", "value": "mixed" }
+            ]
+          },
+          "autoSyncMinutes": {
+            "type": "number",
+            "title": "自动同步间隔（分钟，0 表示关闭）",
+            "default": 5
+          }
+        }
+      }
+    ]
+  }
+}

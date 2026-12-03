@@ -137,6 +137,7 @@ impl Default for DockSettingsData {
                 "builtin.commands".to_string(),
                 "builtin.monitor-pomodoro".to_string(),
                 "builtin.desktop-organizer".to_string(),
+                "builtin.mail".to_string(),
             ],
         }
     }

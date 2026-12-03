@@ -801,6 +801,48 @@ describe("邮箱账户管理", () => {
 });
 
 describe("CardContent 与卡片画廊接入", () => {
+  it("CardContent 将 plugin + pluginTypeId=mail 的扩展卡分发到 MailCard", async () => {
+    const mailPlugin = {
+      manifest: {
+        apiVersion: "1.0" as const,
+        id: "builtin.mail",
+        name: "邮箱聚合",
+        version: "1.0.0",
+        permissions: ["net.fetch"],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "mail",
+              title: "邮箱聚合",
+              entry: "",
+              rendering: "native" as const,
+              defaultSize: { width: 352, height: 384 },
+              unique: true,
+            },
+          ],
+        },
+      },
+      pluginDir: "/plugins/builtin.mail",
+      themes: [],
+    };
+    render(
+      <CardContent
+        card={buildCard({ kind: "plugin", pluginTypeId: "mail" })}
+        plugins={[mailPlugin]}
+        enabledPluginIds={["builtin.mail"]}
+        dockEdge="right"
+        themeTokens={{}}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("mail-account-tab-all")).toBeInTheDocument();
+    expect(await screen.findByTestId("mail-item-acc-qq-101")).toBeInTheDocument();
+  });
+
   it("CardContent 将 kind=mail 的卡片分发到 MailCard", async () => {
     render(
       <CardContent
@@ -820,25 +862,51 @@ describe("CardContent 与卡片画廊接入", () => {
     expect(await screen.findByTestId("mail-item-acc-qq-101")).toBeInTheDocument();
   });
 
-  it("卡片画廊新增「邮箱聚合」模板并以 352x384 默认尺寸创建 mail 卡片", () => {
+  it("卡片画廊从插件清单新增「邮箱聚合」扩展卡（原生渲染，352x384）", () => {
     const onCreateCard = vi.fn();
+    const mailPlugin = {
+      manifest: {
+        apiVersion: "1.0" as const,
+        id: "builtin.mail",
+        name: "邮箱聚合",
+        version: "1.0.0",
+        permissions: ["net.fetch"],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "mail",
+              title: "邮箱聚合",
+              description: "绑定邮箱并聚合未读",
+              entry: "",
+              rendering: "native" as const,
+              defaultSize: { width: 352, height: 384 },
+              unique: true,
+            },
+          ],
+        },
+      },
+      pluginDir: "/plugins/builtin.mail",
+      themes: [],
+    };
     render(
       <CardGalleryModal
         open
-        plugins={[]}
-        enabledPluginIds={[]}
+        plugins={[mailPlugin]}
+        enabledPluginIds={["builtin.mail"]}
         onCreateCard={onCreateCard}
         onClose={vi.fn()}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /邮箱聚合/ }));
+    fireEvent.click(screen.getByTestId("gallery-plugin-mail"));
 
     expect(onCreateCard).toHaveBeenCalledWith(
       expect.objectContaining({
-        kind: "mail",
+        kind: "plugin",
+        pluginTypeId: "mail",
         title: "邮箱聚合",
         defaultSize: { width: 352, height: 384 },
+        unique: true,
       }),
     );
   });

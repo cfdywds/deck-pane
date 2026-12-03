@@ -175,6 +175,22 @@ export function CardContent({
     );
   }
 
+  // 原生渲染的扩展卡（rendering = native）：邮箱聚合保留自身 CardShell 与弹窗
+  if (plugin && card.pluginTypeId === "mail") {
+    return (
+      <MailCard
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      />
+    );
+  }
+
   if (plugin && isBuiltinOfficialCard(plugin, card.pluginTypeId)) {
     return (
       <BuiltinPluginCard

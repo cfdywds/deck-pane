@@ -22,7 +22,7 @@ import { applyThemeTokens } from "./themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
 import { resolveAvailableThemes } from "./themeEngine";
-import { isDuplicateUniqueCard } from "./cardTemplates";
+import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
 import type { CardInstance } from "./types";
 import type { DesktopRect } from "./types";
 import type { DockSettings } from "./types";
@@ -220,11 +220,28 @@ export function useCardWorkspace({
   const hasInitialPluginsRef = useRef(initialPlugins !== undefined);
 
   const refreshWorkspace = useCallback(async () => {
-    const [loadedCards, loadedSettings, loadedPlugins] = await Promise.all([
+    const [rawCards, loadedSettingsRaw, loadedPlugins] = await Promise.all([
       loadCards(),
       loadSettings(),
       listPlugins(),
     ]);
+    // 历史 kind:"mail" 卡片归一为内置扩展插件（builtin.mail），并补齐其启用状态
+    const loadedCards = normalizeLegacyCards(rawCards);
+    const requiredPlugins = requiredPluginsForCards(rawCards).filter(
+      (id) => !loadedSettingsRaw.enabledPlugins.includes(id),
+    );
+    const loadedSettings = requiredPlugins.length
+      ? {
+          ...loadedSettingsRaw,
+          enabledPlugins: [...loadedSettingsRaw.enabledPlugins, ...requiredPlugins],
+        }
+      : loadedSettingsRaw;
+    if (requiredPlugins.length > 0) {
+      void saveSettings(loadedSettings);
+    }
+    if (JSON.stringify(loadedCards) !== JSON.stringify(rawCards)) {
+      void saveCards(loadedCards);
+    }
     if (!hasInitialCardsRef.current) {
       setCards((prev) =>
         JSON.stringify(prev) === JSON.stringify(loadedCards)
