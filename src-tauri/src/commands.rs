@@ -1,0 +1,2554 @@
+// Tauri IPC 命令集合与应用共享状态管理
+use crate::mail::imap_client;
+use crate::mail::imap_client::FetchedMessage;
+use crate::mail::imap_client::ImapAuth;
+use crate::mail::imap_client::ImapTarget;
+use crate::mail::oauth_gmail;
+use crate::mail::presets;
+use crate::mail::presets::TlsMode;
+use crate::mail::MailCredentials;
+use crate::plugins::loader::read_plugin_entry_from_plugins;
+use crate::plugins::loader::scan_plugins;
+use crate::plugins::loader::LoadedPlugin;
+use crate::storage::atomic_json::atomic_write_with_snapshots;
+use crate::storage::clipboard_db::ClipboardDb;
+use crate::storage::clipboard_db::ClipboardEntry;
+use crate::storage::mail_db::MailAccountRow;
+use crate::storage::mail_db::MailAccountSummary;
+use crate::storage::mail_db::MailDb;
+use crate::storage::mail_db::MailMessageDetail;
+use crate::storage::mail_db::MailMessageHeader;
+use crate::storage::mail_db::MailMessageInput;
+use crate::storage::mail_db::MailOverviewSnapshot;
+use crate::storage::notes::NoteDetail;
+use crate::storage::notes::NoteMeta;
+use crate::storage::notes::NotesStore;
+use crate::storage::paths::write_bootstrap_custom_dir;
+use crate::storage::paths::DataPaths;
+use crate::storage::vault::VaultMaskedEntry;
+use crate::storage::vault::VaultPlainEntry;
+use crate::storage::vault::VaultStore;
+use crate::win32::acrylic::apply_dwm_acrylic;
+use crate::win32::acrylic::read_wallpaper_path;
+use crate::win32::desktop_layer::HitRect;
+use crate::win32::desktop_layer::HitRegionTracker;
+use crate::win32::edge_handle::compute_adjacent_edges;
+use crate::win32::edge_handle::compute_drawer_bounds;
+use crate::win32::edge_handle::DockEdge;
+use crate::win32::edge_handle::ScreenRect;
+use crate::win32::hotkeys::HotkeyConfig;
+use crate::win32::shell_ops;
+use crate::win32::shell_ops::DesktopShortcut;
+use crate::win32::shell_ops::QuickCommandResult;
+use crate::win32::shell_ops::UrlMetadata;
+use serde::Deserialize;
+use serde::Serialize;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+use sysinfo::CpuRefreshKind;
+use sysinfo::MemoryRefreshKind;
+use sysinfo::RefreshKind;
+use sysinfo::System;
+use tauri::AppHandle;
+use tauri::Emitter;
+use tauri::Manager;
+use tauri::PhysicalPosition;
+use tauri::PhysicalSize;
+use tauri::Position;
+use tauri::Size;
+use tauri::State;
+use tauri::WebviewUrl;
+use tauri::WebviewWindow;
+use tauri::WebviewWindowBuilder;
+
+/// 保险箱剪贴板自动清空超时时间（秒）
+const VAULT_CLIPBOARD_CLEAR_SECS: u64 = 30;
+
+/// 配置文件保留的最大滚动快照数
+const MAX_CONFIG_SNAPSHOTS: usize = 5;
+
+/// 邮箱多账号并发同步的最大并发数（限制瞬时连接与内存占用）
+const MAIL_SYNC_MAX_CONCURRENCY: usize = 4;
+
+/// 邮箱凭据在 VaultStore 中的键前缀（完整键为 `mail:<account_id>`）
+const MAIL_VAULT_KEY_PREFIX: &str = "mail:";
+
+/// 构造邮箱凭据在保险箱中的唯一键
+fn mail_vault_key(account_id: &str) -> String {
+    format!("{MAIL_VAULT_KEY_PREFIX}{account_id}")
+}
+
+/// 桌面悬浮球默认相对位置
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OrbPositionData {
+    pub x_pct: f64,
+    pub y_pct: f64,
+}
+
+impl Default for OrbPositionData {
+    fn default() -> Self {
+        Self {
+            x_pct: 0.94,
+            y_pct: 0.85,
+        }
+    }
+}
+
+/// 应用全局设置数据结构（与前端 DockSettings 契约保持一致）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockSettingsData {
+    pub theme_id: String,
+    pub dock_edge: DockEdge,
+    pub hover_debounce_ms: u64,
+    pub hide_delay_ms: u64,
+    pub fullscreen_quiet: bool,
+    pub layout_locked: bool,
+    pub autostart: bool,
+    pub custom_data_dir: Option<String>,
+    pub orb_position: OrbPositionData,
+    pub hotkeys: HotkeyConfig,
+    pub enabled_plugins: Vec<String>,
+}
+
+impl Default for DockSettingsData {
+    fn default() -> Self {
+        Self {
+            theme_id: "light-frosted".to_string(),
+            dock_edge: DockEdge::Right,
+            hover_debounce_ms: 120,
+            hide_delay_ms: 300,
+            fullscreen_quiet: true,
+            layout_locked: false,
+            autostart: false,
+            custom_data_dir: None,
+            orb_position: OrbPositionData::default(),
+            hotkeys: HotkeyConfig::default(),
+            enabled_plugins: vec![
+                "builtin.themes".to_string(),
+                "builtin.clipboard".to_string(),
+                "builtin.todo".to_string(),
+                "builtin.commands".to_string(),
+                "builtin.monitor-pomodoro".to_string(),
+                "builtin.desktop-organizer".to_string(),
+            ],
+        }
+    }
+}
+
+/// 按需采样的系统资源实时统计（隐藏态零后台轮询）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStats {
+    pub cpu_percent: f32,
+    pub used_memory_mb: u64,
+    pub total_memory_mb: u64,
+    pub memory_percent: f32,
+}
+
+/// 系统壁纸信息（供壁纸自适应主题使用）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WallpaperInfo {
+    pub path: Option<String>,
+}
+
+/// 保险箱运行时会话状态（存在加密文件但未成功解密时保持锁定，严禁回退为空库覆盖磁盘文件）
+pub struct VaultSession {
+    pub store: Option<VaultStore>,
+    pub locked_reason: Option<String>,
+}
+
+impl VaultSession {
+    /// 启动时打开保险箱：文件不存在时初始化空库；文件存在但解密失败时进入锁定态
+    pub fn open(vault_file: &Path, master_pw: Option<&str>) -> Self {
+        if !vault_file.exists() {
+            return Self {
+                store: Some(VaultStore::new(vault_file.to_path_buf())),
+                locked_reason: None,
+            };
+        }
+        match VaultStore::load(vault_file, master_pw) {
+            Ok(store) => Self {
+                store: Some(store),
+                locked_reason: None,
+            },
+            Err(err) => Self {
+                store: None,
+                locked_reason: Some(err),
+            },
+        }
+    }
+
+    /// 判断保险箱当前是否处于锁定状态
+    pub fn is_locked(&self) -> bool {
+        self.store.is_none()
+    }
+
+    /// 构造统一的锁定态错误说明
+    fn format_locked_error(reason: Option<&str>) -> String {
+        let detail = reason.unwrap_or("需要主密码或本地凭据验证");
+        format!("保险箱已锁定，请先解锁后再操作: {detail}")
+    }
+
+    /// 获取已解锁保险箱的只读引用
+    pub fn store_ref(&self) -> Result<&VaultStore, String> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| Self::format_locked_error(self.locked_reason.as_deref()))
+    }
+
+    /// 获取已解锁保险箱的可变引用
+    pub fn store_mut(&mut self) -> Result<&mut VaultStore, String> {
+        let err = Self::format_locked_error(self.locked_reason.as_deref());
+        self.store.as_mut().ok_or(err)
+    }
+}
+
+/// Tauri 全局托管应用状态
+pub struct AppState {
+    pub paths: DataPaths,
+    pub bootstrap_file: PathBuf,
+    pub notes: Mutex<NotesStore>,
+    pub clipboard: Mutex<ClipboardDb>,
+    pub mail_db: Mutex<MailDb>,
+    pub sys_monitor: Mutex<System>,
+    pub vault: Mutex<VaultSession>,
+    pub hit_tracker: HitRegionTracker,
+    pub plugins: Mutex<Vec<LoadedPlugin>>,
+    pub master_password: Mutex<Option<String>>,
+    pub icon_flag_file: PathBuf,
+}
+
+impl AppState {
+    /// 构建应用状态实例
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        paths: DataPaths,
+        bootstrap_file: PathBuf,
+        notes: NotesStore,
+        clipboard: ClipboardDb,
+        mail_db: MailDb,
+        vault: VaultSession,
+        hit_tracker: HitRegionTracker,
+        plugins: Vec<LoadedPlugin>,
+    ) -> Self {
+        let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
+        let sys_monitor = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        );
+        Self {
+            paths,
+            bootstrap_file,
+            notes: Mutex::new(notes),
+            clipboard: Mutex::new(clipboard),
+            mail_db: Mutex::new(mail_db),
+            sys_monitor: Mutex::new(sys_monitor),
+            vault: Mutex::new(vault),
+            hit_tracker,
+            plugins: Mutex::new(plugins),
+            master_password: Mutex::new(None),
+            icon_flag_file,
+        }
+    }
+
+    /// 返回保险箱锁定原因（未锁定时为空）
+    pub fn mail_locked_reason(&self) -> Option<String> {
+        self.vault
+            .lock()
+            .ok()
+            .and_then(|guard| guard.locked_reason.clone())
+    }
+
+    /// 读取邮箱账号的加密凭据（保险箱锁定时返回锁定错误）
+    pub fn read_mail_credentials_optional(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<MailCredentials>, String> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        read_mail_credentials_from_vault(&guard, account_id)
+    }
+
+    /// 读取邮箱账号的加密凭据（缺失时返回可读错误提示）
+    pub fn read_mail_credentials(&self, account_id: &str) -> Result<MailCredentials, String> {
+        self.read_mail_credentials_optional(account_id)?
+            .ok_or_else(|| "未找到该账号的加密凭据，请重新填写密码或重新授权".to_string())
+    }
+
+    /// 将邮箱凭据加密写入保险箱（锁定状态下严禁写入或覆盖）
+    pub fn save_mail_credentials(
+        &self,
+        account: &MailAccountRow,
+        credentials: &MailCredentials,
+    ) -> Result<(), String> {
+        let master_pw = self
+            .master_password
+            .lock()
+            .map_err(|_| "主密码状态锁已损坏".to_string())?
+            .clone();
+        let mut guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        write_mail_credentials_to_vault(&mut guard, master_pw.as_deref(), account, credentials)
+    }
+
+    /// 删除邮箱账号的加密凭据（锁定状态下拒绝删除）
+    pub fn delete_mail_credentials(&self, account_id: &str) -> Result<bool, String> {
+        let master_pw = self
+            .master_password
+            .lock()
+            .map_err(|_| "主密码状态锁已损坏".to_string())?
+            .clone();
+        let mut guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        let key = mail_vault_key(account_id);
+        guard.store_mut()?.remove_entry(&key, master_pw.as_deref())
+    }
+
+    /// 列出脱敏后的保险箱条目（锁定状态下拒绝访问）
+    pub fn list_vault_entries_inner(&self) -> Result<Vec<VaultMaskedEntry>, String> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        Ok(guard.store_ref()?.list_masked())
+    }
+
+    /// 新增或更新保险箱条目并落盘（锁定状态下严禁写入或覆盖 secrets.enc）
+    pub fn upsert_vault_entry_inner(&self, mut entry: VaultPlainEntry) -> Result<(), String> {
+        let master_pw = self
+            .master_password
+            .lock()
+            .map_err(|_| "主密码状态锁已损坏".to_string())?
+            .clone();
+        let mut guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        let store = guard.store_mut()?;
+        // 编辑场景：secret 留空表示沿用原密钥；source 未指定时沿用原来源，新建默认为手填
+        if let Some(existing) = store.find_entry(&entry.id) {
+            if entry.secret.trim().is_empty() {
+                entry.secret = existing.secret.clone();
+            }
+            if entry.source.is_none() {
+                entry.source = existing.source.clone();
+            }
+        }
+        if entry.source.is_none() {
+            entry.source = Some("manual".to_string());
+        }
+        store.upsert_entry(entry, master_pw.as_deref())
+    }
+
+    /// 删除指定保险箱条目（锁定状态下拒绝删除）
+    pub fn delete_vault_entry_inner(&self, id: &str) -> Result<bool, String> {
+        let master_pw = self
+            .master_password
+            .lock()
+            .map_err(|_| "主密码状态锁已损坏".to_string())?
+            .clone();
+        let mut guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        guard.store_mut()?.remove_entry(id, master_pw.as_deref())
+    }
+
+    /// 读取指定保险箱条目完整信息（锁定状态下拒绝访问）
+    pub fn reveal_vault_entry_inner(&self, id: &str) -> Result<VaultPlainEntry, String> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        guard
+            .store_ref()?
+            .find_entry(id)
+            .cloned()
+            .ok_or_else(|| "未找到对应的保险箱条目".to_string())
+    }
+
+    /// 读取指定保险箱条目明文（锁定状态下拒绝访问）
+    pub fn reveal_vault_secret_inner(&self, id: &str) -> Result<String, String> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+        guard
+            .store_ref()?
+            .reveal_secret(id)
+            .ok_or_else(|| "未找到对应的保险箱条目".to_string())
+    }
+
+    /// 使用可选主密码解锁保险箱并同步会话密码
+    pub fn unlock_vault_inner(&self, master_password: Option<String>) -> Result<(), String> {
+        let mut pw_guard = self
+            .master_password
+            .lock()
+            .map_err(|_| "主密码状态锁已损坏".to_string())?;
+        let mut vault_guard = self
+            .vault
+            .lock()
+            .map_err(|_| "保险箱状态锁已损坏".to_string())?;
+
+        if !self.paths.vault_file.exists() {
+            if vault_guard.store.is_none() {
+                vault_guard.store = Some(VaultStore::new(self.paths.vault_file.clone()));
+            }
+            vault_guard.locked_reason = None;
+            *pw_guard = master_password;
+            return Ok(());
+        }
+
+        match VaultStore::load(&self.paths.vault_file, master_password.as_deref()) {
+            Ok(store) => {
+                vault_guard.store = Some(store);
+                vault_guard.locked_reason = None;
+                *pw_guard = master_password;
+                Ok(())
+            }
+            Err(err) => {
+                if vault_guard.store.is_none() {
+                    vault_guard.locked_reason = Some(err.clone());
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+/// 将邮箱凭据载荷整体加密写入保险箱（键约定 `mail:<account_id>`）
+pub fn write_mail_credentials_to_vault(
+    vault: &mut VaultSession,
+    master_pw: Option<&str>,
+    account: &MailAccountRow,
+    credentials: &MailCredentials,
+) -> Result<(), String> {
+    let payload = credentials.encode()?;
+    let store = vault.store_mut()?;
+    store.upsert_entry(
+        VaultPlainEntry {
+            id: mail_vault_key(&account.id),
+            label: account.label.clone(),
+            host: account.imap_host.clone(),
+            username: account.username.clone(),
+            secret: payload,
+            // 标记为邮箱卡片联动写入，前端据此打标签并限制直接编辑
+            source: Some("mail".to_string()),
+        },
+        master_pw,
+    )
+}
+
+/// 从保险箱读取并解密邮箱凭据（锁定状态下拒绝读取，条目不存在时返回 `Ok(None)`）
+pub fn read_mail_credentials_from_vault(
+    vault: &VaultSession,
+    account_id: &str,
+) -> Result<Option<MailCredentials>, String> {
+    let store = vault.store_ref()?;
+    match store.reveal_secret(&mail_vault_key(account_id)) {
+        Some(payload) => MailCredentials::decode(&payload).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// 未保存账号的连接测试入参（授权码仅用于本次测试，绝不落盘、绝不回传）
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailConnectionDraft {
+    pub provider: String,
+    pub email: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    pub tls_mode: Option<String>,
+    pub auth_type: String,
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+/// 邮箱账号新增/修改入参（`secret` 等敏感字段仅单向上行，绝不回传前端）
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAccountInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub provider: String,
+    pub label: String,
+    pub email: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    pub tls_mode: Option<String>,
+    pub auth_type: String,
+    #[serde(default)]
+    pub webmail_url: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub oauth_client_secret: Option<String>,
+}
+
+/// 邮箱总览响应（附保险箱锁定状态，锁定期间仍可读取本地脱敏缓存）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailOverviewResponse {
+    pub accounts: Vec<MailAccountSummary>,
+    pub messages: Vec<MailMessageHeader>,
+    pub total_unread: u32,
+    pub locked: bool,
+    pub locked_reason: Option<String>,
+}
+
+impl MailOverviewResponse {
+    /// 由本地快照构造响应，并标记保险箱是否处于锁定状态
+    fn from_snapshot(snapshot: MailOverviewSnapshot, locked_reason: Option<String>) -> Self {
+        Self {
+            locked: locked_reason.is_some(),
+            locked_reason,
+            accounts: snapshot.accounts,
+            messages: snapshot.messages,
+            total_unread: snapshot.total_unread,
+        }
+    }
+}
+
+/// Gmail OAuth2 授权结果（仅回传已授权邮箱地址，绝不回传任何 Token）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GmailOAuthResult {
+    pub email: String,
+    pub authorized: bool,
+}
+
+/// 读取本地邮箱总览快照（纯 SQLite 查询，不触发任何网络请求）
+fn build_mail_overview(state: &AppState, limit: u32) -> Result<MailOverviewResponse, String> {
+    let limit_per_account = presets::normalize_fetch_limit(limit) as usize;
+    let snapshot = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.query_overview(limit_per_account)?
+    };
+    Ok(MailOverviewResponse::from_snapshot(
+        snapshot,
+        state.mail_locked_reason(),
+    ))
+}
+
+/// 从账号记录构造 IMAP 连接参数
+fn build_imap_target(account: &MailAccountRow) -> ImapTarget {
+    ImapTarget {
+        provider: account.provider.clone(),
+        email: account.email.clone(),
+        username: account.username.clone(),
+        host: account.imap_host.clone(),
+        port: account.imap_port,
+        tls_mode: TlsMode::parse(&account.tls_mode),
+    }
+}
+
+/// 按账号认证方式解析 IMAP 凭据（Gmail OAuth2 会先刷新 Access Token）
+fn resolve_imap_auth(
+    account: &MailAccountRow,
+    credentials: &MailCredentials,
+) -> Result<ImapAuth, String> {
+    if account.auth_type == "oauth2" {
+        let refresh_token = credentials
+            .oauth_refresh_token
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "Gmail 账号缺少 OAuth2 刷新令牌，请重新完成浏览器授权".to_string())?;
+        let client_id = credentials
+            .oauth_client_id
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "缺少 Google OAuth Client ID，请重新完成浏览器授权".to_string())?;
+        let tokens = oauth_gmail::refresh_access_token(
+            &client_id,
+            credentials.oauth_client_secret.as_deref(),
+            &refresh_token,
+        )?;
+        Ok(ImapAuth::oauth2(tokens.access_token))
+    } else {
+        let password = credentials
+            .password
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "未保存邮箱密码或 IMAP 授权码，请重新填写".to_string())?;
+        Ok(ImapAuth::password(password))
+    }
+}
+
+/// 将 IMAP 拉取结果转换为可写入 SQLite 的邮件头缓存
+fn to_message_input(message: &FetchedMessage) -> MailMessageInput {
+    MailMessageInput {
+        uid: message.uid,
+        message_id: message.message_id.clone(),
+        subject: message.subject.clone(),
+        sender: message.sender.clone(),
+        recipients: message.recipients.clone(),
+        snippet: message.snippet.clone(),
+        date_ts: message.date_ts,
+        date_display: message.date_display.clone(),
+        seen: message.seen,
+    }
+}
+
+/// 判断正文缓存是否需要重新拉取：未缓存，或缓存 HTML 仍残留无法渲染的 `cid:` 内嵌图片引用
+fn mail_body_needs_refresh(detail: &MailMessageDetail) -> bool {
+    match (detail.body_text.as_deref(), detail.body_html.as_deref()) {
+        (None, None) => true,
+        (_, Some(html)) => html.contains("cid:"),
+        _ => false,
+    }
+}
+
+/// 读取当前 Unix 秒级时间戳
+fn current_unix_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// 归一化邮箱账号显示别名（留空时回退至服务商默认名称）
+fn resolve_account_label(input_label: &str, preset: &presets::ProviderPreset) -> String {
+    let trimmed = input_label.trim();
+    if trimmed.is_empty() {
+        preset.label.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 列出全部已绑定邮箱账号（脱敏摘要，不含任何凭据）
+#[tauri::command]
+pub fn list_mail_accounts(state: State<'_, AppState>) -> Result<Vec<MailAccountSummary>, String> {
+    let db = state
+        .mail_db
+        .lock()
+        .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+    let mut summaries: Vec<MailAccountSummary> = Vec::new();
+    for account in db.list_accounts()? {
+        let unread = db.count_unread(&account.id)?;
+        summaries.push(account.to_summary(unread));
+    }
+    Ok(summaries)
+}
+
+/// 新增或更新邮箱账号（凭据加密写入保险箱，元数据写入 SQLite）
+#[tauri::command]
+pub fn upsert_mail_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: MailAccountInput,
+) -> Result<MailAccountSummary, String> {
+    let preset = presets::preset_for(&input.provider);
+    let email = input.email.trim().to_string();
+    if email.is_empty() {
+        return Err("邮箱地址不能为空".to_string());
+    }
+    let account_id = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("mail-{nanos}")
+        });
+
+    let tls_mode = input
+        .tls_mode
+        .as_deref()
+        .map(TlsMode::parse)
+        .unwrap_or(preset.tls_mode);
+    let imap_host = input
+        .imap_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| preset.imap_host.to_string());
+    let imap_port = input
+        .imap_port
+        .filter(|port| *port > 0)
+        .unwrap_or(tls_mode.default_port());
+    let auth_type =
+        if input.auth_type.trim().eq_ignore_ascii_case("oauth2") && preset.supports_oauth {
+            "oauth2".to_string()
+        } else {
+            "password".to_string()
+        };
+    let webmail_url =
+        presets::resolve_webmail_url(preset.provider_id, input.webmail_url.as_deref());
+    let color = input
+        .color
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| preset.color_hex.to_string());
+    let username = input
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| email.clone());
+
+    let existing = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+    };
+
+    // 合并凭据：未提交新密文时保留既有加密凭据，避免编辑别名时丢失密码
+    let mut credentials = state
+        .read_mail_credentials_optional(&account_id)?
+        .unwrap_or_default();
+    if let Some(secret) = input
+        .secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        credentials.password = Some(secret.to_string());
+    }
+    if let Some(client_id) = input
+        .oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        credentials.oauth_client_id = Some(client_id.to_string());
+    }
+    if let Some(client_secret) = input
+        .oauth_client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        credentials.oauth_client_secret = Some(client_secret.to_string());
+    }
+    if auth_type == "password" && !credentials.has_password() {
+        return Err("请填写邮箱密码或 IMAP 授权码（将加密保存至本地保险箱）".to_string());
+    }
+
+    let row = MailAccountRow {
+        id: account_id.clone(),
+        provider: preset.provider_id.to_string(),
+        label: resolve_account_label(&input.label, &preset),
+        email,
+        username,
+        imap_host,
+        imap_port,
+        tls_mode: tls_mode.id().to_string(),
+        auth_type,
+        webmail_url,
+        color,
+        enabled: input.enabled.unwrap_or(true),
+        last_sync_at: existing.as_ref().and_then(|item| item.last_sync_at),
+        last_error: existing.as_ref().and_then(|item| item.last_error.clone()),
+        sort_order: existing
+            .as_ref()
+            .map(|item| item.sort_order)
+            .unwrap_or_else(current_unix_seconds),
+    };
+
+    // 先写加密凭据：保险箱锁定时立即拒绝，避免元数据与凭据状态不一致
+    state.save_mail_credentials(&row, &credentials)?;
+
+    let summary = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.upsert_account(&row)?;
+        row.to_summary(db.count_unread(&row.id)?)
+    };
+    let _ = app.emit("state:mail-updated", ());
+    // 凭据以 mail:<id> 写入保险箱，必须同时通知保险箱卡片刷新（双态同步）
+    let _ = app.emit("state:vault-updated", ());
+    Ok(summary)
+}
+
+/// 删除邮箱账号与其本地缓存，并同步清理保险箱中的加密凭据
+#[tauri::command]
+pub fn delete_mail_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    // 先删凭据：保险箱锁定时中止操作，避免留下无法清理的残留密文
+    state.delete_mail_credentials(&account_id)?;
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.delete_account(&account_id)?;
+    }
+    let _ = app.emit("state:mail-updated", ());
+    // 同步清理了保险箱条目，需一并通知保险箱卡片
+    let _ = app.emit("state:vault-updated", ());
+    Ok(())
+}
+
+/// 测试邮箱账号 IMAP 连接；未保存的草稿可用表单里的授权码直接测试且不落盘
+#[tauri::command]
+pub async fn test_mail_connection(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    draft: Option<MailConnectionDraft>,
+) -> Result<String, String> {
+    // 草稿测试：用表单中的主机 / 端口 / 授权码直连，不写数据库、不写保险箱
+    if let Some(draft) = draft.filter(|item| {
+        item.secret
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+    }) {
+        let preset = presets::preset_for(&draft.provider);
+        let provider_id = preset.provider_id.to_string();
+        let tls_mode = draft
+            .tls_mode
+            .as_deref()
+            .map(TlsMode::parse)
+            .unwrap_or(preset.tls_mode);
+        let host = draft
+            .imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| preset.imap_host.to_string());
+        let port = draft
+            .imap_port
+            .filter(|port| *port > 0)
+            .unwrap_or(tls_mode.default_port());
+        let email = draft.email.trim().to_string();
+        if email.is_empty() {
+            return Err("请先填写邮箱地址再测试连接".to_string());
+        }
+        let username = draft
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| email.clone());
+        let secret = draft.secret.unwrap_or_default();
+        let target = ImapTarget {
+            provider: provider_id.clone(),
+            email,
+            username,
+            host,
+            port,
+            tls_mode,
+        };
+        return tokio::task::spawn_blocking(move || {
+            imap_client::test_connection(&target, &ImapAuth::password(secret))
+                .map_err(|err| presets::with_provider_hint(&provider_id, &err))
+        })
+        .await
+        .map_err(|err| format!("IMAP 连接测试线程异常: {err}"))?;
+    }
+
+    // 已保存账号测试：读取保险箱中的加密凭据
+    let account_id = account_id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "请先填写密码 / 授权码，或保存账号后再测试连接".to_string())?;
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    let credentials = state.read_mail_credentials(&account_id)?;
+
+    tokio::task::spawn_blocking(move || {
+        let target = build_imap_target(&account);
+        let auth = resolve_imap_auth(&account, &credentials)?;
+        imap_client::test_connection(&target, &auth)
+            .map_err(|err| presets::with_provider_hint(&account.provider, &err))
+    })
+    .await
+    .map_err(|err| format!("IMAP 连接测试线程异常: {err}"))?
+}
+
+/// 发起 Gmail OAuth2 浏览器授权（Loopback + PKCE），仅回传授权邮箱地址
+#[tauri::command]
+pub async fn start_gmail_oauth(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<GmailOAuthResult, String> {
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    if account.provider != "gmail" {
+        return Err("仅 Gmail 账号支持 OAuth2 浏览器授权".to_string());
+    }
+    let client_id = client_id.trim().to_string();
+    if client_id.is_empty() {
+        return Err("请填写 Google Cloud Desktop 客户端 Client ID".to_string());
+    }
+    let client_secret = client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+
+    let grant = {
+        let client_id = client_id.clone();
+        let client_secret = client_secret.clone();
+        tokio::task::spawn_blocking(move || {
+            oauth_gmail::run_loopback_authorization(&client_id, client_secret.as_deref())
+        })
+        .await
+        .map_err(|err| format!("Gmail 授权线程异常: {err}"))??
+    };
+
+    let mut credentials = state
+        .read_mail_credentials_optional(&account_id)?
+        .unwrap_or_default();
+    credentials.oauth_client_id = Some(client_id);
+    if let Some(secret) = client_secret {
+        credentials.oauth_client_secret = Some(secret);
+    }
+    if let Some(refresh_token) = grant.refresh_token {
+        credentials.oauth_refresh_token = Some(refresh_token);
+    }
+    if !credentials.has_refresh_token() {
+        return Err("Google 未返回刷新令牌，请重新发起授权".to_string());
+    }
+    state.save_mail_credentials(&account, &credentials)?;
+
+    let _ = app.emit("state:mail-updated", ());
+    // refresh_token 写入保险箱条目，需通知保险箱卡片
+    let _ = app.emit("state:vault-updated", ());
+    Ok(GmailOAuthResult {
+        email: grant.email,
+        authorized: true,
+    })
+}
+
+/// 并发同步指定账号（或全部启用账号）邮件，单账号失败仅记录 `lastError`
+#[tauri::command]
+pub async fn sync_mail_accounts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    limit: u32,
+) -> Result<MailOverviewResponse, String> {
+    let limit = presets::normalize_fetch_limit(limit);
+    if let Some(reason) = state.mail_locked_reason() {
+        return Err(format!("保险箱已锁定，请先解锁后再同步邮箱: {reason}"));
+    }
+
+    let accounts: Vec<MailAccountRow> = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        match account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => db.get_account(id)?.into_iter().collect(),
+            None => db
+                .list_accounts()?
+                .into_iter()
+                .filter(|row| row.enabled)
+                .collect(),
+        }
+    };
+    if accounts.is_empty() {
+        return build_mail_overview(&state, limit);
+    }
+
+    // 凭据读取失败的账号单独记录错误，不阻断其它账号同步
+    let mut jobs: Vec<(MailAccountRow, MailCredentials)> = Vec::new();
+    for account in accounts {
+        match state.read_mail_credentials(&account.id) {
+            Ok(credentials) => jobs.push((account, credentials)),
+            Err(err) => {
+                let db = state
+                    .mail_db
+                    .lock()
+                    .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+                db.record_sync_result(&account.id, None, Some(&err))?;
+            }
+        }
+    }
+
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAIL_SYNC_MAX_CONCURRENCY));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (account, credentials) in jobs {
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|err| format!("邮箱同步并发控制失败: {err}"))?;
+        tasks.spawn(async move {
+            let _permit = permit;
+            tokio::task::spawn_blocking(move || {
+                let target = build_imap_target(&account);
+                let outcome = resolve_imap_auth(&account, &credentials)
+                    .and_then(|auth| imap_client::fetch_recent(&target, &auth, limit));
+                (account, outcome)
+            })
+            .await
+        });
+    }
+
+    while let Some(joined) = tasks.join_next().await {
+        let Ok(Ok((account, outcome))) = joined else {
+            continue;
+        };
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        match outcome {
+            Ok(messages) => {
+                let inputs: Vec<MailMessageInput> = messages.iter().map(to_message_input).collect();
+                db.upsert_messages(&account.id, &inputs, limit as usize)?;
+                db.record_sync_result(&account.id, Some(current_unix_seconds()), None)?;
+            }
+            Err(err) => {
+                let hinted = presets::with_provider_hint(&account.provider, &err);
+                db.record_sync_result(&account.id, None, Some(&hinted))?;
+            }
+        }
+    }
+
+    let _ = app.emit("state:mail-updated", ());
+    build_mail_overview(&state, limit)
+}
+
+/// 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头）
+#[tauri::command]
+pub fn query_mail_overview(
+    state: State<'_, AppState>,
+    limit_per_account: u32,
+) -> Result<MailOverviewResponse, String> {
+    build_mail_overview(&state, limit_per_account)
+}
+
+/// 读取邮件正文详情（缓存命中直接返回，未命中按需连 IMAP 抓取并回写缓存）
+#[tauri::command]
+pub async fn read_mail_detail(
+    state: State<'_, AppState>,
+    account_id: String,
+    uid: u32,
+) -> Result<MailMessageDetail, String> {
+    let cached = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.read_detail(&account_id, uid)?
+    };
+    let detail = cached.ok_or_else(|| "本地缓存中未找到该邮件，请先同步邮箱".to_string())?;
+    // 正文缓存命中即返回；但旧版本缓存里的 cid: 内嵌图片引用无法渲染，
+    // 命中带 cid: 的 HTML 时按未命中处理并重新拉取，实现平滑自愈。
+    if !mail_body_needs_refresh(&detail) {
+        return Ok(detail);
+    }
+
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let provider = account.provider.clone();
+    let body = tokio::task::spawn_blocking(move || {
+        let target = build_imap_target(&account);
+        let auth = resolve_imap_auth(&account, &credentials)?;
+        imap_client::fetch_body(&target, &auth, uid)
+            .map_err(|err| presets::with_provider_hint(&provider, &err))
+    })
+    .await
+    .map_err(|err| format!("邮件正文拉取线程异常: {err}"))??;
+
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.save_body_cache(&account_id, uid, body.text.as_deref(), body.html.as_deref())?;
+    }
+
+    let refreshed = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.read_detail(&account_id, uid)?
+    };
+    refreshed.ok_or_else(|| "本地缓存中未找到该邮件，请先同步邮箱".to_string())
+}
+
+/// 标已读 / 标未读（双向同步 IMAP `\Seen` 与本地缓存）
+#[tauri::command]
+pub async fn set_mail_seen(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    uid: u32,
+    seen: bool,
+) -> Result<(), String> {
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let provider = account.provider.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let target = build_imap_target(&account);
+        let auth = resolve_imap_auth(&account, &credentials)?;
+        imap_client::store_seen(&target, &auth, uid, seen)
+            .map_err(|err| presets::with_provider_hint(&provider, &err))
+    })
+    .await
+    .map_err(|err| format!("已读状态同步线程异常: {err}"))??;
+
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.update_seen(&account_id, uid, seen)?;
+    }
+    let _ = app.emit("state:mail-updated", ());
+    Ok(())
+}
+
+/// 使用系统默认浏览器打开外部 http/https 链接（仅允许 http/https 协议）
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    shell_ops::open_url(&url)
+}
+
+/// 根据实际工作区逻辑分辨率（vp_w x vp_h）生成 5 张非等高 14px 错落紧凑 Bento 默认引导卡片
+pub fn default_starter_cards_for_viewport(vp_w: f64, vp_h: f64) -> serde_json::Value {
+    let vp_w = vp_w.max(960.0);
+    let vp_h = vp_h.max(640.0);
+    let snap16 = |val: f64| -> f64 { (val / 16.0).round().max(1.0) * 16.0 };
+    let clamp = |val: f64, min: f64, max: f64| -> f64 { val.clamp(min, max) };
+
+    let margin = 20.0;
+    let gap = 14.0;
+    let left_w = snap16(clamp(vp_w * 0.46, 448.0, (vp_w - 560.0).max(448.0)));
+    let left_h = snap16(clamp(vp_h - 64.0, 480.0, vp_h - 48.0));
+
+    let right_x = margin + left_w + gap;
+    let col_w = snap16(((vp_w - right_x - margin - gap) / 2.0).max(240.0));
+    let right_col2_x = right_x + col_w + gap;
+
+    let tools_h = snap16(clamp(vp_h * 0.48, 288.0, 416.0));
+    let notes_top = margin + tools_h + gap;
+    let notes_h = snap16(clamp(
+        vp_h * 0.27,
+        208.0,
+        (vp_h - notes_top - 24.0).max(208.0),
+    ));
+
+    let todo_h = snap16(clamp(vp_h * 0.37, 256.0, 336.0));
+    let clip_top = margin + todo_h + gap;
+    let clip_h = snap16(clamp(
+        vp_h * 0.27,
+        208.0,
+        (vp_h - clip_top - 96.0).max(208.0),
+    ));
+
+    let rect = |px: f64, py: f64, w: f64, h: f64| -> serde_json::Value {
+        serde_json::json!({
+            "xPct": (px / vp_w * 10000.0).round() / 10000.0,
+            "yPct": (py / vp_h * 10000.0).round() / 10000.0,
+            "width": w as i32,
+            "height": h as i32
+        })
+    };
+
+    serde_json::json!([
+        {
+            "id": "starter-organizer",
+            "kind": "plugin",
+            "title": "桌面快捷整理",
+            "pluginTypeId": "desktop-organizer",
+            "pluginConfig": {
+                "hideSystemIcons": true
+            },
+            "items": [],
+            "hidden": false,
+            "hiddenInDrawer": true,
+            "pinnedInDrawer": false,
+            "desktopLayout": rect(margin, margin, left_w, left_h),
+            "drawerOrder": 0
+        },
+        {
+            "id": "starter-tools",
+            "kind": "container",
+            "title": "开发工具 & 入口",
+            "items": [],
+            "hidden": false,
+            "hiddenInDrawer": false,
+            "pinnedInDrawer": false,
+            "desktopLayout": rect(right_x, margin, col_w, tools_h),
+            "drawerOrder": 1
+        },
+        {
+            "id": "starter-todo",
+            "kind": "plugin",
+            "title": "Todo 待办",
+            "pluginTypeId": "todo-list",
+            "pluginConfig": {
+                "defaultPriority": "medium"
+            },
+            "items": [],
+            "hidden": false,
+            "hiddenInDrawer": false,
+            "pinnedInDrawer": false,
+            "desktopLayout": rect(right_col2_x, margin, col_w, todo_h),
+            "drawerOrder": 2
+        },
+        {
+            "id": "starter-notes",
+            "kind": "notes",
+            "title": "随笔速记",
+            "items": [],
+            "hidden": false,
+            "hiddenInDrawer": false,
+            "pinnedInDrawer": false,
+            "desktopLayout": rect(right_x, notes_top, col_w, notes_h),
+            "drawerOrder": 3
+        },
+        {
+            "id": "starter-clipboard",
+            "kind": "plugin",
+            "title": "剪贴板历史",
+            "pluginTypeId": "clipboard-history",
+            "pluginConfig": {
+                "maxText": 200,
+                "maxImages": 30
+            },
+            "items": [],
+            "hidden": false,
+            "hiddenInDrawer": false,
+            "pinnedInDrawer": false,
+            "desktopLayout": rect(right_col2_x, clip_top, col_w, clip_h),
+            "drawerOrder": 4
+        }
+    ])
+}
+
+/// 构建首次启动默认引导卡片（默认按 1280x720 基准视口生成，实际启动由 setup 按主屏尺寸调用）
+pub fn default_starter_cards() -> serde_json::Value {
+    default_starter_cards_for_viewport(1280.0, 720.0)
+}
+
+/// 若配置目录尚未生成 cards.json，按当前主屏幕工作区逻辑尺寸直接生成并持久化紧凑 Bento 引导卡
+pub fn seed_starter_cards_if_absent(paths: &DataPaths, vp_w: f64, vp_h: f64) {
+    let cards_path = paths.config_dir.join("cards.json");
+    if !cards_path.exists() {
+        let starter = default_starter_cards_for_viewport(vp_w, vp_h);
+        let _ = save_cards_to_paths(paths, &starter);
+    }
+}
+
+/// 从配置目录读取 cards.json（首次启动文件不存在时生成并持久化引导卡片）
+pub fn load_cards_from_paths(paths: &DataPaths) -> Result<serde_json::Value, String> {
+    let cards_path = paths.config_dir.join("cards.json");
+    if !cards_path.exists() {
+        let starter = default_starter_cards();
+        let _ = save_cards_to_paths(paths, &starter);
+        return Ok(starter);
+    }
+    let raw = fs::read_to_string(&cards_path).map_err(|e| format!("读取卡片配置失败: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("解析卡片配置失败: {e}"))
+}
+
+/// 使用原子写盘与滚动快照保存 cards.json
+pub fn save_cards_to_paths(paths: &DataPaths, cards: &serde_json::Value) -> Result<(), String> {
+    let cards_path = paths.config_dir.join("cards.json");
+    let encoded = serde_json::to_string_pretty(cards).map_err(|e| e.to_string())?;
+    atomic_write_with_snapshots(
+        &cards_path,
+        &paths.snapshots_dir,
+        &encoded,
+        MAX_CONFIG_SNAPSHOTS,
+    )
+    .map_err(|e| format!("保存卡片配置失败: {e}"))
+}
+
+/// 从配置目录读取 settings.json（缺省字段自动回退默认值）
+pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, String> {
+    let settings_path = paths.config_dir.join("settings.json");
+    if !settings_path.exists() {
+        return Ok(DockSettingsData::default());
+    }
+    let raw = fs::read_to_string(&settings_path).map_err(|e| format!("读取设置失败: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))
+}
+
+/// 使用原子写盘与滚动快照保存 settings.json
+pub fn save_settings_to_paths(
+    paths: &DataPaths,
+    settings: &DockSettingsData,
+) -> Result<(), String> {
+    let settings_path = paths.config_dir.join("settings.json");
+    let encoded = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    atomic_write_with_snapshots(
+        &settings_path,
+        &paths.snapshots_dir,
+        &encoded,
+        MAX_CONFIG_SNAPSHOTS,
+    )
+    .map_err(|e| format!("保存设置失败: {e}"))
+}
+
+/// 重新扫描本地插件目录并广播更新事件
+pub fn reload_plugins_state(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<Vec<LoadedPlugin>, String> {
+    let scanned = scan_plugins(&state.paths.plugins_dir);
+    let mut guard = state
+        .plugins
+        .lock()
+        .map_err(|_| "插件状态锁已损坏".to_string())?;
+    *guard = scanned.clone();
+    let _ = app.emit("state:plugins-updated", &scanned);
+    Ok(scanned)
+}
+
+/// 控制边缘抽屉 WebView2 挂起（TrySuspend）与恢复（Resume）状态
+#[cfg(windows)]
+pub fn set_drawer_suspended(drawer: &tauri::WebviewWindow, suspend: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows_core::Interface;
+
+    let _ = drawer.with_webview(move |wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(wv13) = core.cast::<ICoreWebView2_13>() {
+                if suspend {
+                    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    let _ = wv13.TrySuspend(&handler);
+                } else {
+                    let _ = wv13.Resume();
+                }
+            }
+        }
+    });
+}
+
+/// 非 Windows 平台 WebView 挂起控制占位实现
+#[cfg(not(windows))]
+pub fn set_drawer_suspended(_drawer: &tauri::WebviewWindow, _suspend: bool) {}
+
+/// 将 Tauri Monitor 矩形转换为 ScreenRect
+fn monitor_to_screen_rect(monitor: &tauri::Monitor) -> ScreenRect {
+    let pos = monitor.position();
+    let size = monitor.size();
+    ScreenRect {
+        left: pos.x,
+        top: pos.y,
+        right: pos.x.saturating_add(size.width as i32),
+        bottom: pos.y.saturating_add(size.height as i32),
+    }
+}
+
+/// 根据当前停靠边缘将抽屉窗口对齐到主显示器工作区，并应用 DWM 亚克力材质
+pub fn position_drawer_window(app: &AppHandle, edge: DockEdge) -> Result<(), String> {
+    let drawer = app
+        .get_webview_window("drawer")
+        .ok_or_else(|| "未找到抽屉窗口实例".to_string())?;
+    let work_area_rect = if let Ok(Some(monitor)) = app.primary_monitor() {
+        let work_area = monitor.work_area();
+        ScreenRect {
+            left: work_area.position.x,
+            top: work_area.position.y,
+            right: work_area
+                .position
+                .x
+                .saturating_add(work_area.size.width as i32),
+            bottom: work_area
+                .position
+                .y
+                .saturating_add(work_area.size.height as i32),
+        }
+    } else {
+        ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        }
+    };
+
+    let bounds = compute_drawer_bounds(work_area_rect, edge);
+    let width = (bounds.right - bounds.left).max(1) as u32;
+    let height = (bounds.bottom - bounds.top).max(1) as u32;
+    drawer
+        .set_position(Position::Physical(PhysicalPosition::new(
+            bounds.left,
+            bounds.top,
+        )))
+        .map_err(|e| e.to_string())?;
+    drawer
+        .set_size(Size::Physical(PhysicalSize::new(width, height)))
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Ok(hwnd) = drawer.hwnd() {
+        let _ = apply_dwm_acrylic(hwnd.0 as isize, false);
+    }
+    Ok(())
+}
+
+/// 按需懒创建边缘抽屉窗口（启动时不预创建，减少空闲 WebView2 进程常驻内存）
+pub fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("drawer") {
+        return Ok(existing);
+    }
+    WebviewWindowBuilder::new(app, "drawer", WebviewUrl::App("drawer.html".into()))
+        .title("Tool-Dock Drawer")
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("创建抽屉窗口失败: {e}"))
+}
+
+/// 按需懒创建设置与插件中心窗口（关闭后自动销毁释放 WebView2 进程）
+pub fn ensure_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("settings") {
+        return Ok(existing);
+    }
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+        .title("Tool-Dock 设置与插件中心")
+        .inner_size(980.0, 680.0)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("创建设置窗口失败: {e}"))
+}
+
+/// 恢复并显示聚焦边缘抽屉窗口
+pub fn show_drawer_window(app: &AppHandle) -> Result<(), String> {
+    let drawer = ensure_drawer_window(app)?;
+    let edge = app
+        .try_state::<AppState>()
+        .and_then(|state| load_settings_from_paths(&state.paths).ok())
+        .map(|settings| settings.dock_edge)
+        .unwrap_or(DockEdge::Right);
+    position_drawer_window(app, edge)?;
+    set_drawer_suspended(&drawer, false);
+    drawer.show().map_err(|e| e.to_string())?;
+    let _ = drawer.set_focus();
+    let _ = app.emit("drawer:shown", ());
+    Ok(())
+}
+
+/// 隐藏并挂起边缘抽屉窗口以释放内存资源
+pub fn hide_drawer_window(app: &AppHandle) -> Result<(), String> {
+    let Some(drawer) = app.get_webview_window("drawer") else {
+        return Ok(());
+    };
+    drawer.hide().map_err(|e| e.to_string())?;
+    set_drawer_suspended(&drawer, true);
+    Ok(())
+}
+
+/// 切换边缘抽屉窗口可见状态并返回最新可见性
+pub fn toggle_drawer_window(app: &AppHandle) -> Result<bool, String> {
+    if let Some(drawer) = app.get_webview_window("drawer") {
+        if drawer.is_visible().unwrap_or(false) {
+            hide_drawer_window(app)?;
+            return Ok(false);
+        }
+    }
+    show_drawer_window(app)?;
+    Ok(true)
+}
+
+/// 显示并聚焦设置与插件中心窗口
+pub fn show_settings_window(app: &AppHandle) -> Result<(), String> {
+    let settings = ensure_settings_window(app)?;
+    settings.show().map_err(|e| e.to_string())?;
+    let _ = settings.unminimize();
+    settings.set_focus().map_err(|e| e.to_string())
+}
+
+/// 共享实现：读取指定保险箱条目明文并写入 30 秒自动清空的隔离剪贴板
+/// 生成保险箱条目的可读复制文本：名称 / 主机 / 账号 / 密码
+///
+/// 邮箱联动条目在保险箱中保存的是加密凭据 JSON，直接复制会让用户拿到一段 JSON；
+/// 这里取出其中的密码（或 OAuth2 说明），并且**绝不**包含 client secret、refresh token。
+fn vault_copy_text(entry: &VaultPlainEntry) -> String {
+    let mut lines: Vec<String> = vec![format!("名称：{}", entry.label)];
+    if !entry.host.trim().is_empty() {
+        lines.push(format!("主机：{}", entry.host));
+    }
+    if !entry.username.trim().is_empty() {
+        lines.push(format!("账号：{}", entry.username));
+    }
+    lines.push(format!("密码：{}", vault_secret_display(entry)));
+    if entry.source.as_deref() == Some("mail") {
+        lines.push("类型：邮箱账号（由邮箱卡片联动维护）".to_string());
+    }
+    lines.join("\n")
+}
+
+/// 解析条目的可复制密码文本（邮箱联动条目从加密凭据中取密码，不外泄其他字段）
+fn vault_secret_display(entry: &VaultPlainEntry) -> String {
+    if entry.source.as_deref() != Some("mail") {
+        return entry.secret.clone();
+    }
+    match MailCredentials::decode(&entry.secret) {
+        Ok(credentials) => match credentials
+            .password
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(password) => password.to_string(),
+            None if credentials.has_refresh_token() => "（OAuth2 授权，无固定密码）".to_string(),
+            None => "（未保存密码）".to_string(),
+        },
+        Err(_) => entry.secret.clone(),
+    }
+}
+
+/// 复制保险箱条目到隔离剪贴板（统一为可读文本格式）并安排自动清空
+fn copy_vault_secret_internal(id: &str, state: &AppState) -> Result<(), String> {
+    let entry = state.reveal_vault_entry_inner(id)?;
+    shell_ops::copy_secret_with_auto_clear(vault_copy_text(&entry), VAULT_CLIPBOARD_CLEAR_SECS)
+}
+
+/// 加载全部卡片配置
+#[tauri::command]
+pub fn load_cards(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    load_cards_from_paths(&state.paths)
+}
+
+/// 保存卡片配置并向所有窗口广播同步事件
+#[tauri::command]
+pub fn save_cards(
+    cards: serde_json::Value,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    save_cards_to_paths(&state.paths, &cards)?;
+    let _ = app.emit("state:cards-updated", &cards);
+    Ok(())
+}
+
+/// 加载应用全局设置
+#[tauri::command]
+pub fn load_settings(state: State<'_, AppState>) -> Result<DockSettingsData, String> {
+    load_settings_from_paths(&state.paths)
+}
+
+/// 保存应用全局设置，更新引导目录指针、同步系统自启与运行时句柄并广播更新
+#[tauri::command]
+pub fn save_settings(
+    settings: DockSettingsData,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let prev_settings = load_settings_from_paths(&state.paths).unwrap_or_default();
+    save_settings_to_paths(&state.paths, &settings)?;
+    write_bootstrap_custom_dir(&state.bootstrap_file, settings.custom_data_dir.as_deref())?;
+    shell_ops::set_autostart_enabled(settings.autostart)?;
+
+    let edge_changed = prev_settings.dock_edge != settings.dock_edge;
+    let hotkeys_changed = prev_settings.hotkeys != settings.hotkeys;
+    crate::apply_runtime_settings_reload(&app, &settings, edge_changed, hotkeys_changed)?;
+
+    let _ = app.emit("state:settings-updated", &settings);
+    Ok(())
+}
+
+/// 列出当前已加载的全部合法插件
+#[tauri::command]
+pub fn list_plugins(state: State<'_, AppState>) -> Result<Vec<LoadedPlugin>, String> {
+    let guard = state
+        .plugins
+        .lock()
+        .map_err(|_| "插件状态锁已损坏".to_string())?;
+    Ok(guard.clone())
+}
+
+/// 热重载本地插件目录并广播更新
+#[tauri::command]
+pub fn reload_plugins(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<LoadedPlugin>, String> {
+    reload_plugins_state(&app, &state)
+}
+
+/// 保存独立 Markdown 随笔、更新 FTS5 索引并向桌面态与抽屉态广播刷新通知
+#[tauri::command]
+pub fn save_note(
+    id: String,
+    title: String,
+    tags: Vec<String>,
+    body: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<NoteMeta, String> {
+    let meta = {
+        let guard = state
+            .notes
+            .lock()
+            .map_err(|_| "随笔存储锁已损坏".to_string())?;
+        guard.save_note(&id, &title, &tags, &body)?
+    };
+    let _ = app.emit("state:notes-updated", ());
+    Ok(meta)
+}
+
+/// 列出全部已保存随笔的元数据摘要
+#[tauri::command]
+pub fn list_notes(state: State<'_, AppState>) -> Result<Vec<NoteMeta>, String> {
+    let guard = state
+        .notes
+        .lock()
+        .map_err(|_| "随笔存储锁已损坏".to_string())?;
+    guard.list_notes()
+}
+
+/// 基于 SQLite FTS5 检索随笔元数据
+#[tauri::command]
+pub fn search_notes(query: String, state: State<'_, AppState>) -> Result<Vec<NoteMeta>, String> {
+    let guard = state
+        .notes
+        .lock()
+        .map_err(|_| "随笔存储锁已损坏".to_string())?;
+    guard.search(&query)
+}
+
+/// 读取指定随笔的完整内容详情（含超过 120 字符的完整正文）
+#[tauri::command]
+pub fn read_note(id: String, state: State<'_, AppState>) -> Result<NoteDetail, String> {
+    let guard = state
+        .notes
+        .lock()
+        .map_err(|_| "随笔存储锁已损坏".to_string())?;
+    guard.read_note(&id)
+}
+
+/// 使用可选主密码解锁保险箱会话
+#[tauri::command]
+pub fn unlock_vault(
+    master_password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.unlock_vault_inner(master_password)
+}
+
+/// 列出全部脱敏后的保险箱条目（严禁返回明文凭据）
+#[tauri::command]
+pub fn list_vault_entries(state: State<'_, AppState>) -> Result<Vec<VaultMaskedEntry>, String> {
+    state.list_vault_entries_inner()
+}
+
+/// 新增或更新保险箱条目并立即加密落盘，同时广播双态刷新事件
+#[tauri::command]
+pub fn upsert_vault_entry(
+    entry: VaultPlainEntry,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.upsert_vault_entry_inner(entry)?;
+    let _ = app.emit("state:vault-updated", ());
+    Ok(())
+}
+
+/// 删除保险箱条目并广播刷新事件
+#[tauri::command]
+pub fn delete_vault_entry(
+    id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let removed = state.delete_vault_entry_inner(&id)?;
+    if removed {
+        let _ = app.emit("state:vault-updated", ());
+    }
+    Ok(removed)
+}
+
+/// 复制保险箱凭据到隔离剪贴板并安排 30 秒后自动清空
+#[tauri::command]
+pub fn copy_vault_secret(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    copy_vault_secret_internal(&id, &state)
+}
+
+/// 复制保险箱凭据到隔离剪贴板并安排 30 秒后自动清空（兼容计划书命名）
+#[tauri::command]
+pub fn copy_vault_secret_and_schedule_clear(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    copy_vault_secret_internal(&id, &state)
+}
+
+/// 启动自研工具或脚本
+#[tauri::command]
+pub fn launch_tool(
+    path: String,
+    args: Option<String>,
+    working_dir: Option<String>,
+    silent: bool,
+) -> Result<(), String> {
+    shell_ops::launch_program(&path, args.as_deref(), working_dir.as_deref(), silent)
+}
+
+/// 打开指定路径所在的系统文件夹或终端
+#[tauri::command]
+pub fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
+    shell_ops::open_folder_or_terminal(&path, open_terminal)
+}
+
+/// 抓取网页链接标题与 Favicon 元数据
+#[tauri::command]
+pub async fn fetch_url_metadata(url: String) -> Result<UrlMetadata, String> {
+    shell_ops::fetch_url_metadata(&url).await
+}
+
+/// 切换系统桌面图标隐藏/显示状态
+#[tauri::command]
+pub fn set_desktop_icons_hidden(hidden: bool, state: State<'_, AppState>) -> Result<(), String> {
+    shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, hidden)
+}
+
+/// 检查并还原上次异常退出遗留的系统桌面图标隐藏状态
+#[tauri::command]
+pub fn restore_desktop_icons_if_dirty(state: State<'_, AppState>) -> Result<bool, String> {
+    shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file)
+}
+
+/// 更新桌面态画布的可点击命中矩形集合
+#[tauri::command]
+pub fn update_desktop_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>) {
+    state.hit_tracker.set_rects(rects);
+}
+
+/// 切换边缘抽屉显隐状态
+#[tauri::command]
+pub fn toggle_drawer(app: AppHandle) -> Result<bool, String> {
+    toggle_drawer_window(&app)
+}
+
+/// 隐藏并挂起边缘抽屉窗口（避免失焦自动隐藏时产生显隐竞态）
+#[tauri::command]
+pub fn hide_drawer(app: AppHandle) -> Result<(), String> {
+    hide_drawer_window(&app)
+}
+
+/// 查询主显示器四个方向上是否存在相邻显示器（用于设置页跨屏冲突提示）
+#[tauri::command]
+pub fn get_adjacent_edges(app: AppHandle) -> Vec<DockEdge> {
+    let Ok(Some(primary)) = app.primary_monitor() else {
+        return Vec::new();
+    };
+    let Ok(available) = app.available_monitors() else {
+        return Vec::new();
+    };
+    let primary_rect = monitor_to_screen_rect(&primary);
+    let mut rects = Vec::with_capacity(available.len());
+    let mut primary_idx = None;
+    for monitor in &available {
+        let rect = monitor_to_screen_rect(monitor);
+        if rect == primary_rect && primary_idx.is_none() {
+            primary_idx = Some(rects.len());
+        }
+        rects.push(rect);
+    }
+    let Some(idx) = primary_idx else {
+        return Vec::new();
+    };
+    compute_adjacent_edges(&rects, idx)
+}
+
+/// 打开设置与插件中心窗口
+#[tauri::command]
+pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    show_settings_window(&app)
+}
+
+/// 读取当前桌面壁纸路径信息
+#[tauri::command]
+pub fn read_wallpaper_info() -> WallpaperInfo {
+    WallpaperInfo {
+        path: read_wallpaper_path(),
+    }
+}
+
+/// 检索本地剪贴板历史记录
+#[tauri::command]
+pub fn query_clipboard_history(
+    kind_filter: String,
+    keyword: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClipboardEntry>, String> {
+    let guard = state
+        .clipboard
+        .lock()
+        .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+    guard.query(&kind_filter, &keyword)
+}
+
+/// 切换剪贴板历史记录的星标置顶状态
+#[tauri::command]
+pub fn toggle_clipboard_pin(
+    id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let pinned = {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        guard.toggle_pin(&id)?
+    };
+    let _ = app.emit("state:clipboard-updated", ());
+    Ok(pinned)
+}
+
+/// 写入一条剪贴板历史记录；若来自剪贴板监听且存在防监听隔离标记（ExcludeClipboardContentFromMonitorProcessing）则安全跳过
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn insert_clipboard_entry(
+    id: String,
+    kind: String,
+    content: String,
+    image_path: Option<String>,
+    pinned: bool,
+    from_clipboard: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if from_clipboard.unwrap_or(true) && shell_ops::is_clipboard_excluded_from_monitor() {
+        return Ok(false);
+    }
+    {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        guard.insert_entry(&id, &kind, &content, image_path.as_deref(), pinned)?;
+    }
+    let _ = app.emit("state:clipboard-updated", ());
+    Ok(true)
+}
+
+/// 按需同步一次系统剪贴板文本至历史库（自动跳过含防监听隔离标记的保险箱密码，无后台轮询开销）
+#[tauri::command]
+pub fn sync_system_clipboard(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    let Some(text) = shell_ops::read_clipboard_text_if_safe()? else {
+        return Ok(false);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        "link"
+    } else {
+        "text"
+    };
+
+    {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        if let Some((latest_kind, latest_content)) = guard.latest_content()? {
+            if latest_kind == kind && latest_content == text {
+                return Ok(false);
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let id = format!("clip-{nanos}");
+        guard.insert_entry(&id, kind, &text, None, false)?;
+    }
+    let _ = app.emit("state:clipboard-updated", ());
+    Ok(true)
+}
+
+/// 将普通文本写回系统剪贴板（用于剪贴板历史卡片一键复用）
+#[tauri::command]
+pub fn write_system_clipboard(text: String) -> Result<(), String> {
+    shell_ops::write_clipboard_text(&text)
+}
+
+/// 按需采样当前 CPU 与内存占用（仅在插件可见并主动调用时采样，后台隐藏态 0% CPU 占用）
+#[tauri::command]
+pub fn get_system_stats(state: State<'_, AppState>) -> Result<SystemStats, String> {
+    let mut sys = state
+        .sys_monitor
+        .lock()
+        .map_err(|_| "系统监控锁已损坏".to_string())?;
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+
+    let cpu_percent = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+    let total_memory_mb = sys.total_memory() / (1024 * 1024);
+    let used_memory_mb = sys.used_memory() / (1024 * 1024);
+    let memory_percent = if total_memory_mb > 0 {
+        ((used_memory_mb as f32 / total_memory_mb as f32) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+
+    Ok(SystemStats {
+        cpu_percent,
+        used_memory_mb,
+        total_memory_mb,
+        memory_percent,
+    })
+}
+
+/// 扫描用户桌面与公共桌面的快捷方式与文件元数据
+#[tauri::command]
+pub fn list_desktop_shortcuts() -> Vec<DesktopShortcut> {
+    shell_ops::list_desktop_shortcuts()
+}
+
+/// 外部拖拽路径分类元数据（区分目录、可执行工具脚本与普通文件）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedPathItem {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub kind: String,
+    pub subtype: Option<String>,
+}
+
+/// 解析外部拖入原生路径，准确识别文件夹、工具/脚本与普通文件
+#[tauri::command]
+pub fn classify_dropped_paths(paths: Vec<String>) -> Vec<DroppedPathItem> {
+    paths
+        .into_iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let path_obj = Path::new(&trimmed);
+            let is_dir = path_obj.is_dir();
+            let name = path_obj
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| trimmed.clone());
+            let ext = path_obj
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            let (kind, subtype) = if is_dir {
+                ("folder".to_string(), None)
+            } else if matches!(ext.as_str(), "bat" | "cmd" | "ps1" | "sh") {
+                ("tool".to_string(), Some("script".to_string()))
+            } else if ext == "exe" {
+                ("tool".to_string(), Some("exe".to_string()))
+            } else {
+                ("file".to_string(), None)
+            };
+            Some(DroppedPathItem {
+                path: trimmed,
+                name,
+                is_dir,
+                kind,
+                subtype,
+            })
+        })
+        .collect()
+}
+
+/// 执行快捷 CLI 命令（silent=true 时静默执行并返回末尾 20 行输出；silent=false 时打开终端运行）
+#[tauri::command]
+pub fn run_quick_command(
+    command: String,
+    working_dir: Option<String>,
+    silent: bool,
+) -> Result<QuickCommandResult, String> {
+    shell_ops::run_quick_command(&command, working_dir.as_deref(), silent)
+}
+
+/// 读取已加载插件的入口 HTML 内容供沙箱 iframe srcDoc 使用（内置路径穿越校验）
+#[tauri::command]
+pub fn read_plugin_entry(
+    plugin_id: String,
+    entry: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let guard = state
+        .plugins
+        .lock()
+        .map_err(|_| "插件状态锁已损坏".to_string())?;
+    read_plugin_entry_from_plugins(&guard, &plugin_id, &entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+    use std::time::UNIX_EPOCH;
+
+    fn temp_paths(tag: &str) -> (PathBuf, DataPaths) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("tooldock_cmd_{tag}_{nanos}"));
+        let exe_dir = root.join("app");
+        let custom_data = root.join("data");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let paths = DataPaths::resolve(Some(&custom_data), &exe_dir);
+        paths.ensure_dirs().unwrap();
+        (root, paths)
+    }
+
+    #[test]
+    fn loads_defaults_and_roundtrips_cards_and_settings_atomically() {
+        let (root, paths) = temp_paths("json");
+
+        // 首次启动无 cards.json 时应生成 5 张引导示例卡片并落盘
+        let default_cards = load_cards_from_paths(&paths).unwrap();
+        assert_eq!(default_cards, default_starter_cards());
+        let starter_arr = default_cards.as_array().unwrap();
+        assert_eq!(starter_arr.len(), 5);
+        assert_eq!(starter_arr[0]["title"], "桌面快捷整理");
+        assert_eq!(starter_arr[0]["hiddenInDrawer"], true);
+        assert_eq!(starter_arr[1]["title"], "开发工具 & 入口");
+        assert_eq!(starter_arr[2]["title"], "Todo 待办");
+        assert_eq!(starter_arr[3]["title"], "随笔速记");
+        assert_eq!(starter_arr[4]["title"], "剪贴板历史");
+        assert!(paths.config_dir.join("cards.json").exists());
+
+        // 用户清空所有卡片后保存空数组，后续重新加载应保持 [] 而不会再次重生示例卡片
+        let empty_payload = serde_json::json!([]);
+        save_cards_to_paths(&paths, &empty_payload).unwrap();
+        assert_eq!(load_cards_from_paths(&paths).unwrap(), empty_payload);
+
+        let cards_payload = serde_json::json!([
+            { "id": "c1", "title": "常用工具" }
+        ]);
+        save_cards_to_paths(&paths, &cards_payload).unwrap();
+        assert_eq!(load_cards_from_paths(&paths).unwrap(), cards_payload);
+
+        let default_settings = load_settings_from_paths(&paths).unwrap();
+        assert_eq!(default_settings.dock_edge, DockEdge::Right);
+        assert_eq!(default_settings.hotkeys.toggle_drawer, "Alt+\\");
+
+        let mut updated = default_settings;
+        updated.dock_edge = DockEdge::Left;
+        updated.theme_id = "soft-mica".to_string();
+        save_settings_to_paths(&paths, &updated).unwrap();
+
+        let reloaded = load_settings_from_paths(&paths).unwrap();
+        assert_eq!(reloaded.dock_edge, DockEdge::Left);
+        assert_eq!(reloaded.theme_id, "soft-mica");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn locked_vault_refuses_upsert_list_and_copy_without_modifying_disk() {
+        let (root, paths) = temp_paths("vault_locked");
+        let bootstrap_file = root.join("bootstrap.json");
+
+        // 先用主密码创建并落盘一条保险箱凭据
+        {
+            let mut initial = VaultStore::new(paths.vault_file.clone());
+            initial
+                .upsert_entry(
+                    VaultPlainEntry {
+                        id: "v1".into(),
+                        label: "Test-SSH".into(),
+                        host: "127.0.0.1".into(),
+                        username: "tester".into(),
+                        secret: "dummy-placeholder-secret".into(),
+                        source: None,
+                    },
+                    Some("test-master-pw"),
+                )
+                .unwrap();
+        }
+        let disk_bytes_before = fs::read(&paths.vault_file).unwrap();
+
+        // 模拟重启时无主密码加载失败 -> 保持锁定态，不得回退为空 VaultStore
+        let notes = NotesStore::open(&paths.notes_dir, &paths.db_file).unwrap();
+        let clipboard = ClipboardDb::open(&paths.db_file).unwrap();
+        let mail_db = MailDb::open(&paths.db_file).unwrap();
+        let session = VaultSession::open(&paths.vault_file, None);
+        assert!(session.is_locked());
+
+        let state = AppState::new(
+            paths.clone(),
+            bootstrap_file,
+            notes,
+            clipboard,
+            mail_db,
+            session,
+            HitRegionTracker::default(),
+            Vec::new(),
+        );
+
+        let list_err = state.list_vault_entries_inner().unwrap_err();
+        assert!(list_err.contains("锁定"));
+
+        let copy_err = state.reveal_vault_secret_inner("v1").unwrap_err();
+        assert!(copy_err.contains("锁定"));
+
+        let upsert_err = state
+            .upsert_vault_entry_inner(VaultPlainEntry {
+                id: "v2".into(),
+                label: "Overwrite-Attempt".into(),
+                host: "127.0.0.2".into(),
+                username: "admin".into(),
+                secret: "dummy-overwrite-secret".into(),
+                source: None,
+            })
+            .unwrap_err();
+        assert!(upsert_err.contains("锁定"));
+
+        // 验证磁盘上的 secrets.enc 未被改写或覆盖
+        let disk_bytes_after = fs::read(&paths.vault_file).unwrap();
+        assert_eq!(disk_bytes_before, disk_bytes_after);
+
+        // 错误主密码解锁失败且仍保持锁定
+        assert!(state
+            .unlock_vault_inner(Some("wrong-master-pw".to_string()))
+            .is_err());
+        assert_eq!(fs::read(&paths.vault_file).unwrap(), disk_bytes_before);
+
+        // 正确主密码解锁成功后可正常列出与追加条目
+        state
+            .unlock_vault_inner(Some("test-master-pw".to_string()))
+            .unwrap();
+        let masked = state.list_vault_entries_inner().unwrap();
+        assert_eq!(masked.len(), 1);
+        assert_eq!(masked[0].id, "v1");
+
+        state
+            .upsert_vault_entry_inner(VaultPlainEntry {
+                id: "v2".into(),
+                label: "Added-After-Unlock".into(),
+                host: "127.0.0.2".into(),
+                username: "admin".into(),
+                secret: "dummy-second-secret".into(),
+                source: None,
+            })
+            .unwrap();
+        assert_eq!(state.list_vault_entries_inner().unwrap().len(), 2);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn vault_copy_text_is_readable_and_never_leaks_oauth_tokens() {
+        // 手填条目：直接给出可读四段
+        let manual = VaultPlainEntry {
+            id: "vault-1".into(),
+            label: "机器狗测试服务器".into(),
+            host: "192.168.1.225".into(),
+            username: "root".into(),
+            secret: "Passw0rd!".into(),
+            source: Some("manual".into()),
+        };
+        let text = vault_copy_text(&manual);
+        assert_eq!(
+            text,
+            "名称：机器狗测试服务器\n主机：192.168.1.225\n账号：root\n密码：Passw0rd!"
+        );
+        assert!(!text.contains("类型："));
+
+        // 邮箱联动条目：从加密凭据里取密码，而不是把 JSON 原样复制出去
+        let credentials = MailCredentials {
+            password: Some("mail-auth-code".into()),
+            oauth_client_id: Some("client-id".into()),
+            oauth_client_secret: Some("client-secret-value".into()),
+            oauth_refresh_token: Some("refresh-token-value".into()),
+        };
+        let mail_entry = VaultPlainEntry {
+            id: "mail:acc-1".into(),
+            label: "运达".into(),
+            host: "mail.yunda-tec.com".into(),
+            username: "103955@yunda-tec.com".into(),
+            secret: credentials.encode().unwrap(),
+            source: Some("mail".into()),
+        };
+        let mail_text = vault_copy_text(&mail_entry);
+        assert!(mail_text.contains("名称：运达"));
+        assert!(mail_text.contains("主机：mail.yunda-tec.com"));
+        assert!(mail_text.contains("账号：103955@yunda-tec.com"));
+        assert!(mail_text.contains("密码：mail-auth-code"));
+        assert!(mail_text.contains("类型：邮箱账号"));
+        // 拷贝文本绝不能出现 JSON 结构或 OAuth 敏感字段
+        assert!(!mail_text.contains('{'));
+        assert!(!mail_text.contains("client-secret-value"));
+        assert!(!mail_text.contains("refresh-token-value"));
+
+        // 仅 OAuth2 授权（无密码）时给出明确说明
+        let oauth_only = VaultPlainEntry {
+            secret: MailCredentials {
+                password: None,
+                oauth_client_id: None,
+                oauth_client_secret: None,
+                oauth_refresh_token: Some("refresh-token-value".into()),
+            }
+            .encode()
+            .unwrap(),
+            ..mail_entry
+        };
+        assert!(vault_copy_text(&oauth_only).contains("密码：（OAuth2 授权，无固定密码）"));
+    }
+
+    #[test]
+    fn deleting_vault_entries_requires_unlocked_vault() {
+        let (root, paths) = temp_paths("vault_delete");
+        {
+            let mut initial = VaultStore::new(paths.vault_file.clone());
+            initial
+                .upsert_entry(
+                    VaultPlainEntry {
+                        id: "vault-del".into(),
+                        label: "待删除".into(),
+                        host: "10.0.0.9".into(),
+                        username: "root".into(),
+                        secret: "dummy-delete-secret".into(),
+                        source: None,
+                    },
+                    Some("test-master-pw"),
+                )
+                .unwrap();
+        }
+        let bootstrap_file = root.join("bootstrap.json");
+        let locked_session = VaultSession::open(&paths.vault_file, None);
+        assert!(locked_session.is_locked());
+        let state = AppState::new(
+            paths.clone(),
+            bootstrap_file.clone(),
+            NotesStore::open(&paths.notes_dir, &paths.db_file).unwrap(),
+            ClipboardDb::open(&paths.db_file).unwrap(),
+            MailDb::open(&paths.db_file).unwrap(),
+            locked_session,
+            HitRegionTracker::default(),
+            Vec::new(),
+        );
+        // 锁定状态下禁止删除，磁盘内容保持不变
+        assert!(state.delete_vault_entry_inner("vault-del").is_err());
+        assert!(paths.vault_file.exists());
+
+        state
+            .unlock_vault_inner(Some("test-master-pw".to_string()))
+            .unwrap();
+        assert!(state.delete_vault_entry_inner("vault-del").unwrap());
+        assert!(state.list_vault_entries_inner().unwrap().is_empty());
+        // 重复删除幂等返回 false
+        assert!(!state.delete_vault_entry_inner("vault-del").unwrap());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn editing_vault_entry_keeps_original_secret_and_source_when_blank() {
+        let (root, paths) = temp_paths("vault_edit");
+        let state = AppState::new(
+            paths.clone(),
+            root.join("bootstrap.json"),
+            NotesStore::open(&paths.notes_dir, &paths.db_file).unwrap(),
+            ClipboardDb::open(&paths.db_file).unwrap(),
+            MailDb::open(&paths.db_file).unwrap(),
+            VaultSession::open(&paths.vault_file, None),
+            HitRegionTracker::default(),
+            Vec::new(),
+        );
+        state
+            .unlock_vault_inner(Some("test-master-pw".to_string()))
+            .unwrap();
+        state
+            .upsert_vault_entry_inner(VaultPlainEntry {
+                id: "mail:acc-edit".into(),
+                label: "运达".into(),
+                host: "mail.yunda-tec.com".into(),
+                username: "me@example.com".into(),
+                secret: "original-secret".into(),
+                source: Some("mail".into()),
+            })
+            .unwrap();
+
+        // 只改名称、留空密钥与来源：密钥与来源都保持不变
+        state
+            .upsert_vault_entry_inner(VaultPlainEntry {
+                id: "mail:acc-edit".into(),
+                label: "运达（改名）".into(),
+                host: "mail.yunda-tec.com".into(),
+                username: "me@example.com".into(),
+                secret: String::new(),
+                source: None,
+            })
+            .unwrap();
+        let entry = state.reveal_vault_entry_inner("mail:acc-edit").unwrap();
+        assert_eq!(entry.label, "运达（改名）");
+        assert_eq!(entry.secret, "original-secret");
+        assert_eq!(entry.source.as_deref(), Some("mail"));
+
+        // 新建条目未指定来源时默认标记为手填
+        state
+            .upsert_vault_entry_inner(VaultPlainEntry {
+                id: "vault-new".into(),
+                label: "手填".into(),
+                host: String::new(),
+                username: String::new(),
+                secret: "s".into(),
+                source: None,
+            })
+            .unwrap();
+        assert_eq!(
+            state
+                .reveal_vault_entry_inner("vault-new")
+                .unwrap()
+                .source
+                .as_deref(),
+            Some("manual")
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn locked_vault_refuses_mail_credentials_but_allows_masked_metadata_query() {
+        let (root, paths) = temp_paths("mail_locked");
+        let account = MailAccountRow {
+            id: "mail-acc-a".to_string(),
+            provider: "qq".to_string(),
+            label: "QQ 个人".to_string(),
+            email: "acc-a@example.com".to_string(),
+            username: "acc-a@example.com".to_string(),
+            imap_host: "imap.qq.com".to_string(),
+            imap_port: 993,
+            tls_mode: "ssl".to_string(),
+            auth_type: "password".to_string(),
+            webmail_url: "https://mail.qq.com".to_string(),
+            color: "#12b7f5".to_string(),
+            enabled: true,
+            last_sync_at: None,
+            last_error: None,
+            sort_order: 0,
+        };
+        let credentials = MailCredentials {
+            password: Some("imap-auth-code-placeholder".to_string()),
+            ..Default::default()
+        };
+
+        // 锁定态保险箱：保存与读取凭据都必须被拒绝
+        let mut locked = VaultSession {
+            store: None,
+            locked_reason: Some("主密码错误或本地凭据无法验证".to_string()),
+        };
+        let write_err =
+            write_mail_credentials_to_vault(&mut locked, None, &account, &credentials).unwrap_err();
+        assert!(write_err.contains("锁定"));
+        assert!(read_mail_credentials_from_vault(&locked, "mail-acc-a").is_err());
+
+        // 锁定期间仍可查询已脱敏的本地元数据（不含任何凭据）
+        let db = MailDb::open(&paths.db_file).unwrap();
+        db.upsert_account(&account).unwrap();
+        let overview = db.query_overview(25).unwrap();
+        assert_eq!(overview.accounts.len(), 1);
+        assert_eq!(overview.accounts[0].label, "QQ 个人");
+        assert_eq!(overview.accounts[0].webmail_url, "https://mail.qq.com");
+        assert!(!format!("{:?}", overview.accounts[0]).contains("imap-auth-code-placeholder"));
+
+        // AppState 层同样拒绝在锁定态写入邮箱凭据
+        let state = AppState::new(
+            paths.clone(),
+            root.join("bootstrap.json"),
+            NotesStore::open(&paths.notes_dir, &paths.db_file).unwrap(),
+            ClipboardDb::open(&paths.db_file).unwrap(),
+            MailDb::open(&paths.db_file).unwrap(),
+            locked,
+            HitRegionTracker::default(),
+            Vec::new(),
+        );
+        let state_err = state
+            .save_mail_credentials(&account, &credentials)
+            .unwrap_err();
+        assert!(state_err.contains("锁定"));
+        assert!(state.read_mail_credentials_optional("mail-acc-a").is_err());
+
+        // 未锁定保险箱可正常加密写入并与磁盘往返读取
+        let mut unlocked = VaultSession {
+            store: Some(VaultStore::new(paths.vault_file.clone())),
+            locked_reason: None,
+        };
+        write_mail_credentials_to_vault(&mut unlocked, Some("master-pw"), &account, &credentials)
+            .unwrap();
+        let restored = read_mail_credentials_from_vault(&unlocked, "mail-acc-a")
+            .unwrap()
+            .expect("解锁后应能读取凭据");
+        assert_eq!(
+            restored.password.as_deref(),
+            Some("imap-auth-code-placeholder")
+        );
+
+        let store = unlocked.store.as_mut().unwrap();
+        assert!(store
+            .remove_entry("mail:mail-acc-a", Some("master-pw"))
+            .unwrap());
+        assert!(store.reveal_secret("mail:mail-acc-a").is_none());
+        assert!(!store
+            .remove_entry("mail:mail-acc-a", Some("master-pw"))
+            .unwrap());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn detects_stale_body_cache_with_unresolved_inline_images() {
+        let mut detail = MailMessageDetail {
+            account_id: "mail-acc-a".to_string(),
+            uid: 1,
+            subject: "主题".to_string(),
+            sender: "a@example.com".to_string(),
+            recipients: "b@example.com".to_string(),
+            date_display: "2026-12-02 10:00".to_string(),
+            seen: false,
+            body_text: None,
+            body_html: None,
+        };
+        // 完全未缓存 -> 需要拉取
+        assert!(mail_body_needs_refresh(&detail));
+
+        // 已缓存纯文本 -> 不需要拉取
+        detail.body_text = Some("正文".to_string());
+        assert!(!mail_body_needs_refresh(&detail));
+
+        // 已缓存但 HTML 仍含 cid: 内嵌图片引用 -> 旧版本缓存，需要重新拉取
+        detail.body_html = Some("<p>正文</p><img src=\"cid:logo1@local\">".to_string());
+        assert!(mail_body_needs_refresh(&detail));
+
+        // 已内联为 data URL -> 缓存可复用
+        detail.body_html = Some("<p>正文</p><img src=\"data:image/png;base64,AAAA\">".to_string());
+        assert!(!mail_body_needs_refresh(&detail));
+    }
+
+    #[test]
+    fn classifies_dropped_dirs_tools_and_files() {
+        let root = std::env::temp_dir().join(format!(
+            "tool_dock_drop_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub_dir = root.join("中转");
+        let exe_file = root.join("demo.exe");
+        let bat_file = root.join("run.bat");
+        let doc_file = root.join("readme.md");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(&exe_file, b"mz").unwrap();
+        fs::write(&bat_file, b"echo hi").unwrap();
+        fs::write(&doc_file, b"# hi").unwrap();
+
+        let items = classify_dropped_paths(vec![
+            sub_dir.to_string_lossy().to_string(),
+            exe_file.to_string_lossy().to_string(),
+            bat_file.to_string_lossy().to_string(),
+            doc_file.to_string_lossy().to_string(),
+        ]);
+
+        assert_eq!(items.len(), 4);
+        assert!(items[0].is_dir);
+        assert_eq!(items[0].kind, "folder");
+        assert_eq!(items[0].name, "中转");
+
+        assert!(!items[1].is_dir);
+        assert_eq!(items[1].kind, "tool");
+        assert_eq!(items[1].subtype.as_deref(), Some("exe"));
+
+        assert_eq!(items[2].kind, "tool");
+        assert_eq!(items[2].subtype.as_deref(), Some("script"));
+
+        assert_eq!(items[3].kind, "file");
+
+        fs::remove_dir_all(&root).ok();
+    }
+}

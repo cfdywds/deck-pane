@@ -1,0 +1,572 @@
+// 存储、插件、邮箱与 Win32 桌面双态引擎模块声明
+pub mod commands;
+pub mod mail;
+pub mod plugins;
+pub mod storage;
+pub mod win32;
+
+use crate::commands::AppState;
+use crate::commands::DockSettingsData;
+use crate::commands::VaultSession;
+use crate::plugins::loader::scan_plugins;
+use crate::storage::clipboard_db::ClipboardDb;
+use crate::storage::mail_db::MailDb;
+use crate::storage::notes::NotesStore;
+use crate::storage::paths::bootstrap_file_path;
+use crate::storage::paths::read_bootstrap_custom_dir;
+use crate::storage::paths::DataPaths;
+use crate::win32::desktop_layer::apply_click_through;
+use crate::win32::desktop_layer::configure_desktop_window;
+use crate::win32::desktop_layer::request_ensure_desktop_layer;
+use crate::win32::desktop_layer::start_hit_test_hook;
+use crate::win32::desktop_layer::DesktopLayerHandle;
+use crate::win32::desktop_layer::HitRegionTracker;
+use crate::win32::desktop_layer::HitTestHookHandle;
+use crate::win32::edge_handle::EdgeHandleWindow;
+use crate::win32::edge_handle::ScreenRect;
+use crate::win32::foreground_hook::start_foreground_watcher;
+use crate::win32::foreground_hook::ForegroundWatcherHandle;
+use crate::win32::hotkeys::start_hotkey_listener;
+use crate::win32::hotkeys::HotkeyAction;
+use crate::win32::hotkeys::HotkeyConfig;
+use crate::win32::hotkeys::HotkeyListenerHandle;
+use crate::win32::shell_ops;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::Mutex;
+use tauri::menu::CheckMenuItem;
+use tauri::menu::Menu;
+use tauri::menu::MenuItem;
+use tauri::menu::PredefinedMenuItem;
+use tauri::tray::MouseButton;
+use tauri::tray::MouseButtonState;
+use tauri::tray::TrayIconBuilder;
+use tauri::tray::TrayIconEvent;
+use tauri::AppHandle;
+use tauri::Emitter;
+use tauri::Manager;
+use tauri::PhysicalPosition;
+use tauri::PhysicalSize;
+use tauri::Position;
+use tauri::RunEvent;
+use tauri::Size;
+use tauri::WebviewWindow;
+use tauri::WindowEvent;
+
+/// 系统运行时 Win32 原生句柄托管容器（随应用生命周期存活并在退出时有序释放）
+#[derive(Default)]
+pub struct RuntimeHandles {
+    pub desktop_layer: Option<DesktopLayerHandle>,
+    pub hit_test_hook: Option<HitTestHookHandle>,
+    pub foreground_watcher: Option<ForegroundWatcherHandle>,
+    pub hotkey_listener: Option<HotkeyListenerHandle>,
+    pub edge_handle: Option<EdgeHandleWindow>,
+    pub autostart_menu_item: Option<CheckMenuItem<tauri::Wry>>,
+}
+
+impl RuntimeHandles {
+    /// 优雅停止全部后台监听线程与原生窗口句柄
+    pub fn shutdown(&mut self) {
+        if let Some(mut hit_hook) = self.hit_test_hook.take() {
+            hit_hook.stop();
+        }
+        if let Some(layer) = self.desktop_layer.take() {
+            layer.set_allow_hide(true);
+            layer.detach();
+        }
+        if let Some(mut watcher) = self.foreground_watcher.take() {
+            watcher.stop();
+        }
+        if let Some(mut hotkeys) = self.hotkey_listener.take() {
+            hotkeys.stop();
+        }
+        self.edge_handle.take();
+        self.autostart_menu_item.take();
+    }
+}
+
+/// 解析应用运行期数据目录与引导指针文件路径，并在开发环境下回退工作区 plugins 目录
+fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let bootstrap_file = bootstrap_file_path(&exe_dir);
+    let custom_root = read_bootstrap_custom_dir(&bootstrap_file);
+    let mut paths = DataPaths::resolve(custom_root.as_deref(), &exe_dir);
+    if !paths.plugins_dir.exists() {
+        if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+            let dev_plugins = workspace_root.join("plugins");
+            if dev_plugins.exists() {
+                paths.plugins_dir = dev_plugins;
+            }
+        }
+    }
+    paths
+        .ensure_dirs()
+        .map_err(|e| format!("初始化本地数据目录失败: {e}"))?;
+    Ok((paths, bootstrap_file))
+}
+
+/// 获取主显示器物理像素矩形区域（无法获取时回退至 1920x1080）
+fn resolve_primary_screen_rect(app: &AppHandle) -> ScreenRect {
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let pos = monitor.position();
+        let size = monitor.size();
+        return ScreenRect {
+            left: pos.x,
+            top: pos.y,
+            right: pos.x.saturating_add(size.width as i32),
+            bottom: pos.y.saturating_add(size.height as i32),
+        };
+    }
+    ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    }
+}
+
+/// 将桌面态窗口尺寸和位置对齐至主显示器工作区（避开任务栏区域）
+fn position_desktop_to_work_area(desktop_win: &WebviewWindow, app: &AppHandle) {
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let work_area = monitor.work_area();
+        let _ = desktop_win.set_position(Position::Physical(work_area.position));
+        let _ = desktop_win.set_size(Size::Physical(work_area.size));
+        return;
+    }
+
+    let fallback = resolve_primary_screen_rect(app);
+    let width = (fallback.right - fallback.left).max(1) as u32;
+    let height = (fallback.bottom - fallback.top).max(1) as u32;
+    let _ = desktop_win.set_position(Position::Physical(PhysicalPosition::new(
+        fallback.left,
+        fallback.top,
+    )));
+    let _ = desktop_win.set_size(Size::Physical(PhysicalSize::new(width, height)));
+}
+
+/// 启动全局快捷键监听线程并绑定应用事件派发
+fn spawn_app_hotkey_listener(
+    app: &AppHandle,
+    config: HotkeyConfig,
+) -> Result<(HotkeyListenerHandle, Vec<String>), String> {
+    let hk_app = app.clone();
+    start_hotkey_listener(config, move |action| match action {
+        HotkeyAction::ToggleDrawer => {
+            let _ = commands::toggle_drawer_window(&hk_app);
+        }
+        HotkeyAction::NewCard => {
+            let _ = hk_app.emit("hotkey:new-card", ());
+        }
+        HotkeyAction::QuickNote => {
+            let _ = hk_app.emit("hotkey:quick-note", ());
+        }
+        HotkeyAction::GlobalSearch => {
+            let _ = commands::show_drawer_window(&hk_app);
+            let _ = hk_app.emit("hotkey:global-search", ());
+        }
+    })
+}
+
+/// 在设置保存后热重载边缘触发位置、全局热键监听并同步托盘自启勾选状态
+pub fn apply_runtime_settings_reload(
+    app: &AppHandle,
+    settings: &DockSettingsData,
+    edge_changed: bool,
+    hotkeys_changed: bool,
+) -> Result<(), String> {
+    let Some(handles_state) = app.try_state::<Mutex<RuntimeHandles>>() else {
+        return Ok(());
+    };
+    let mut handles = handles_state
+        .lock()
+        .map_err(|_| "运行时句柄锁已损坏".to_string())?;
+
+    if let Some(autostart_item) = handles.autostart_menu_item.as_ref() {
+        let _ = autostart_item.set_checked(settings.autostart);
+    }
+
+    // 无条件热更新边缘防抖延迟与全屏免打扰开关，确保不更改停靠边时也能立即生效
+    if let Some(edge_win) = handles.edge_handle.as_ref() {
+        edge_win.update_runtime_options(settings.hover_debounce_ms, settings.fullscreen_quiet);
+    }
+
+    if edge_changed {
+        if let Some(edge_win) = handles.edge_handle.as_mut() {
+            let primary_rect = resolve_primary_screen_rect(app);
+            edge_win.update_position(primary_rect, settings.dock_edge);
+        }
+        if let Some(drawer) = app.get_webview_window("drawer") {
+            if drawer.is_visible().unwrap_or(false) {
+                commands::position_drawer_window(app, settings.dock_edge)?;
+            }
+        }
+    }
+
+    if hotkeys_changed {
+        if let Some(mut old_hotkeys) = handles.hotkey_listener.take() {
+            old_hotkeys.stop();
+        }
+        let (new_hotkeys, _failed) = spawn_app_hotkey_listener(app, settings.hotkeys.clone())?;
+        handles.hotkey_listener = Some(new_hotkeys);
+    }
+
+    Ok(())
+}
+
+/// 构建并挂载系统托盘菜单与交互事件，返回开机自启复选菜单项句柄
+fn setup_tray_icon(
+    app: &AppHandle,
+    initial_autostart: bool,
+) -> tauri::Result<CheckMenuItem<tauri::Wry>> {
+    let open_settings_item = MenuItem::with_id(
+        app,
+        "open_settings",
+        "打开设置与插件中心",
+        true,
+        None::<&str>,
+    )?;
+    let toggle_dual_item =
+        MenuItem::with_id(app, "toggle_dual_mode", "切换双态视图", true, None::<&str>)?;
+    let restore_icons_item = MenuItem::with_id(
+        app,
+        "restore_desktop_icons",
+        "一键还原系统桌面图标",
+        true,
+        None::<&str>,
+    )?;
+    let reload_plugins_item =
+        MenuItem::with_id(app, "reload_plugins", "重载本地插件", true, None::<&str>)?;
+    let backup_item = MenuItem::with_id(
+        app,
+        "backup_export_import",
+        "导出或导入备份",
+        true,
+        None::<&str>,
+    )?;
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        "toggle_autostart",
+        "开机自启",
+        true,
+        initial_autostart,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_settings_item,
+            &toggle_dual_item,
+            &restore_icons_item,
+            &reload_plugins_item,
+            &backup_item,
+            &autostart_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
+
+    let autostart_handle = autostart_item.clone();
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("Tool-Dock")
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "open_settings" => {
+                let _ = commands::show_settings_window(app);
+            }
+            "toggle_dual_mode" => {
+                let _ = commands::toggle_drawer_window(app);
+            }
+            "restore_desktop_icons" => {
+                let state = app.state::<AppState>();
+                let _ = shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, false);
+            }
+            "reload_plugins" => {
+                let state = app.state::<AppState>();
+                let _ = commands::reload_plugins_state(app, &state);
+            }
+            "backup_export_import" => {
+                let _ = commands::show_settings_window(app);
+                let _ = app.emit("ui:open-backup", ());
+            }
+            "toggle_autostart" => {
+                let state = app.state::<AppState>();
+                if let Ok(mut settings) = commands::load_settings_from_paths(&state.paths) {
+                    let next = !settings.autostart;
+                    if shell_ops::set_autostart_enabled(next).is_ok() {
+                        settings.autostart = next;
+                        let _ = commands::save_settings_to_paths(&state.paths, &settings);
+                        let _ = autostart_handle.set_checked(next);
+                        let _ = app.emit("state:settings-updated", &settings);
+                    }
+                }
+            }
+            "quit" => {
+                cleanup_on_exit(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = commands::toggle_drawer_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(autostart_item)
+}
+
+/// 应用退出前统一恢复桌面图标状态并释放全部 Win32 句柄
+fn cleanup_on_exit(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file);
+    }
+    if let Some(handles) = app.try_state::<Mutex<RuntimeHandles>>() {
+        if let Ok(mut guard) = handles.lock() {
+            guard.shutdown();
+        }
+    }
+}
+
+/// Tauri 2 应用核心入口
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let (paths, bootstrap_file) = resolve_runtime_paths()?;
+            let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
+            let _ = shell_ops::restore_desktop_icons_if_dirty(&icon_flag_file);
+
+            // 若首次运行尚未存在 cards.json，按实际主屏幕工作区逻辑尺寸直接落盘 14px 紧凑 Bento 引导卡
+            if let Ok(Some(monitor)) = app.primary_monitor() {
+                let wa = monitor.work_area();
+                let scale = monitor.scale_factor().max(1.0);
+                commands::seed_starter_cards_if_absent(
+                    &paths,
+                    wa.size.width as f64 / scale,
+                    wa.size.height as f64 / scale,
+                );
+            }
+
+            // 若存在启用中的桌面整理卡且开启了隐藏系统图标（或旧配置未显式关闭），启动时自动接管隐藏系统桌面图标
+            if let Ok(initial_cards) = commands::load_cards_from_paths(&paths) {
+                let should_hide_icons = initial_cards
+                    .as_array()
+                    .map(|list| {
+                        list.iter().any(|card| {
+                            let not_hidden = !card["hidden"].as_bool().unwrap_or(false);
+                            let is_organizer = card["kind"] == "plugin"
+                                && card["pluginTypeId"] == "desktop-organizer";
+                            let cfg = &card["pluginConfig"];
+                            let hide_enabled = cfg["hideSystemIcons"]
+                                .as_bool()
+                                .or_else(|| cfg["hideSystemDesktopIcons"].as_bool())
+                                .unwrap_or(true);
+                            not_hidden && is_organizer && hide_enabled
+                        })
+                    })
+                    .unwrap_or(false);
+                if should_hide_icons {
+                    let _ = shell_ops::set_desktop_icons_hidden(&icon_flag_file, true);
+                }
+            }
+
+            let settings = commands::load_settings_from_paths(&paths).unwrap_or_default();
+            let notes = NotesStore::open(&paths.notes_dir, &paths.db_file)?;
+            let clipboard = ClipboardDb::open(&paths.db_file)?;
+            let mail_db = MailDb::open(&paths.db_file)?;
+            let vault_session = VaultSession::open(&paths.vault_file, None);
+            let loaded_plugins = scan_plugins(&paths.plugins_dir);
+            let hit_tracker = HitRegionTracker::default();
+
+            let state = AppState::new(
+                paths,
+                bootstrap_file,
+                notes,
+                clipboard,
+                mail_db,
+                vault_session,
+                hit_tracker.clone(),
+                loaded_plugins,
+            );
+            app.manage(state);
+
+            let autostart_active = settings.autostart || shell_ops::is_autostart_enabled();
+            let autostart_menu_item = setup_tray_icon(app.handle(), autostart_active)?;
+
+            let mut handles = RuntimeHandles {
+                autostart_menu_item: Some(autostart_menu_item),
+                ..Default::default()
+            };
+            let desktop_active = Arc::new(AtomicBool::new(false));
+            let fg_hit_tracker = hit_tracker.clone();
+            #[allow(unused_mut)]
+            let mut desktop_hwnd_raw: isize = 0;
+
+            if let Some(desktop_win) = app.get_webview_window("desktop") {
+                position_desktop_to_work_area(&desktop_win, app.handle());
+                #[cfg(windows)]
+                if let Ok(hwnd) = desktop_win.hwnd() {
+                    desktop_hwnd_raw = hwnd.0 as isize;
+                    if let Ok(layer) = configure_desktop_window(desktop_hwnd_raw) {
+                        apply_click_through(desktop_hwnd_raw, true);
+                        handles.desktop_layer = Some(layer);
+                        if let Ok(hit_hook) = start_hit_test_hook(
+                            desktop_hwnd_raw,
+                            hit_tracker,
+                            Arc::clone(&desktop_active),
+                        ) {
+                            handles.hit_test_hook = Some(hit_hook);
+                        }
+                        let _ = desktop_win.show();
+                        request_ensure_desktop_layer(desktop_hwnd_raw);
+                    }
+                }
+            }
+
+            if let Some(drawer_win) = app.get_webview_window("drawer") {
+                let _ = commands::position_drawer_window(app.handle(), settings.dock_edge);
+                commands::set_drawer_suspended(&drawer_win, true);
+            }
+
+            let fg_app = app.handle().clone();
+            let fg_desktop_active = Arc::clone(&desktop_active);
+            if let Ok(watcher) = start_foreground_watcher(desktop_hwnd_raw, move |is_desktop| {
+                fg_desktop_active.store(is_desktop, Ordering::Release);
+                // 统一唤醒单一穿透同步线程按实时光标与遮挡状况校准 WS_EX_TRANSPARENT，避免跨线程状态脱节
+                fg_hit_tracker.notify_sync();
+                if desktop_hwnd_raw != 0 {
+                    request_ensure_desktop_layer(desktop_hwnd_raw);
+                    if is_desktop {
+                        // Win+D 切换桌面时系统可能异步抬升 WorkerW，80ms 后二次校准层级
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(80));
+                            request_ensure_desktop_layer(desktop_hwnd_raw);
+                        });
+                    }
+                }
+                let _ = fg_app.emit("dual-mode:foreground-changed", is_desktop);
+            }) {
+                handles.foreground_watcher = Some(watcher);
+            }
+
+            let edge_app = app.handle().clone();
+            let edge_desktop_active = Arc::clone(&desktop_active);
+            let primary_rect = resolve_primary_screen_rect(app.handle());
+            if let Ok(edge_win) = EdgeHandleWindow::spawn(
+                primary_rect,
+                settings.dock_edge,
+                Arc::clone(&desktop_active),
+                settings.hover_debounce_ms,
+                settings.fullscreen_quiet,
+                move || {
+                    // 桌面壁纸态激活期间边缘触发条休眠，避免触发抽屉
+                    if edge_desktop_active.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let _ = commands::show_drawer_window(&edge_app);
+                    let _ = edge_app.emit("dual-mode:edge-triggered", ());
+                },
+            ) {
+                handles.edge_handle = Some(edge_win);
+            }
+
+            if let Ok((hk_handle, _failed)) =
+                spawn_app_hotkey_listener(app.handle(), settings.hotkeys)
+            {
+                handles.hotkey_listener = Some(hk_handle);
+            }
+
+            app.manage(Mutex::new(handles));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let label = window.label();
+                if label == "drawer" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if let Some(drawer) = window.app_handle().get_webview_window("drawer") {
+                        commands::set_drawer_suspended(&drawer, true);
+                    }
+                }
+                // settings 窗口直接允许关闭并销毁释放独立 WebView2 进程，下次打开时按需重建
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::load_cards,
+            commands::save_cards,
+            commands::load_settings,
+            commands::save_settings,
+            commands::list_plugins,
+            commands::reload_plugins,
+            commands::save_note,
+            commands::read_note,
+            commands::list_notes,
+            commands::search_notes,
+            commands::unlock_vault,
+            commands::list_vault_entries,
+            commands::upsert_vault_entry,
+            commands::delete_vault_entry,
+            commands::copy_vault_secret,
+            commands::copy_vault_secret_and_schedule_clear,
+            commands::launch_tool,
+            commands::open_folder_or_terminal,
+            commands::fetch_url_metadata,
+            commands::set_desktop_icons_hidden,
+            commands::restore_desktop_icons_if_dirty,
+            commands::update_desktop_hit_rects,
+            commands::toggle_drawer,
+            commands::hide_drawer,
+            commands::get_adjacent_edges,
+            commands::open_settings_window,
+            commands::read_wallpaper_info,
+            commands::query_clipboard_history,
+            commands::toggle_clipboard_pin,
+            commands::insert_clipboard_entry,
+            commands::sync_system_clipboard,
+            commands::write_system_clipboard,
+            commands::get_system_stats,
+            commands::list_desktop_shortcuts,
+            commands::classify_dropped_paths,
+            commands::run_quick_command,
+            commands::read_plugin_entry,
+            commands::list_mail_accounts,
+            commands::upsert_mail_account,
+            commands::delete_mail_account,
+            commands::test_mail_connection,
+            commands::start_gmail_oauth,
+            commands::sync_mail_accounts,
+            commands::query_mail_overview,
+            commands::read_mail_detail,
+            commands::set_mail_seen,
+            commands::open_external_url,
+        ])
+        .build(tauri::generate_context!())
+        .expect("构建 Tauri 应用时发生错误");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            cleanup_on_exit(app_handle);
+        }
+    });
+}
