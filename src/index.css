@@ -153,3 +153,15 @@
   border-width: 0 2px 2px 0;
   transform: rotate(42deg);
 }
+/* 原生日期/时间控件跟随主题明暗（WebView2 默认会给一块白色原生控件） */
+:root[data-td-scheme="dark"] input[type="date"],
+:root[data-td-scheme="dark"] input[type="time"],
+:root[data-td-scheme="dark"] input[type="datetime-local"] {
+  color-scheme: dark;
+}
+
+:root[data-td-scheme="light"] input[type="date"],
+:root[data-td-scheme="light"] input[type="time"],
+:root[data-td-scheme="light"] input[type="datetime-local"] {
+  color-scheme: light;
+}

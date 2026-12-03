@@ -21,7 +21,7 @@ import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
-import { RecurrenceEditor } from "./TodoCardParts";
+import { RecurrenceEditor, ReminderTimeField } from "./TodoCardParts";
 
 const BUILTIN_NATIVE_TYPES = new Set<string>([
   "desktop-organizer",
@@ -323,13 +323,6 @@ function todayStamp(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-/** RFC3339 → datetime-local 需要的本地「YYYY-MM-DDTHH:mm」 */
-function toLocalInputValue(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
 
 /** 本地当天零点的毫秒时间戳 */
 function startOfDay(date: Date): number {
@@ -575,27 +568,13 @@ function TodoListNativeCard({
                     {item.recurrence?.human ?? "周期"}
                   </span>
                 ) : (
-                  <input
-                    type="datetime-local"
-                    data-testid={`todo-remind-${item.id}`}
-                    title="设置提醒时间"
-                    value={item.remindAt ? toLocalInputValue(item.remindAt) : ""}
-                    onChange={(e) => {
-                      const raw = e.target.value;
+                  <ReminderTimeField
+                    value={item.remindAt}
+                    onChange={(iso) =>
                       updateTodos(
-                        todos.map((t) =>
-                          t.id === item.id
-                            ? {
-                                ...t,
-                                remindAt: raw
-                                  ? new Date(raw).toISOString()
-                                  : undefined,
-                              }
-                            : t,
-                        ),
-                      );
-                    }}
-                    className="w-[118px] shrink-0 rounded-md px-1 py-0.5 text-[9px] td-input-surface border td-border-soft text-[var(--td-text-primary)]"
+                        todos.map((t) => (t.id === item.id ? { ...t, remindAt: iso } : t)),
+                      )
+                    }
                   />
                 )}
                 <button

@@ -148,3 +148,128 @@ function formatNextFire(iso: string | null): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+/** 把 ISO 时间显示成「今天 09:00 / 明天 09:00 / 8/12 09:00」 */
+export function formatRemindLabel(iso?: string): string {
+  if (!iso) {
+    return "设置提醒";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "设置提醒";
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const today = new Date();
+  const tomorrow = new Date(today.getTime() + 86_400_000);
+  if (date.toDateString() === today.toDateString()) {
+    return `今天 ${clock}`;
+  }
+  if (date.toDateString() === tomorrow.toDateString()) {
+    return `明天 ${clock}`;
+  }
+  return `${date.getMonth() + 1}/${date.getDate()} ${clock}`;
+}
+
+/**
+ * 提醒时间控件：折叠态是一枚小胶囊，展开后是主题化的日期 + 时间输入。
+ *
+ * 不用原生 datetime-local 直接外露：它的占位文案（yyyy/mm/日 --:--）既不美观、
+ * 宽度也压不住；这里只在外层胶囊被点开时才渲染原生控件，并通过
+ * `data-td-scheme` 让它跟随主题明暗。
+ */
+export function ReminderTimeField({
+  value,
+  onChange,
+}: {
+  value?: string;
+  onChange: (iso?: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("09:00");
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const base = value ? new Date(value) : new Date(Date.now() + 3_600_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    setDate(`${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`);
+    setTime(`${pad(base.getHours())}:${pad(base.getMinutes())}`);
+  }, [open, value]);
+
+  const commit = (nextDate: string, nextTime: string) => {
+    if (!nextDate) {
+      onChange(undefined);
+      return;
+    }
+    const parsed = new Date(`${nextDate}T${nextTime || "09:00"}`);
+    if (Number.isNaN(parsed.getTime())) {
+      return;
+    }
+    onChange(parsed.toISOString());
+  };
+
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        data-testid="reminder-chip"
+        title="设置提醒时间"
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex max-w-[88px] items-center gap-0.5 rounded-md border td-border-soft px-1.5 py-0.5 text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+      >
+        <span aria-hidden>⏰</span>
+        <span className="truncate">{formatRemindLabel(value)}</span>
+      </button>
+      {open && (
+        <div
+          data-hit-region="modal"
+          className="absolute right-0 top-full z-30 mt-1 flex flex-col gap-1 rounded-lg border td-border-soft p-1.5 td-surface shadow-lg"
+        >
+          <div className="flex items-center gap-1">
+            <input
+              type="date"
+              data-testid="reminder-date-input"
+              value={date}
+              onChange={(e) => {
+                setDate(e.target.value);
+                commit(e.target.value, time);
+              }}
+              className="w-[104px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+            />
+            <input
+              type="time"
+              data-testid="reminder-time-input"
+              value={time}
+              onChange={(e) => {
+                setTime(e.target.value);
+                commit(date, e.target.value);
+              }}
+              className="w-[62px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onChange(undefined);
+                setOpen(false);
+              }}
+              className="rounded-md px-1.5 py-0.5 text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+            >
+              清除
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="rounded-md px-1.5 py-0.5 text-[9px] font-medium text-white bg-[var(--td-accent)]"
+            >
+              完成
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

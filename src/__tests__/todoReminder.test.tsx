@@ -81,6 +81,31 @@ describe("待办卡提醒", () => {
     expect(screen.getByText(/每天 09:00/)).toBeInTheDocument();
   });
 
+  it("提醒时间用主题化胶囊而不是原生控件外露", () => {
+    const onUpdateCard = vi.fn();
+    render(
+      <BuiltinPluginCard
+        card={card([{ id: "a", text: "明天交材料", kind: "once" }])}
+        plugin={plugin}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("reminder-chip")).toHaveTextContent("设置提醒");
+    expect(screen.queryByTestId("reminder-date-input")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("reminder-chip"));
+    fireEvent.change(screen.getByTestId("reminder-date-input"), {
+      target: { value: "2026-12-04" },
+    });
+
+    expect(onUpdateCard).toHaveBeenCalledTimes(1);
+    const nextCard = onUpdateCard.mock.calls[0][0];
+    expect(nextCard.pluginConfig.todos[0].remindAt).toBeTruthy();
+  });
+
   it("自然语言未确认前不写入卡片", async () => {
     const onUpdateCard = vi.fn();
     render(

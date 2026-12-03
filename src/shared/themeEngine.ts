@@ -252,6 +252,22 @@ export function sanitizeThemeCss(cssText: string): string {
 /**
  * 将主题 token 映射与净化后的 CSS 注入目标文档
  */
+/** 由 --td-text-primary 亮度推断明暗主题：浅色文字用于深色主题 */
+export function schemeFromTokens(tokens: Record<string, string>): "light" | "dark" {
+  const raw = (tokens["--td-text-primary"] ?? "#0f172a").trim().replace("#", "");
+  if (raw.length < 6) {
+    return "light";
+  }
+  const r = Number.parseInt(raw.slice(0, 2), 16);
+  const g = Number.parseInt(raw.slice(2, 4), 16);
+  const b = Number.parseInt(raw.slice(4, 6), 16);
+  if ([r, g, b].some((value) => Number.isNaN(value))) {
+    return "light";
+  }
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return luminance > 0.5 ? "dark" : "light";
+}
+
 export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
@@ -260,6 +276,8 @@ export function applyThemeTokens(
 ): void {
   const rootStyle = doc.documentElement.style;
   const normalized = normalizeSurfaceTokens(tokens);
+  // 原生控件（日期/时间选择器）跟随主题明暗，避免深色卡片里冒出白色控件
+  doc.documentElement.dataset.tdScheme = schemeFromTokens(normalized);
   for (const [key, value] of Object.entries(normalized)) {
     if (key.startsWith("--td-")) {
       rootStyle.setProperty(key, value);
