@@ -1325,7 +1325,7 @@ export function MailCard({
         }
       >
         <div className="space-y-2">
-          {errorTip && (
+          {errorTip && !privacy.locked && (
             <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px] break-words">
               {errorTip}
             </div>

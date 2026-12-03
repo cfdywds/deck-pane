@@ -124,8 +124,10 @@ function clockFromCron(expr: string): string {
   if (parts.length < 2) {
     return "09:00";
   }
-  const minute = Number(parts[0]);
-  const hour = Number(parts[1]);
+  // 兼容带秒位的 6/7 字段写法：秒 分 时 日 月 周
+  const hasSeconds = parts.length >= 6;
+  const minute = Number(hasSeconds ? parts[1] : parts[0]);
+  const hour = Number(hasSeconds ? parts[2] : parts[1]);
   if (Number.isNaN(minute) || Number.isNaN(hour)) {
     return "09:00";
   }

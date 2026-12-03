@@ -374,7 +374,13 @@ function TodoListNativeCard({
     });
   };
 
-  const today = todayStamp();
+  // 每分钟重渲染一次：跨零点后「今天已完成」能自动恢复
+  const [dayTick, setDayTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setDayTick((n) => n + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const today = useMemo(() => todayStamp(), [dayTick]);
   const onceItems = todos.filter((t) => (t.kind ?? "once") === "once");
   const recurringItems = todos.filter((t) => t.kind === "recurring");
   const scoped = tab === "once" ? onceItems : recurringItems;
