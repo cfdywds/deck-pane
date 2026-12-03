@@ -158,19 +158,19 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
       data-testid="add-entry-backdrop"
       data-hit-region="modal"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center td-backdrop backdrop-blur-[2px]"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="w-80 rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
+        className="w-80 rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold">添加桌面条目</h3>
           <button
             type="button"
             onClick={onClose}
-            className="w-6 h-6 rounded-lg hover:bg-black/10 text-xs"
+            className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs"
           >
             ×
           </button>
@@ -185,7 +185,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
               className={`py-1.5 rounded-lg text-[11px] font-medium transition ${
                 entryType === opt.value
                   ? "bg-[var(--td-accent)] text-white"
-                  : "bg-black/5 hover:bg-black/10"
+                  : "td-surface-hover hover:td-surface-hover"
               }`}
             >
               {opt.label}
@@ -200,7 +200,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="例如：Postman / 项目目录 / 内网文档"
-            className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+            className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
           />
         </label>
 
@@ -216,7 +216,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                 value={targetPath}
                 onChange={(e) => setTargetPath(e.target.value)}
                 placeholder="D:\Tools\app.exe 或 scripts\sync.ps1"
-                className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+                className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
               />
             </label>
             <div className="grid grid-cols-2 gap-2">
@@ -229,7 +229,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                   onChange={(e) =>
                     setSubtype(e.target.value as "exe" | "script" | "web")
                   }
-                  className="w-full rounded-lg px-2 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+                  className="w-full rounded-lg px-2 py-1.5 border td-border-soft td-input-surface text-slate-900"
                 >
                   <option value="exe">EXE</option>
                   <option value="script">SCRIPT</option>
@@ -245,7 +245,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                   value={args}
                   onChange={(e) => setArgs(e.target.value)}
                   placeholder="--port 8080"
-                  className="w-full rounded-lg px-2 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+                  className="w-full rounded-lg px-2 py-1.5 border td-border-soft td-input-surface text-slate-900"
                 />
               </label>
             </div>
@@ -276,7 +276,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                   ? "D:\\Projects\\tool-dock"
                   : "D:\\Docs\\notes.pdf"
               }
-              className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
             />
           </label>
         )}
@@ -293,13 +293,13 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://example.com"
-                className="flex-1 rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+                className="flex-1 rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
               />
               <button
                 type="button"
                 disabled={fetchingMeta}
                 onClick={handleFetchUrlMeta}
-                className="px-2.5 py-1.5 rounded-lg bg-black/10 hover:bg-black/15 text-[11px] shrink-0"
+                className="px-2.5 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[11px] shrink-0"
               >
                 {fetchingMeta ? "抓取中..." : "抓标题"}
               </button>
@@ -319,7 +319,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
               required
               value={vaultId}
               onChange={(e) => setVaultId(e.target.value)}
-              className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
             >
               <option value="">请选择已保存的保险箱条目</option>
               {vaultEntries.map((entry) => (
@@ -350,7 +350,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
             value={subtitle}
             onChange={(e) => setSubtitle(e.target.value)}
             placeholder="例如：192.168.1.108 或常用说明"
-            className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+            className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
           />
         </label>
 
@@ -358,7 +358,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 rounded-lg bg-black/10 hover:bg-black/15"
+            className="px-3 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover"
           >
             取消
           </button>

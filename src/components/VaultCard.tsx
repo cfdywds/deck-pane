@@ -310,7 +310,7 @@ export function VaultCard({
               setDraftSecret("");
               setAddingOpen((prev) => !prev);
             }}
-            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
             +
           </button>
@@ -327,7 +327,7 @@ export function VaultCard({
         {locked ? (
           <form
             onSubmit={handleUnlock}
-            className="rounded-xl p-3 bg-[var(--td-item-bg)] border border-white/25 space-y-2"
+            className="rounded-xl p-3 td-surface-item border td-border-soft space-y-2"
           >
             <div className="flex items-center gap-1.5 text-xs font-semibold">
               <span>🔒</span>
@@ -343,7 +343,7 @@ export function VaultCard({
               value={masterInput}
               onChange={(e) => setMasterInput(e.target.value)}
               placeholder="输入主密码（未设置可留空直接解锁）"
-              className="w-full rounded-lg px-2.5 py-1.5 text-xs border border-black/10 bg-white/75 text-slate-900"
+              className="w-full rounded-lg px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-slate-900"
             />
             <button
               type="submit"
@@ -357,7 +357,7 @@ export function VaultCard({
             {(addingOpen || editingId !== null) && (
               <form
                 onSubmit={handleAddSubmit}
-                className="rounded-xl p-2.5 bg-[var(--td-item-bg)] border border-white/25 space-y-1.5 text-xs"
+                className="rounded-xl p-2.5 td-surface-item border td-border-soft space-y-1.5 text-xs"
               >
                 <div className="text-[10px] font-medium text-[var(--td-text-muted)]">
                   {editingId ? "编辑凭据（密钥留空表示保持不变）" : "新增凭据"}
@@ -368,21 +368,21 @@ export function VaultCard({
                   value={draftLabel}
                   onChange={(e) => setDraftLabel(e.target.value)}
                   placeholder="名称（例如：Prod-HK-01）"
-                  className="w-full rounded-lg px-2 py-1 border border-black/10 bg-white/75 text-slate-900"
+                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
                 />
                 <input
                   type="text"
                   value={draftHost}
                   onChange={(e) => setDraftHost(e.target.value)}
                   placeholder="主机 / 地址（可选）"
-                  className="w-full rounded-lg px-2 py-1 border border-black/10 bg-white/75 text-slate-900"
+                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
                 />
                 <input
                   type="text"
                   value={draftUser}
                   onChange={(e) => setDraftUser(e.target.value)}
                   placeholder="用户名（可选）"
-                  className="w-full rounded-lg px-2 py-1 border border-black/10 bg-white/75 text-slate-900"
+                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
                 />
                 <input
                   type="password"
@@ -394,14 +394,14 @@ export function VaultCard({
                       ? "留空保留原密钥，填写则覆盖"
                       : "密钥 / 密码（加密落盘）"
                   }
-                  className="w-full rounded-lg px-2 py-1 border border-black/10 bg-white/75 text-slate-900"
+                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
                 />
                 <div className="flex justify-end gap-1.5 pt-0.5">
                   <button
                     type="button"
                     data-testid="vault-form-cancel"
                     onClick={resetForm}
-                    className="px-2 py-1 rounded-md bg-black/10 text-[10px]"
+                    className="px-2 py-1 rounded-md td-surface-hover text-[10px]"
                   >
                     取消
                   </button>
@@ -428,7 +428,7 @@ export function VaultCard({
                 return (
                   <div
                     key={entry.id}
-                    className="group relative rounded-xl bg-[var(--td-item-bg)] border border-white/25 overflow-hidden"
+                    className="group relative rounded-xl td-surface-item border td-border-soft overflow-hidden"
                   >
                     <div className="flex items-center">
                       <button
@@ -487,7 +487,7 @@ export function VaultCard({
                               aria-label="编辑凭据"
                               title="编辑凭据"
                               onClick={() => handleStartEdit(entry)}
-                              className="w-6 h-6 grid place-items-center rounded-md text-[var(--td-text-muted)] hover:bg-black/10 hover:text-[var(--td-text-primary)]"
+                              className="w-6 h-6 grid place-items-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
                             >
                               {EDIT_ICON}
                             </button>
@@ -518,7 +518,7 @@ export function VaultCard({
                           <button
                             type="button"
                             onClick={() => setPendingDeleteId(null)}
-                            className="px-1.5 py-0.5 rounded-md bg-black/10"
+                            className="px-1.5 py-0.5 rounded-md td-surface-hover"
                           >
                             取消
                           </button>

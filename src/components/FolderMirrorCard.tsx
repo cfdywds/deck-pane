@@ -103,7 +103,7 @@ export function FolderMirrorCard({
             e.stopPropagation();
             setEditingPath((prev) => !prev);
           }}
-          className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+          className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
         >
           ✎
         </button>
@@ -111,7 +111,7 @@ export function FolderMirrorCard({
     >
       <div className="space-y-2.5">
         {editingPath ? (
-          <div className="space-y-1.5 rounded-xl p-2.5 bg-[var(--td-item-bg)] border border-white/25">
+          <div className="space-y-1.5 rounded-xl p-2.5 td-surface-item border td-border-soft">
             <div className="text-[10px] text-[var(--td-text-muted)]">
               绑定本地文件夹路径
             </div>
@@ -125,7 +125,7 @@ export function FolderMirrorCard({
                 }
               }}
               placeholder="例如：D:\\Projects\\tool-dock"
-              className="w-full rounded-lg px-2 py-1 text-xs border border-black/10 bg-white/75 text-slate-900"
+              className="w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-slate-900"
             />
             <div className="flex justify-end gap-1.5">
               {card.mirrorFolderPath && (
@@ -135,7 +135,7 @@ export function FolderMirrorCard({
                     setPathDraft(card.mirrorFolderPath ?? "");
                     setEditingPath(false);
                   }}
-                  className="px-2 py-1 rounded-md bg-black/10 text-[10px]"
+                  className="px-2 py-1 rounded-md td-surface-hover text-[10px]"
                 >
                   取消
                 </button>
@@ -150,7 +150,7 @@ export function FolderMirrorCard({
             </div>
           </div>
         ) : (
-          <div className="rounded-xl p-2.5 bg-[var(--td-item-bg)] border border-white/25 space-y-2">
+          <div className="rounded-xl p-2.5 td-surface-item border td-border-soft space-y-2">
             <div className="flex items-start gap-2">
               <span className="text-amber-500 text-sm shrink-0">📁</span>
               <div className="min-w-0 flex-1">
@@ -167,7 +167,7 @@ export function FolderMirrorCard({
                   card.mirrorFolderPath &&
                   openFolderOrTerminal(card.mirrorFolderPath, false)
                 }
-                className="px-2 py-1.5 rounded-lg bg-black/5 hover:bg-black/10 text-[11px] font-medium text-[var(--td-text-primary)]"
+                className="px-2 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[11px] font-medium text-[var(--td-text-primary)]"
               >
                 打开文件夹
               </button>
@@ -177,7 +177,7 @@ export function FolderMirrorCard({
                   card.mirrorFolderPath &&
                   openFolderOrTerminal(card.mirrorFolderPath, true)
                 }
-                className="px-2 py-1.5 rounded-lg bg-black/5 hover:bg-black/10 text-[11px] font-mono text-[var(--td-text-primary)]"
+                className="px-2 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[11px] font-mono text-[var(--td-text-primary)]"
               >
                 &gt;_ 在终端打开
               </button>

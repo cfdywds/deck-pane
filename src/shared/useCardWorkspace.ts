@@ -398,8 +398,10 @@ export function useCardWorkspace({
   }, [availableThemes, settings.themeId]);
 
   useEffect(() => {
-    applyThemeTokens(document, activeTheme.tokens, activeTheme.css);
-  }, [activeTheme]);
+    applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {
+      alpha: settings.cardOpacity,
+    });
+  }, [activeTheme, settings.cardOpacity]);
 
   const handleUpdateCard = useCallback((nextCard: CardInstance) => {
     setCards((prev) => {

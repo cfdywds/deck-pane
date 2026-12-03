@@ -279,7 +279,7 @@ export function ContainerCard({
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDrop}
           className={`min-h-full space-y-1.5 rounded-xl transition ${
-            dragOver ? "ring-2 ring-[var(--td-accent)] bg-white/20 p-1" : ""
+            dragOver ? "ring-2 ring-[var(--td-accent)] td-surface-item p-1" : ""
           }`}
         >
           {statusNotice && (
@@ -289,7 +289,7 @@ export function ContainerCard({
           )}
 
           {card.items.length === 0 ? (
-            <div className="h-32 flex flex-col items-center justify-center text-center px-3 text-[11px] text-[var(--td-text-muted)] border border-dashed border-black/10 rounded-xl">
+            <div className="h-32 flex flex-col items-center justify-center text-center px-3 text-[11px] text-[var(--td-text-muted)] border border-dashed td-border-soft rounded-xl">
               <span>暂无条目</span>
               <span className="text-[10px] mt-1">
                 拖拽文件、目录或网址到此处，或悬停标题栏点击 + 添加

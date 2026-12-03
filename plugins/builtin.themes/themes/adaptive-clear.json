@@ -5,5 +5,4 @@
   "--td-text-primary": "#0f172a",
   "--td-text-muted": "#334155",
   "--td-item-bg": "rgba(255, 255, 255, 0.34)",
-  "--td-accent": "#2563eb"
-}
+  "--td-accent": "#2563eb","--td-scrim-rgb":"15 23 42","--td-scrim-base-alpha":"0.1"}

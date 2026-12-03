@@ -205,7 +205,7 @@ export function NotesCard({
                 body: "",
               });
             }}
-            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
             ✎
           </button>
@@ -224,7 +224,7 @@ export function NotesCard({
             onChange={(e) => setQuickText(e.target.value)}
             onKeyDown={handleQuickCreate}
             placeholder="快速记一条，按 Enter 保存..."
-            className="w-full rounded-xl px-2.5 py-1.5 text-xs border border-white/30 bg-white/65 text-slate-900 placeholder:text-slate-500 outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
+            className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-slate-900 placeholder:text-slate-500 outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
           />
 
           <input
@@ -232,7 +232,7 @@ export function NotesCard({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索随笔..."
-            className="w-full rounded-lg px-2 py-1 text-[11px] border border-black/10 bg-white/45 text-slate-900 placeholder:text-slate-500 outline-none"
+            className="w-full rounded-lg px-2 py-1 text-[11px] border td-border-soft td-surface-item text-slate-900 placeholder:text-slate-500 outline-none"
           />
 
           {notes.length === 0 ? (
@@ -247,7 +247,7 @@ export function NotesCard({
                   type="button"
                   disabled={loadingNoteId === note.id}
                   onClick={() => void handleOpenNote(note)}
-                  className="w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 bg-[var(--td-item-bg)] hover:brightness-105 border border-white/25 transition disabled:opacity-60"
+                  className="w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 td-surface-item hover:brightness-105 border td-border-soft transition disabled:opacity-60"
                 >
                   <span className="w-1 h-6 rounded-full bg-violet-500 shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">
@@ -269,19 +269,19 @@ export function NotesCard({
         <div
           data-hit-region="modal"
           onClick={() => setEditingNote(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveModalNote}
-            className="w-full max-w-md rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
+            className="w-full max-w-md rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">编辑 Markdown 随笔</h3>
               <button
                 type="button"
                 onClick={() => setEditingNote(null)}
-                className="w-6 h-6 rounded-lg hover:bg-black/10"
+                className="w-6 h-6 rounded-lg hover:td-surface-hover"
               >
                 ×
               </button>
@@ -300,7 +300,7 @@ export function NotesCard({
                 setEditingNote({ ...editingNote, title: e.target.value })
               }
               placeholder="随笔标题"
-              className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
             />
 
             <input
@@ -310,7 +310,7 @@ export function NotesCard({
                 setEditingNote({ ...editingNote, tagsText: e.target.value })
               }
               placeholder="标签（逗号分隔，例如：运维, 备忘）"
-              className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900"
+              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"
             />
 
             <textarea
@@ -320,14 +320,14 @@ export function NotesCard({
                 setEditingNote({ ...editingNote, body: e.target.value })
               }
               placeholder="支持 Markdown 正文..."
-              className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/75 text-slate-900 font-mono text-[11px]"
+              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900 font-mono text-[11px]"
             />
 
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEditingNote(null)}
-                className="px-3 py-1.5 rounded-lg bg-black/10"
+                className="px-3 py-1.5 rounded-lg td-surface-hover"
               >
                 取消
               </button>

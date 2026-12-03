@@ -133,11 +133,11 @@ interface MailDetailState {
 
 /** 输入框与按钮的统一样式（沿用既有主题变量，不引入毛玻璃重特效） */
 const INPUT_CLASS =
-  "w-full rounded-lg px-2 py-1 text-xs border border-black/10 bg-white/75 text-slate-900 outline-none";
+  "w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-slate-900 outline-none";
 const HEADER_BUTTON_CLASS =
-  "h-6 min-w-6 px-1.5 rounded-lg flex items-center justify-center text-[10px] bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)] disabled:opacity-60";
+  "h-6 min-w-6 px-1.5 rounded-lg flex items-center justify-center text-[10px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)] disabled:opacity-60";
 const SMALL_BUTTON_CLASS =
-  "px-2 py-1 rounded-md bg-black/10 text-[10px] font-medium text-[var(--td-text-primary)] hover:bg-black/15 disabled:opacity-60";
+  "px-2 py-1 rounded-md td-surface-hover text-[10px] font-medium text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-60";
 const PRIMARY_BUTTON_CLASS =
   "px-2 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px] font-medium hover:brightness-110 disabled:opacity-60";
 
@@ -425,7 +425,7 @@ function applySeenToOverview(
 function tabClass(active: boolean): string {
   return active
     ? "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium bg-[var(--td-accent)] text-white"
-    : "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium bg-black/5 text-[var(--td-text-primary)] hover:bg-black/10";
+    : "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium td-surface-hover text-[var(--td-text-primary)] hover:td-surface-hover";
 }
 
 /* ========================= 组件 Props ========================= */
@@ -990,7 +990,7 @@ export function MailCard({
         type="button"
         data-testid={`mail-item-${message.accountId}-${message.uid}`}
         onClick={() => void handleOpenDetail(message)}
-        className="w-full text-left rounded-xl px-2.5 py-2 bg-[var(--td-item-bg)] hover:brightness-105 border border-white/25 transition"
+        className="w-full text-left rounded-xl px-2.5 py-2 td-surface-item hover:brightness-105 border td-border-soft transition"
       >
         <div className="flex items-start gap-1.5">
           <span
@@ -1090,9 +1090,9 @@ export function MailCard({
           <div
             key={account.id}
             data-testid={`mail-group-${account.id}`}
-            className="rounded-xl border border-white/25 bg-[var(--td-item-bg)] overflow-hidden"
+            className="rounded-xl border td-border-soft td-surface-item overflow-hidden"
           >
-            <div className="flex items-center gap-1 px-1.5 py-1 bg-black/5">
+            <div className="flex items-center gap-1 px-1.5 py-1 td-surface-hover">
               <button
                 type="button"
                 onClick={() => toggleGroup(account.id)}
@@ -1130,7 +1130,7 @@ export function MailCard({
                   event.stopPropagation();
                   void handleOpenWebmail(account);
                 }}
-                className="w-5 h-5 rounded-md hover:bg-black/10 text-[10px] shrink-0 text-[var(--td-text-primary)]"
+                className="w-5 h-5 rounded-md hover:td-surface-hover text-[10px] shrink-0 text-[var(--td-text-primary)]"
               >
                 ↗
               </button>
@@ -1202,7 +1202,7 @@ export function MailCard({
             setFormTip(null);
             setSettingsOpen(true);
           }}
-          className="w-full rounded-xl px-3 py-6 border border-dashed border-[var(--td-card-border)] bg-[var(--td-item-bg)] text-center space-y-1 hover:brightness-105 transition"
+          className="w-full rounded-xl px-3 py-6 border border-dashed td-border-soft td-surface-item text-center space-y-1 hover:brightness-105 transition"
         >
           <div className="text-xs font-semibold text-[var(--td-text-primary)]">
             尚未绑定邮箱
@@ -1222,7 +1222,7 @@ export function MailCard({
             type="button"
             data-testid="mail-empty-sync"
             onClick={() => void handleSync(null)}
-            className="w-full rounded-xl px-3 py-5 border border-dashed border-[var(--td-card-border)] bg-[var(--td-item-bg)] text-[11px] text-[var(--td-text-muted)] hover:brightness-105 transition"
+            className="w-full rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-[11px] text-[var(--td-text-muted)] hover:brightness-105 transition"
           >
             暂无缓存邮件，点击刷新同步
           </button>
@@ -1306,11 +1306,11 @@ export function MailCard({
           data-testid="mail-account-manage"
           data-hit-region="modal"
           onClick={closeSettings}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
         >
           <div
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
+            className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1322,7 +1322,7 @@ export function MailCard({
               <button
                 type="button"
                 onClick={closeSettings}
-                className="w-6 h-6 rounded-lg hover:bg-black/10"
+                className="w-6 h-6 rounded-lg hover:td-surface-hover"
               >
                 ×
               </button>
@@ -1436,7 +1436,7 @@ export function MailCard({
                     已绑定账号（{overview.accounts.length}）
                   </div>
                   {overview.accounts.length === 0 ? (
-                    <div className="rounded-xl px-2.5 py-3 text-center text-[10px] text-[var(--td-text-muted)] bg-[var(--td-item-bg)]">
+                    <div className="rounded-xl px-2.5 py-3 text-center text-[10px] text-[var(--td-text-muted)] td-surface-item">
                       还没有绑定任何邮箱账号
                     </div>
                   ) : (
@@ -1444,7 +1444,7 @@ export function MailCard({
                       <div
                         key={account.id}
                         data-testid={`mail-manage-row-${account.id}`}
-                        className="rounded-xl px-2.5 py-2 bg-[var(--td-item-bg)] border border-white/25 space-y-1"
+                        className="rounded-xl px-2.5 py-2 td-surface-item border td-border-soft space-y-1"
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
@@ -1459,7 +1459,7 @@ export function MailCard({
                             {account.email}
                           </span>
                           {!account.enabled && (
-                            <span className="text-[10px] px-1 rounded bg-black/10 text-[var(--td-text-muted)] shrink-0">
+                            <span className="text-[10px] px-1 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                               已停用
                             </span>
                           )}
@@ -1519,7 +1519,7 @@ export function MailCard({
                 <form
                   data-testid="mail-account-form"
                   onSubmit={handleSubmitAccount}
-                  className="space-y-1.5 rounded-xl p-2.5 border border-white/25 bg-[var(--td-item-bg)]"
+                  className="space-y-1.5 rounded-xl p-2.5 border td-border-soft td-surface-item"
                 >
                   <div className="text-[11px] font-semibold">
                     {draft.editingId ? "编辑邮箱账号" : "新增邮箱账号"}
@@ -1819,7 +1819,7 @@ export function MailCard({
           data-testid="mail-detail"
           data-hit-region="modal"
           onClick={closeDetail}
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/30 ${
+          className={`fixed inset-0 z-50 flex items-center justify-center td-backdrop ${
             detailFullscreen ? "p-2" : "p-4"
           }`}
         >
@@ -1827,7 +1827,7 @@ export function MailCard({
             data-testid="mail-detail-panel"
             data-fullscreen={detailFullscreen ? "true" : "false"}
             onClick={(event) => event.stopPropagation()}
-            className={`w-full rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 text-xs text-[var(--td-text-primary)] ${
+            className={`w-full rounded-2xl border td-border-soft td-surface shadow-2xl p-4 text-xs text-[var(--td-text-primary)] ${
               detailFullscreen
                 ? "max-w-none max-h-none h-full flex flex-col gap-3 overflow-hidden"
                 : "max-w-2xl max-h-[85vh] overflow-y-auto space-y-3"
@@ -1845,7 +1845,7 @@ export function MailCard({
                     detailFullscreen ? "退出全屏（Esc）" : "全屏查看大图正文"
                   }
                   onClick={() => setDetailFullscreen((previous) => !previous)}
-                  className="h-6 px-1.5 rounded-lg hover:bg-black/10 text-[11px] font-medium"
+                  className="h-6 px-1.5 rounded-lg hover:td-surface-hover text-[11px] font-medium"
                 >
                   {detailFullscreen ? "⤡ 退出全屏" : "⤢ 全屏"}
                 </button>
@@ -1854,7 +1854,7 @@ export function MailCard({
                   data-testid="mail-detail-close"
                   aria-label="关闭"
                   onClick={closeDetail}
-                  className="w-6 h-6 rounded-lg hover:bg-black/10 shrink-0"
+                  className="w-6 h-6 rounded-lg hover:td-surface-hover shrink-0"
                 >
                   ×
                 </button>
@@ -1924,12 +1924,12 @@ export function MailCard({
                     title="邮件正文"
                     sandbox=""
                     srcDoc={buildMailFrameDocument(cleanedDetailHtml)}
-                    className={`w-full rounded-lg border border-black/10 bg-white ${
+                    className={`w-full rounded-lg border td-border-soft bg-white ${
                       detailFullscreen ? "flex-1 min-h-[240px]" : "h-80"
                     }`}
                   />
                 ) : detailData?.bodyText ? (
-                  <div className="rounded-xl px-2.5 py-2 bg-[var(--td-item-bg)] border border-white/25 whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+                  <div className="rounded-xl px-2.5 py-2 td-surface-item border td-border-soft whitespace-pre-wrap break-words text-[11px] leading-relaxed">
                     {detailData.bodyText}
                   </div>
                 ) : (

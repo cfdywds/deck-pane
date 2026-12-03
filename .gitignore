@@ -13,3 +13,4 @@ docs/handoffs/
 *.db-wal
 secrets.enc
 *.tsbuildinfo
+.tmp/

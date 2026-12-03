@@ -17,6 +17,7 @@ import { toggleDrawer } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
 import { applyThemeTokens } from "../shared/themeEngine";
+import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
 import { resolveActiveTheme } from "../shared/themeEngine";
 import { resolveAvailableThemes } from "../shared/themeEngine";
@@ -253,8 +254,10 @@ export function SettingsApp({
   }, [availableThemes, settings.themeId]);
 
   useEffect(() => {
-    applyThemeTokens(document, activeTheme.tokens, activeTheme.css);
-  }, [activeTheme]);
+    applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {
+      alpha: settings.cardOpacity,
+    });
+  }, [activeTheme, settings.cardOpacity]);
 
   const updateAndSaveSettings = useCallback(
     async (next: DockSettings, notice?: string) => {
@@ -866,6 +869,33 @@ export function SettingsApp({
               <h2 className="text-sm font-semibold">主题与外观</h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 包含内置 3 套高颜磨砂/云母主题及已启用插件贡献的主题资产
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-700">卡片透明度</span>
+                <span className="text-[11px] text-slate-500">
+                  {Math.round(settings.cardOpacity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={35}
+                max={100}
+                step={5}
+                value={Math.round(settings.cardOpacity * 100)}
+                aria-label="卡片透明度"
+                onChange={(e) => {
+                  void updateAndSaveSettings({
+                    ...settings,
+                    cardOpacity: clampCardOpacity(Number(e.target.value) / 100),
+                  });
+                }}
+                className="w-full accent-blue-600"
+              />
+              <p className="text-[10px] text-slate-500">
+                只影响卡片表面，不改变文字与主题色；低于 55% 时自动加文字阴影保证可读。
               </p>
             </div>
 

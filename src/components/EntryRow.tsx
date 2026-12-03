@@ -36,7 +36,7 @@ export function EntryRow({
   return (
     <div
       onClick={handleRowClick}
-      className="group flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 cursor-pointer transition bg-[var(--td-item-bg)] hover:brightness-105 border border-white/25"
+      className="group flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 cursor-pointer transition td-surface-item hover:brightness-105 border td-border-soft"
     >
       <div className="flex items-center gap-2 min-w-0">
         {item.type === "tool" && (
@@ -87,7 +87,7 @@ export function EntryRow({
               e.stopPropagation();
               onOpenTerminal(item.targetPath ?? "");
             }}
-            className="opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[10px] font-mono text-[var(--td-text-primary)]"
+            className="opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 rounded td-surface-hover hover:td-backdrop text-[10px] font-mono text-[var(--td-text-primary)]"
           >
             &gt;_
           </button>

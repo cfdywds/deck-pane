@@ -1,5 +1,68 @@
 @import "tailwindcss";
 
+/* ---------- 卡片表面令牌：颜色与透明度分离，全局 --td-alpha 统一缩放 ---------- */
+:root {
+  --td-alpha: 1;
+  --td-card-rgb: 255 255 255;
+  --td-card-base-alpha: 0.66;
+  --td-item-rgb: 255 255 255;
+  --td-item-base-alpha: 0.56;
+  --td-border-rgb: 255 255 255;
+  --td-border-base-alpha: 0.78;
+  --td-scrim-rgb: 15 23 42;
+  --td-scrim-base-alpha: 0.1;
+  --td-modal-alpha: 0.92;
+}
+
+/* 卡片外壳：随全局透明度缩放 */
+@utility td-surface {
+  background-color: rgb(
+    var(--td-card-rgb) / calc(var(--td-card-base-alpha) * var(--td-alpha))
+  );
+}
+
+/* 卡内条目 / 芯片 */
+@utility td-surface-item {
+  background-color: rgb(
+    var(--td-item-rgb) / calc(var(--td-item-base-alpha) * var(--td-alpha))
+  );
+}
+
+/* 悬停与次要底色：使用与主题文字相反的 scrim，深色主题自动变亮 */
+@utility td-surface-hover {
+  background-color: rgb(
+    var(--td-scrim-rgb) / calc(var(--td-scrim-base-alpha) * var(--td-alpha))
+  );
+}
+
+/* 输入框 / 高亮芯片：比外壳略实，保证可读 */
+@utility td-input-surface {
+  background-color: rgb(
+    var(--td-card-rgb) / calc(var(--td-card-base-alpha) * var(--td-alpha) * 1.12)
+  );
+}
+
+/* 卡片边框 */
+@utility td-border-soft {
+  border-color: rgb(
+    var(--td-border-rgb) / calc(var(--td-border-base-alpha) * var(--td-alpha))
+  );
+}
+
+/* 弹窗底色：固定高 alpha，不随全局透明度变浅 */
+@utility td-modal-surface {
+  background-color: rgb(var(--td-card-rgb) / var(--td-modal-alpha));
+}
+
+/* 遮罩背景 */
+@utility td-backdrop {
+  background-color: rgb(0 0 0 / 0.3);
+}
+
+/* 低透明度下的文字对比度兜底（不用 backdrop-blur，守住 GPU 红线） */
+:root[data-td-alpha-contrast="1"] [data-hit-region="card"] {
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+}
 /* 统一自定义轻量细滚动条（兼容桌面、抽屉与设置窗体） */
 * {
   scrollbar-width: thin;

@@ -448,7 +448,7 @@ export function PluginCardHost({
                 e.stopPropagation();
                 setConfigOpen(true);
               }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
             >
               ⚙
             </button>
@@ -474,18 +474,18 @@ export function PluginCardHost({
         <div
           data-hit-region="modal"
           onClick={() => setConfigOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-80 rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
+            className="w-80 rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">{card.title} · 配置</h3>
               <button
                 type="button"
                 onClick={() => setConfigOpen(false)}
-                className="w-6 h-6 rounded-lg hover:bg-black/10 text-xs"
+                className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs"
               >
                 ×
               </button>
@@ -501,7 +501,7 @@ export function PluginCardHost({
               <button
                 type="button"
                 onClick={() => setConfigOpen(false)}
-                className="px-3 py-1.5 rounded-lg bg-black/10 text-xs"
+                className="px-3 py-1.5 rounded-lg td-surface-hover text-xs"
               >
                 取消
               </button>

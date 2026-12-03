@@ -162,7 +162,7 @@ export function CardContent({
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
       >
-        <div className="h-full min-h-[120px] flex flex-col items-center justify-center gap-1.5 p-3 text-center rounded-xl bg-black/5 border border-black/10">
+        <div className="h-full min-h-[120px] flex flex-col items-center justify-center gap-1.5 p-3 text-center rounded-xl td-surface-hover border td-border-soft">
           <div className="text-xs font-semibold text-[var(--td-text-primary)]">
             插件已禁用
           </div>

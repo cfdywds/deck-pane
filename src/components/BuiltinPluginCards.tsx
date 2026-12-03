@@ -172,7 +172,7 @@ function DesktopOrganizerNativeCard({
 
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10 shrink-0">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg td-surface-item border td-border-soft shrink-0">
         <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer select-none">
           <input
             type="checkbox"
@@ -186,7 +186,7 @@ function DesktopOrganizerNativeCard({
           type="button"
           onClick={() => void loadShortcuts()}
           disabled={loading}
-          className="px-2 py-0.5 rounded-md border border-black/15 bg-[var(--td-item-bg)] text-[10px] hover:brightness-105 disabled:opacity-60"
+          className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px] hover:brightness-105 disabled:opacity-60"
         >
           {loading ? "扫描中" : "刷新"}
         </button>
@@ -209,7 +209,7 @@ function DesktopOrganizerNativeCard({
             className={`flex-1 py-1 px-1.5 rounded-md text-[10px] transition ${
               activeKind === tab.id
                 ? "bg-[var(--td-accent)] text-white font-semibold"
-                : "text-[var(--td-text-muted)] hover:bg-black/5"
+                : "text-[var(--td-text-muted)] hover:td-surface-hover"
             }`}
           >
             {tab.label}
@@ -267,7 +267,7 @@ function DesktopOrganizerNativeCard({
                           );
                         });
                       }}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10 hover:border-[var(--td-accent)] text-left min-w-0 transition"
+                      className="flex items-center gap-2 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft hover:border-[var(--td-accent)] text-left min-w-0 transition"
                     >
                       {item.iconDataUrl ? (
                         <img
@@ -381,8 +381,8 @@ function TodoListNativeCard({
               onClick={() => setFilter(tab.id)}
               className={`px-2 py-0.5 rounded-md text-[11px] transition ${
                 filter === tab.id
-                  ? "bg-[var(--td-item-bg)] text-[var(--td-text-primary)] font-semibold"
-                  : "text-[var(--td-text-muted)] hover:bg-black/5"
+                  ? "td-surface-item text-[var(--td-text-primary)] font-semibold"
+                  : "text-[var(--td-text-muted)] hover:td-surface-hover"
               }`}
             >
               {tab.label}
@@ -402,7 +402,7 @@ function TodoListNativeCard({
             const idx = TODO_PRIORITIES.indexOf(draftPriority);
             setDraftPriority(TODO_PRIORITIES[(idx + 1) % TODO_PRIORITIES.length]);
           }}
-          className="w-6 h-6 rounded-lg border border-black/15 bg-[var(--td-item-bg)] flex items-center justify-center shrink-0"
+          className="w-6 h-6 rounded-lg border td-border-soft td-surface-item flex items-center justify-center shrink-0"
         >
           <span
             className={`w-2.5 h-2.5 rounded-full ${TODO_PRIORITY_DOT[draftPriority]}`}
@@ -428,7 +428,7 @@ function TodoListNativeCard({
             ]);
           }}
           placeholder="输入待办后按 Enter 添加..."
-          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
       </div>
 
@@ -447,7 +447,7 @@ function TodoListNativeCard({
             return (
               <div
                 key={item.id}
-                className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10"
+                className="flex items-center gap-2 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft"
               >
                 <input
                   type="checkbox"
@@ -596,13 +596,13 @@ function ClipboardHistoryNativeCard() {
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           placeholder="搜索剪贴板历史..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
         <button
           type="button"
           title="同步系统剪贴板"
           onClick={() => void refresh(true)}
-          className="px-2 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] hover:brightness-105 shrink-0"
+          className="px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] hover:brightness-105 shrink-0"
         >
           同步
         </button>
@@ -624,7 +624,7 @@ function ClipboardHistoryNativeCard() {
             className={`flex-1 py-1 px-1.5 rounded-md text-[11px] transition ${
               activeKind === tab.id
                 ? "bg-[var(--td-accent)] text-white font-semibold"
-                : "text-[var(--td-text-muted)] hover:bg-black/5"
+                : "text-[var(--td-text-muted)] hover:td-surface-hover"
             }`}
           >
             {tab.label}
@@ -646,7 +646,7 @@ function ClipboardHistoryNativeCard() {
                   .then(() => showToast("已复制到剪贴板"))
                   .catch(() => showToast("复制失败"));
               }}
-              className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10 hover:border-[var(--td-accent)] cursor-pointer transition"
+              className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft hover:border-[var(--td-accent)] cursor-pointer transition"
             >
               <div className="flex-1 min-w-0">
                 <div className="text-[11px] leading-snug break-all line-clamp-2">
@@ -792,7 +792,7 @@ function QuickCommandsNativeCard({
             if (e.key === "Enter") addCommand();
           }}
           placeholder="输入新命令（如 git status -s）..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-black/15 bg-[var(--td-item-bg)] text-[11px] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
         <button
           type="button"
@@ -807,7 +807,7 @@ function QuickCommandsNativeCard({
         {commands.map((item) => (
           <div
             key={item.id}
-            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-[var(--td-item-bg)] border border-black/10"
+            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft"
           >
             <div className="flex-1 min-w-0">
               <div className="text-[11px] font-semibold truncate">
@@ -830,7 +830,7 @@ function QuickCommandsNativeCard({
                 type="button"
                 title="在交互终端中打开运行"
                 onClick={() => void runItem(item, false)}
-                className="px-2 py-0.5 rounded-md border border-black/15 bg-[var(--td-item-bg)] text-[10px]"
+                className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px]"
               >
                 终端
               </button>
@@ -840,7 +840,7 @@ function QuickCommandsNativeCard({
                 onClick={() =>
                   saveCommands(commands.filter((c) => c.id !== item.id))
                 }
-                className="px-1.5 py-0.5 rounded-md border border-black/15 bg-[var(--td-item-bg)] text-[10px] hover:text-rose-500"
+                className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px] hover:text-rose-500"
               >
                 ×
               </button>
@@ -935,7 +935,7 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
 
   return (
     <div className="h-full flex flex-col justify-between gap-2">
-      <div className="p-2.5 rounded-xl bg-[var(--td-item-bg)] border border-black/10 space-y-1.5">
+      <div className="p-2.5 rounded-xl td-surface-item border td-border-soft space-y-1.5">
         <div className="flex items-baseline justify-between">
           <span className="text-[11px] font-semibold">CPU 占用率</span>
           <span className="text-sm font-bold font-mono text-[var(--td-accent)]">
@@ -953,7 +953,7 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
         </div>
       </div>
 
-      <div className="p-2.5 rounded-xl bg-[var(--td-item-bg)] border border-black/10 space-y-1.5">
+      <div className="p-2.5 rounded-xl td-surface-item border td-border-soft space-y-1.5">
         <div className="flex items-baseline justify-between">
           <span className="text-[11px] font-semibold">内存使用</span>
           <span className="text-sm font-bold font-mono text-[var(--td-accent)]">
@@ -1065,7 +1065,7 @@ function PomodoroTimerNativeCard({
 
   return (
     <div className="h-full flex flex-col items-center justify-between py-1">
-      <div className="flex gap-1 bg-[var(--td-item-bg)] p-0.5 rounded-full">
+      <div className="flex gap-1 td-surface-item p-0.5 rounded-full">
         <button
           type="button"
           onClick={() => switchPhase("focus")}
@@ -1140,7 +1140,7 @@ function PomodoroTimerNativeCard({
         <button
           type="button"
           onClick={() => switchPhase(phase)}
-          className="px-3 py-1 rounded-full border border-black/15 bg-[var(--td-item-bg)] text-[11px]"
+          className="px-3 py-1 rounded-full border td-border-soft td-surface-item text-[11px]"
         >
           重置
         </button>
@@ -1236,7 +1236,7 @@ export function BuiltinPluginCard({
                 e.stopPropagation();
                 setConfigOpen(true);
               }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
             >
               ⚙
             </button>
@@ -1250,18 +1250,18 @@ export function BuiltinPluginCard({
         <div
           data-hit-region="modal"
           onClick={() => setConfigOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-80 rounded-2xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
+            className="w-80 rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">{card.title} · 配置</h3>
               <button
                 type="button"
                 onClick={() => setConfigOpen(false)}
-                className="w-6 h-6 rounded-lg hover:bg-black/10 text-xs"
+                className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs"
               >
                 ×
               </button>
@@ -1277,7 +1277,7 @@ export function BuiltinPluginCard({
               <button
                 type="button"
                 onClick={() => setConfigOpen(false)}
-                className="px-3 py-1.5 rounded-lg bg-black/10 text-xs"
+                className="px-3 py-1.5 rounded-lg td-surface-hover text-xs"
               >
                 取消
               </button>

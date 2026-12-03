@@ -247,7 +247,7 @@ export function CardShell({
                   setRenaming(false);
                 }
               }}
-              className="w-full rounded-md px-1.5 py-0.5 text-xs font-semibold bg-white/75 text-slate-900 border border-black/15 outline-none"
+              className="w-full rounded-md px-1.5 py-0.5 text-xs font-semibold td-input-surface text-slate-900 border td-border-soft outline-none"
             />
           ) : (
             <h2 className="text-xs font-semibold truncate tracking-tight text-[var(--td-text-primary)]">
@@ -286,7 +286,7 @@ export function CardShell({
                 collapsed: !isCollapsed,
               });
             }}
-            className="w-6 h-6 rounded-lg flex items-center justify-center bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+            className="w-6 h-6 rounded-lg flex items-center justify-center td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
             <svg
               viewBox="0 0 24 24"
@@ -311,7 +311,7 @@ export function CardShell({
                   e.stopPropagation();
                   onMoveInDrawer(-1);
                 }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
               >
                 {drawerAxis === "horizontal" ? "←" : "↑"}
               </button>
@@ -322,7 +322,7 @@ export function CardShell({
                   e.stopPropagation();
                   onMoveInDrawer(1);
                 }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
               >
                 {drawerAxis === "horizontal" ? "→" : "↓"}
               </button>
@@ -339,7 +339,7 @@ export function CardShell({
                 e.stopPropagation();
                 onOpenAddEntry();
               }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
             >
               +
             </button>
@@ -354,7 +354,7 @@ export function CardShell({
                 setConfirmDelete(false);
                 setMenuOpen((prev) => !prev);
               }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs bg-black/5 hover:bg-black/10 text-[var(--td-text-primary)]"
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
             >
               ⋯
             </button>
@@ -363,7 +363,7 @@ export function CardShell({
               <div
                 data-hit-region="modal"
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-7 z-50 w-44 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] shadow-xl p-1.5 text-xs space-y-1 text-[var(--td-text-primary)]"
+                className="absolute right-0 top-7 z-50 w-44 rounded-xl border td-border-soft td-surface shadow-xl p-1.5 text-xs space-y-1 text-[var(--td-text-primary)]"
               >
                 <button
                   type="button"
@@ -371,7 +371,7 @@ export function CardShell({
                     setRenaming(true);
                     setMenuOpen(false);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-black/10"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
                 >
                   重命名
                 </button>
@@ -398,7 +398,7 @@ export function CardShell({
                             );
                             setMenuOpen(false);
                           }}
-                          className="px-2 py-1 rounded-md text-[10px] bg-black/5 hover:bg-black/15"
+                          className="px-2 py-1 rounded-md text-[10px] td-surface-hover hover:td-surface-hover"
                         >
                           {preset.label}
                         </button>
@@ -416,7 +416,7 @@ export function CardShell({
                     });
                     setMenuOpen(false);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-black/10"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
                 >
                   {isCollapsed ? "展开卡片内容" : "折叠卡片"}
                 </button>
@@ -430,7 +430,7 @@ export function CardShell({
                     });
                     setMenuOpen(false);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-black/10"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
                 >
                   {card.pinnedInDrawer ? "取消固定到抽屉" : "固定到抽屉"}
                 </button>
@@ -444,7 +444,7 @@ export function CardShell({
                     });
                     setMenuOpen(false);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-black/10"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
                 >
                   隐藏卡片
                 </button>
@@ -472,7 +472,7 @@ export function CardShell({
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-1 rounded-md bg-black/10 text-[10px]"
+                      className="px-2 py-1 rounded-md td-surface-hover text-[10px]"
                     >
                       取消
                     </button>

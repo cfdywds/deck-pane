@@ -111,6 +111,8 @@ pub struct DockSettingsData {
     pub fullscreen_quiet: bool,
     pub layout_locked: bool,
     pub autostart: bool,
+    /// 卡片全局透明度系数（0.35 ~ 1）
+    pub card_opacity: f64,
     pub custom_data_dir: Option<String>,
     pub orb_position: OrbPositionData,
     pub hotkeys: HotkeyConfig,
@@ -127,6 +129,7 @@ impl Default for DockSettingsData {
             fullscreen_quiet: true,
             layout_locked: false,
             autostart: false,
+            card_opacity: 1.0,
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             hotkeys: HotkeyConfig::default(),
@@ -1347,7 +1350,11 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
         return Ok(DockSettingsData::default());
     }
     let raw = fs::read_to_string(&settings_path).map_err(|e| format!("读取设置失败: {e}"))?;
-    serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))
+    let mut settings: DockSettingsData =
+        serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))?;
+    // 透明度做一次边界归一，防止手改配置文件后写入非法系数
+    settings.card_opacity = settings.card_opacity.clamp(0.35, 1.0);
+    Ok(settings)
 }
 
 /// 使用原子写盘与滚动快照保存 settings.json

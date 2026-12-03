@@ -286,7 +286,7 @@ export function DrawerApp({
                 <button
                   type="button"
                   onClick={handleAddStarterCards}
-                  className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)] text-[var(--td-text-primary)] text-[11px] font-medium hover:brightness-105"
+                  className="px-3 py-1.5 rounded-xl border td-border-soft td-surface-item text-[var(--td-text-primary)] text-[11px] font-medium hover:brightness-105"
                 >
                   ✨ 一键生成默认卡片组
                 </button>

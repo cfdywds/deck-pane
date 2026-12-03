@@ -15,6 +15,8 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-text-primary": "#0f172a",
       "--td-text-muted": "#475569",
       "--td-item-bg": "rgba(255, 255, 255, 0.56)",
+      "--td-scrim-rgb": "15 23 42",
+      "--td-scrim-base-alpha": "0.1",
       "--td-accent": "#2563eb",
     },
     css: "",
@@ -29,6 +31,8 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-text-primary": "#0f172a",
       "--td-text-muted": "#334155",
       "--td-item-bg": "rgba(255, 255, 255, 0.34)",
+      "--td-scrim-rgb": "15 23 42",
+      "--td-scrim-base-alpha": "0.1",
       "--td-accent": "#2563eb",
     },
     css: "",
@@ -43,6 +47,8 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-text-primary": "#f1f5f9",
       "--td-text-muted": "#94a3b8",
       "--td-item-bg": "rgba(255, 255, 255, 0.06)",
+      "--td-scrim-rgb": "255 255 255",
+      "--td-scrim-base-alpha": "0.12",
       "--td-accent": "#38bdf8",
     },
     css: "",
@@ -58,6 +64,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   fullscreenQuiet: true,
   layoutLocked: false,
   autostart: false,
+  cardOpacity: 1,
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,
@@ -111,6 +118,105 @@ export function resolveActiveTheme(
   );
 }
 
+/** 卡片透明度可调区间与对比度阈值 */
+export const MIN_CARD_OPACITY = 0.35;
+export const MAX_CARD_OPACITY = 1;
+export const ALPHA_CONTRAST_THRESHOLD = 0.55;
+
+/** 归一副全局透明度：非法值回退 1，越界夹到区间 */
+export function clampCardOpacity(value: unknown): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric)) {
+    return MAX_CARD_OPACITY;
+  }
+  return Math.min(MAX_CARD_OPACITY, Math.max(MIN_CARD_OPACITY, numeric));
+}
+
+/**
+ * 把颜色令牌拆成「RGB 三元组 + alpha」，供 CSS 用 calc 与全局系数相乘
+ *
+ * 支持 `rgba(r,g,b,a)`、`rgb(r g b / a)`、`rgb(r,g,b)`、`#rgb`、`#rrggbb`、`#rrggbbaa`；
+ * 无法识别时回退为不透明白色，保证渲染可用（不会把卡片画成透明）。
+ */
+export function splitColorToken(value: string): { rgb: string; alpha: string } {
+  const text = (value ?? "").trim();
+  if (!text) {
+    return { rgb: "255 255 255", alpha: "1" };
+  }
+
+  const rgbaMatch = /^rgba?\(([^)]+)\)$/i.exec(text);
+  if (rgbaMatch) {
+    const parts = rgbaMatch[1]
+      .split(/[,/\s]+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length >= 3) {
+      const [r, g, b] = parts;
+      const alpha = parts.length >= 4 ? parts[3] : "1";
+      const numericAlpha = Number(alpha.replace("%", ""));
+      const resolved = Number.isFinite(numericAlpha)
+        ? alpha.endsWith("%")
+          ? String(numericAlpha / 100)
+          : String(numericAlpha)
+        : "1";
+      return { rgb: `${r} ${g} ${b}`, alpha: resolved };
+    }
+    return { rgb: "255 255 255", alpha: "1" };
+  }
+
+  const hexMatch = /^#([0-9a-f]{3,8})$/i.exec(text);
+  if (hexMatch) {
+    let hex = hexMatch[1];
+    if (hex.length === 3) {
+      hex = hex
+        .split("")
+        .map((ch) => ch + ch)
+        .join("");
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const alpha =
+        hex.length === 8 ? Number((parseInt(hex.slice(6, 8), 16) / 255).toFixed(3)) : 1;
+      return { rgb: `${r} ${g} ${b}`, alpha: String(alpha) };
+    }
+  }
+
+  return { rgb: "255 255 255", alpha: "1" };
+}
+
+/** 表面令牌 → (rgb, base-alpha) 的映射；未知或已拆分的主题保持原样 */
+const SURFACE_TOKEN_MAP: Array<[string, string, string]> = [
+  ["--td-card-bg", "--td-card-rgb", "--td-card-base-alpha"],
+  ["--td-item-bg", "--td-item-rgb", "--td-item-base-alpha"],
+  ["--td-card-border", "--td-border-rgb", "--td-border-base-alpha"],
+];
+
+/**
+ * 把主题的 rgba 表面令牌补出 RGB 与基础 alpha 变量
+ *
+ * 主题插件可以继续只写 `--td-card-bg: rgba(...)`，这里统一拆分；
+ * 显式提供 `-rgb` / `-base-alpha` 的新式主题不会被覆盖。
+ */
+export function normalizeSurfaceTokens(
+  tokens: Record<string, string>,
+): Record<string, string> {
+  const normalized: Record<string, string> = { ...tokens };
+  for (const [source, rgbKey, alphaKey] of SURFACE_TOKEN_MAP) {
+    const raw = tokens[source];
+    if (!raw) {
+      continue;
+    }
+    if (tokens[rgbKey] && tokens[alphaKey]) {
+      continue;
+    }
+    const { rgb, alpha } = splitColorToken(raw);
+    normalized[rgbKey] = normalized[rgbKey] ?? rgb;
+    normalized[alphaKey] = normalized[alphaKey] ?? alpha;
+  }
+  return normalized;
+}
 /**
  * 清理主题插件自定义 CSS 中的危险指令，防止外链加载与脚本执行
  */
@@ -130,13 +236,21 @@ export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
   cssText: string,
+  options?: { alpha?: number },
 ): void {
   const rootStyle = doc.documentElement.style;
-  for (const [key, value] of Object.entries(tokens)) {
+  const normalized = normalizeSurfaceTokens(tokens);
+  for (const [key, value] of Object.entries(normalized)) {
     if (key.startsWith("--td-")) {
       rootStyle.setProperty(key, value);
     }
   }
+  // 全局透明度系数：只写一个变量，所有 .td-surface* 立即按新 alpha 重绘
+  const alpha = clampCardOpacity(options?.alpha);
+  rootStyle.setProperty("--td-alpha", String(alpha));
+  // 低透明度下加文字阴影兜底（CSS 按 data 属性匹配，避免给每张卡片挂类）
+  doc.documentElement.dataset.tdAlphaContrast =
+    alpha < ALPHA_CONTRAST_THRESHOLD ? "1" : "0";
 
   let styleEl = doc.getElementById("td-theme-plugin-css") as HTMLStyleElement | null;
   if (!styleEl) {

@@ -88,6 +88,7 @@ const baseSettings: DockSettings = {
   fullscreenQuiet: true,
   layoutLocked: false,
   autostart: false,
+  cardOpacity: 1,
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,

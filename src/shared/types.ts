@@ -86,6 +86,8 @@ export interface DockSettings {
   fullscreenQuiet: boolean;
   layoutLocked: boolean;
   autostart: boolean;
+  /** 卡片全局透明度（0.35 ~ 1，1 = 主题默认观感） */
+  cardOpacity: number;
   customDataDir?: string;
   orbPosition: OrbPosition;
   hotkeys: HotkeyConfig;
