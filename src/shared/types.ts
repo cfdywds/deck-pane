@@ -88,6 +88,8 @@ export interface DockSettings {
   autostart: boolean;
   /** 卡片全局透明度（0.35 ~ 1，1 = 主题默认观感） */
   cardOpacity: number;
+  /** 私密门禁设置（会话级，不落凭据） */
+  privacy: PrivacySettings;
   customDataDir?: string;
   orbPosition: OrbPosition;
   hotkeys: HotkeyConfig;
@@ -145,4 +147,27 @@ export interface PluginManifest {
   author?: string;
   permissions: string[];
   contributes: PluginContributions;
+}
+
+/** 受保护的私密领域 */
+export type PrivacyDomain = "vault" | "mail";
+
+/** 单个私密领域的授权状态（unlockedUntil 为 null 表示已锁定） */
+export interface PrivacyDomainState {
+  unlockedUntil: number | null;
+  timeoutMinutes: number;
+  lastActivity: number;
+}
+
+/** 私密门禁快照：由后端惰性过期后下发 */
+export interface PrivacySnapshot {
+  vault: PrivacyDomainState;
+  mail: PrivacyDomainState;
+}
+
+/** 私密门禁设置 */
+export interface PrivacySettings {
+  autoLockMinutes: number;
+  lockOnBlur: boolean;
+  helloEnabled: boolean;
 }

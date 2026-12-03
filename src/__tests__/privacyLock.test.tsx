@@ -1,0 +1,124 @@
+// 私密卡片锁定态：遮罩渲染、解锁交互与锁定判定
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrivacyLockOverlay } from "../components/PrivacyLockOverlay";
+import { isDomainLocked, usePrivacyLock } from "../shared/usePrivacyLock";
+import type { PrivacySnapshot } from "../shared/types";
+
+const lockedSnapshot: PrivacySnapshot = {
+  vault: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+  mail: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+};
+
+const unlockedSnapshot: PrivacySnapshot = {
+  vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  mail: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+};
+
+const ipcMocks = vi.hoisted(() => ({
+  privacyStatus: vi.fn(),
+  privacyUnlock: vi.fn(),
+  privacyLock: vi.fn(),
+  privacyTouch: vi.fn(),
+  listenPrivacyUpdated: vi.fn(),
+}));
+
+vi.mock("../shared/ipc", () => ipcMocks);
+
+function Probe({ domain = "mail" }: { domain?: "vault" | "mail" }) {
+  const privacy = usePrivacyLock(domain);
+  return (
+    <div>
+      <span data-testid="locked-flag">{privacy.locked ? "locked" : "open"}</span>
+      <PrivacyLockOverlay
+        title="邮箱"
+        busy={privacy.busy}
+        error={privacy.error}
+        onUnlock={() => void privacy.unlock()}
+      />
+    </div>
+  );
+}
+
+beforeEach(() => {
+  ipcMocks.privacyStatus.mockResolvedValue(lockedSnapshot);
+  ipcMocks.privacyUnlock.mockResolvedValue(unlockedSnapshot);
+  ipcMocks.privacyLock.mockResolvedValue(lockedSnapshot);
+  ipcMocks.privacyTouch.mockResolvedValue(lockedSnapshot);
+  ipcMocks.listenPrivacyUpdated.mockResolvedValue(() => undefined);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("isDomainLocked", () => {
+  it("快照缺失或未授权一律按锁定处理", () => {
+    expect(isDomainLocked(null, "mail")).toBe(true);
+    expect(isDomainLocked(lockedSnapshot, "mail")).toBe(true);
+    expect(isDomainLocked(lockedSnapshot, "vault")).toBe(true);
+  });
+
+  it("按授权截止时间判定，领域之间互相独立", () => {
+    const mixed: PrivacySnapshot = {
+      vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      mail: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+    };
+    expect(isDomainLocked(mixed, "vault")).toBe(false);
+    expect(isDomainLocked(mixed, "mail")).toBe(true);
+  });
+});
+
+describe("PrivacyLockOverlay", () => {
+  it("显示锁定文案与解锁按钮，点击触发解锁", () => {
+    const onUnlock = vi.fn();
+    render(<PrivacyLockOverlay title="密钥保险箱" onUnlock={onUnlock} />);
+
+    expect(screen.getByTestId("privacy-lock-overlay")).toBeInTheDocument();
+    expect(screen.getByText("密钥保险箱已锁定")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("privacy-unlock-button"));
+    expect(onUnlock).toHaveBeenCalledTimes(1);
+  });
+
+  it("验证中禁用按钮并显示进度文案", () => {
+    render(<PrivacyLockOverlay title="邮箱" busy onUnlock={vi.fn()} />);
+    const button = screen.getByTestId("privacy-unlock-button");
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent("验证中");
+  });
+
+  it("展示宿主返回的错误", () => {
+    render(
+      <PrivacyLockOverlay title="邮箱" error="主密码错误" onUnlock={vi.fn()} />,
+    );
+    expect(screen.getByText("主密码错误")).toBeInTheDocument();
+  });
+});
+
+describe("usePrivacyLock", () => {
+  it("挂载后按后端快照判定锁定态，解锁成功后翻开", async () => {
+    render(<Probe />);
+    expect(await screen.findByTestId("locked-flag")).toHaveTextContent("locked");
+
+    fireEvent.click(screen.getByTestId("privacy-unlock-button"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("locked-flag")).toHaveTextContent("open");
+    });
+    expect(ipcMocks.privacyUnlock).toHaveBeenCalledWith("mail");
+  });
+
+  it("订阅 state:privacy-updated 并清理监听", async () => {
+    const unlisten = vi.fn();
+    ipcMocks.listenPrivacyUpdated.mockResolvedValue(unlisten);
+    const { unmount } = render(<Probe />);
+    await vi.waitFor(() => {
+      expect(ipcMocks.listenPrivacyUpdated).toHaveBeenCalled();
+    });
+    unmount();
+    await vi.waitFor(() => {
+      expect(unlisten).toHaveBeenCalled();
+    });
+  });
+});

@@ -28,6 +28,8 @@ import type {
 } from "../shared/ipc";
 import type { CardInstance, DesktopRect } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
+import { usePrivacyLock } from "../shared/usePrivacyLock";
 
 /* ========================= 常量与预设 ========================= */
 
@@ -454,6 +456,7 @@ export function MailCard({
   onUpdateLayout,
   onDeleteCard,
 }: Props) {
+  const privacy = usePrivacyLock("mail");
   /* ---------- 总览与列表状态 ---------- */
   const [overview, setOverview] = useState<MailOverview>(() => emptyMailOverview());
   const [errorTip, setErrorTip] = useState<string | null>(null);
@@ -1177,7 +1180,19 @@ export function MailCard({
     );
   };
 
+
   const renderContent = () => {
+    // 私密门禁优先于保险箱锁定：锁定期间正文组件不挂载
+    if (privacy.locked) {
+      return (
+        <PrivacyLockOverlay
+          title="邮箱"
+          busy={privacy.busy}
+          error={privacy.error}
+          onUnlock={() => void privacy.unlock()}
+        />
+      );
+    }
     if (overview.locked) {
       return (
         <div

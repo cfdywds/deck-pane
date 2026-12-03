@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { CardInstance } from "./types";
+import type { CardInstance, PrivacyDomain, PrivacySnapshot } from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -276,6 +276,7 @@ export interface IpcEventMap {
   "state:vault-updated": void;
   "state:clipboard-updated": void;
   "state:mail-updated": void;
+  "state:privacy-updated": PrivacySnapshot;
   "dock:mode-changed": DockMode;
   "hotkey:new-card": void;
   "hotkey:quick-note": void;
@@ -690,6 +691,54 @@ export function syncMailAccounts(
     { accountId: accountId ?? null, limit },
     () => emptyMailOverview(),
   );
+}
+
+/**
+ * IPC 不可用（浏览器预览 / 命令失败）时的兜底快照
+ *
+ * 这里返回「未锁定」而不是锁定：真正的门禁在 Rust 侧（邮箱命令 fail-closed 拒绝），
+ * 前端遮罩只是表现层；把兜底设成锁定会让预览与测试环境整卡不可用。
+ */
+export function emptyPrivacySnapshot(): PrivacySnapshot {
+  const open = { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 };
+  return { vault: { ...open }, mail: { ...open } };
+}
+
+/** 私密门禁：读取当前锁定状态 */
+export function privacyStatus(): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_status", undefined, () => emptyPrivacySnapshot());
+}
+
+/** 私密门禁：记录活动并顺延授权 */
+export function privacyTouch(domain: PrivacyDomain): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_touch", { domain }, () => emptyPrivacySnapshot());
+}
+
+/** 私密门禁：立即锁定 */
+export function privacyLock(domain: PrivacyDomain): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_lock", { domain }, () => emptyPrivacySnapshot());
+}
+
+/** 私密门禁：解锁（校验因子在宿主侧完成） */
+export function privacyUnlock(domain: PrivacyDomain): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_unlock", { domain }, () => emptyPrivacySnapshot());
+}
+
+/** 私密门禁：设置自动锁超时（分钟，0 表示不自动锁） */
+export function privacySetTimeout(
+  domain: PrivacyDomain,
+  minutes: number,
+): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_set_timeout", { domain, minutes }, () =>
+    emptyPrivacySnapshot(),
+  );
+}
+
+/** 监听私密门禁状态变更 */
+export function listenPrivacyUpdated(
+  handler: (snapshot: PrivacySnapshot) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:privacy-updated", handler);
 }
 
 /** 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头） */

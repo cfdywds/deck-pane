@@ -65,6 +65,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   layoutLocked: false,
   autostart: false,
   cardOpacity: 1,
+  privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,

@@ -10,6 +10,8 @@ import type { VaultMaskedEntry } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
+import { usePrivacyLock } from "../shared/usePrivacyLock";
 
 /** 条目悬停操作图标：编辑（铅笔） */
 const EDIT_ICON = (
@@ -90,6 +92,7 @@ export function VaultCard({
   onDeleteCard,
   onModalOpenChange,
 }: Props) {
+  const privacy = usePrivacyLock("vault");
   const [entries, setEntries] = useState<VaultMaskedEntry[]>([]);
   const [locked, setLocked] = useState(false);
   const [lockMessage, setLockMessage] = useState<string | null>(null);
@@ -324,7 +327,14 @@ export function VaultCard({
           </div>
         )}
 
-        {locked ? (
+        {privacy.locked ? (
+          <PrivacyLockOverlay
+            title="密钥保险箱"
+            busy={privacy.busy}
+            error={privacy.error}
+            onUnlock={() => void privacy.unlock()}
+          />
+        ) : locked ? (
           <form
             onSubmit={handleUnlock}
             className="rounded-xl p-3 td-surface-item border td-border-soft space-y-2"
