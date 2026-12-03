@@ -25,6 +25,7 @@ use crate::storage::notes::NoteMeta;
 use crate::storage::notes::NotesStore;
 use crate::storage::paths::write_bootstrap_custom_dir;
 use crate::storage::paths::DataPaths;
+use crate::storage::privacy::{PrivacyDomain, PrivacySnapshot};
 use crate::storage::vault::VaultMaskedEntry;
 use crate::storage::vault::VaultPlainEntry;
 use crate::storage::vault::VaultStore;
@@ -227,6 +228,7 @@ pub struct AppState {
     pub hit_tracker: HitRegionTracker,
     pub plugins: Mutex<Vec<LoadedPlugin>>,
     pub master_password: Mutex<Option<String>>,
+    pub privacy: Mutex<crate::storage::privacy::PrivacyState>,
     pub icon_flag_file: PathBuf,
 }
 
@@ -260,6 +262,7 @@ impl AppState {
             hit_tracker,
             plugins: Mutex::new(plugins),
             master_password: Mutex::new(None),
+            privacy: Mutex::new(crate::storage::privacy::PrivacyState::default()),
             icon_flag_file,
         }
     }
@@ -1542,6 +1545,112 @@ pub fn toggle_drawer_window(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 当前时间戳（Unix 秒），用于私密门禁的惰性过期判定
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 广播私密门禁状态（桌面态与抽屉态据此同步遮罩）
+fn broadcast_privacy(app: &AppHandle, state: &AppState) {
+    let snapshot = state.privacy.lock().map(|guard| guard.snapshot(now_secs()));
+    if let Ok(snapshot) = snapshot {
+        let _ = app.emit("state:privacy-updated", snapshot);
+    }
+}
+
+/// 读取私密门禁状态
+#[tauri::command]
+pub fn privacy_status(state: State<'_, AppState>) -> Result<PrivacySnapshot, String> {
+    let guard = state
+        .privacy
+        .lock()
+        .map_err(|_| "隐私状态锁已损坏".to_string())?;
+    Ok(guard.snapshot(now_secs()))
+}
+
+/// 记录活动并顺延授权
+#[tauri::command]
+pub fn privacy_touch(
+    app: AppHandle,
+    domain: String,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let target = PrivacyDomain::parse(&domain)?;
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.touch(target, now_secs());
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
+
+/// 立即锁定指定领域
+#[tauri::command]
+pub fn privacy_lock(
+    app: AppHandle,
+    domain: String,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let target = PrivacyDomain::parse(&domain)?;
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.lock(target);
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
+
+/// 解锁指定领域（校验因子在调用方完成：Hello 或主密码）
+#[tauri::command]
+pub fn privacy_unlock(
+    app: AppHandle,
+    domain: String,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let target = PrivacyDomain::parse(&domain)?;
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.unlock(target, now_secs());
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
+
+/// 设置自动锁超时（分钟，0 表示不自动锁）
+#[tauri::command]
+pub fn privacy_set_timeout(
+    app: AppHandle,
+    domain: String,
+    minutes: u32,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let target = PrivacyDomain::parse(&domain)?;
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.set_timeout(target, minutes, now_secs());
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
 /// 显示并聚焦设置与插件中心窗口
 pub fn show_settings_window(app: &AppHandle) -> Result<(), String> {
     let settings = ensure_settings_window(app)?;

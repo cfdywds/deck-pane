@@ -4,4 +4,5 @@ pub mod clipboard_db;
 pub mod mail_db;
 pub mod notes;
 pub mod paths;
+pub mod privacy;
 pub mod vault;
