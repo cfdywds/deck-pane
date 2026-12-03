@@ -604,7 +604,7 @@ pub async fn fetch_url_metadata(url: &str) -> Result<UrlMetadata, String> {
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
-        .user_agent("Tool-Dock/0.1")
+        .user_agent("Deck Pane/0.1")
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
 
@@ -778,7 +778,7 @@ pub fn copy_secret_with_auto_clear(secret: String, clear_after_secs: u64) -> Res
 
         if clear_after_secs > 0 {
             std::thread::Builder::new()
-                .name("tool-dock-vault-clipboard-clear".to_string())
+                .name("deck-pane-vault-clipboard-clear".to_string())
                 .spawn(move || {
                     std::thread::sleep(Duration::from_secs(clear_after_secs));
                     clear_clipboard_if_sequence_matches(seq);
@@ -796,6 +796,74 @@ pub fn copy_secret_with_auto_clear(secret: String, clear_after_secs: u64) -> Res
     }
 }
 
+/// 自启动注册表值名（与产品名一致）
+const AUTOSTART_VALUE_NAME: &str = "Deck Pane";
+/// 改名前的自启动注册表值名
+const LEGACY_AUTOSTART_VALUE_NAME: &str = "Tool-Dock";
+
+/// 删除 Run 键下指定值（不存在视为成功）
+#[cfg(windows)]
+fn delete_run_value(name: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+    };
+
+    let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let value_name = to_wide_null(name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let status = RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr()));
+        let _ = RegCloseKey(hkey);
+        status.is_ok() || status == ERROR_FILE_NOT_FOUND
+    }
+}
+
+/// 改名前的自启动注册表值是否仍存在（启动时据此迁移）
+#[cfg(windows)]
+pub fn is_legacy_autostart_enabled() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let value_name = to_wide_null(LEGACY_AUTOSTART_VALUE_NAME);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let status = RegQueryValueExW(hkey, PCWSTR(value_name.as_ptr()), None, None, None, None);
+        let _ = RegCloseKey(hkey);
+        status.is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_legacy_autostart_enabled() -> bool {
+    false
+}
 /// 设置当前用户的 Windows 开机自启注册表项
 #[cfg(windows)]
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
@@ -807,7 +875,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     };
 
     let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let value_name = to_wide_null("Tool-Dock");
+    let value_name = to_wide_null(AUTOSTART_VALUE_NAME);
 
     unsafe {
         let mut hkey = HKEY::default();
@@ -833,6 +901,8 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
             if set_status.is_err() {
                 Err(format!("写入自启动注册表项失败: {set_status:?}"))
             } else {
+                // 改名后清掉旧产品名对应的自启项，避免注册表残留
+                let _ = delete_run_value(LEGACY_AUTOSTART_VALUE_NAME);
                 Ok(())
             }
         } else {
@@ -855,7 +925,7 @@ pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// 查询当前用户是否已配置 Tool-Dock 开机自启
+/// 查询当前用户是否已配置 Deck Pane 开机自启
 #[cfg(windows)]
 pub fn is_autostart_enabled() -> bool {
     use windows::core::PCWSTR;
@@ -864,7 +934,7 @@ pub fn is_autostart_enabled() -> bool {
     };
 
     let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let value_name = to_wide_null("Tool-Dock");
+    let value_name = to_wide_null(AUTOSTART_VALUE_NAME);
 
     unsafe {
         let mut hkey = HKEY::default();

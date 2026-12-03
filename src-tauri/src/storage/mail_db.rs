@@ -513,7 +513,7 @@ mod tests {
 
     /// 创建独立临时目录中的邮箱数据库（避免测试互相干扰）
     fn temp_db(name: &str) -> (PathBuf, MailDb) {
-        let dir = std::env::temp_dir().join(format!("tooldock_mail_db_{name}"));
+        let dir = std::env::temp_dir().join(format!("deckpane_mail_db_{name}"));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let db = MailDb::open(&dir.join("data.db")).unwrap();

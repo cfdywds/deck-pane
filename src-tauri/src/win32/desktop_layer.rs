@@ -718,7 +718,7 @@ pub fn start_hit_test_hook(
     let worker_desktop_active = Arc::clone(&desktop_active);
     let worker_cursor = Arc::clone(&cursor_slot);
     let worker_handle = std::thread::Builder::new()
-        .name("tool-dock-hit-test-apply".to_string())
+        .name("deck-pane-hit-test-apply".to_string())
         .spawn(move || {
             while sync_rx.recv().is_ok() {
                 while sync_rx.try_recv().is_ok() {}
@@ -758,7 +758,7 @@ pub fn start_hit_test_hook(
     let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
 
     let thread_handle = std::thread::Builder::new()
-        .name("tool-dock-hit-test-hook".to_string())
+        .name("deck-pane-hit-test-hook".to_string())
         .spawn(move || {
             let thread_id = unsafe { GetCurrentThreadId() };
             HIT_TEST_CONTEXT.with(|slot| {

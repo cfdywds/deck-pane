@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn enforces_max_text_quota_while_preserving_pinned_entries() {
-        let dir = std::env::temp_dir().join("tooldock_clip_test");
+        let dir = std::env::temp_dir().join("deckpane_clip_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let db = ClipboardDb::open(&dir.join("clip.db")).unwrap();
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn enforces_max_image_quota_and_supports_filter_and_pin_toggle() {
-        let dir = std::env::temp_dir().join("tooldock_clip_img_test");
+        let dir = std::env::temp_dir().join("deckpane_clip_img_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let db = ClipboardDb::open(&dir.join("clip.db")).unwrap();
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn escapes_sql_like_wildcards_in_keyword_search() {
-        let dir = std::env::temp_dir().join("tooldock_clip_like_test");
+        let dir = std::env::temp_dir().join("deckpane_clip_like_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let db = ClipboardDb::open(&dir.join("clip.db")).unwrap();

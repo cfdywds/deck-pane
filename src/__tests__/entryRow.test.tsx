@@ -64,8 +64,8 @@ describe("EntryRow heterogeneous styles", () => {
       ...base,
       id: "2",
       type: "folder",
-      title: "tool-dock",
-      targetPath: "D:\\Projects\\tool-dock",
+      title: "deck-pane",
+      targetPath: "D:\\Projects\\deck-pane",
     };
     const vault: CardItem = {
       ...base,

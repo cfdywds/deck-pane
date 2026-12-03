@@ -143,7 +143,7 @@ const sampleCards: CardInstance[] = [
     id: "card-b",
     kind: "folder_mirror",
     title: "项目工作区",
-    mirrorFolderPath: "D:\\Projects\\tool-dock",
+    mirrorFolderPath: "D:\\Projects\\deck-pane",
     items: [],
     hidden: false,
     pinnedInDrawer: true,
@@ -179,7 +179,7 @@ const samplePlugins: LoadedPlugin[] = [
       id: "plugin.demo",
       name: "赛博主题插件",
       version: "1.2.0",
-      author: "Tool-Dock",
+      author: "Deck Pane",
       permissions: ["theme:read", "shell:launch"],
       contributes: {
         themes: [
@@ -582,13 +582,13 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "数据与备份" }));
     const dataDirInput = screen.getByPlaceholderText(/自定义数据根目录/);
-    fireEvent.change(dataDirInput, { target: { value: "E:\\ToolDockData" } });
+    fireEvent.change(dataDirInput, { target: { value: "E:\\DeckPaneData" } });
     fireEvent.click(screen.getByRole("button", { name: "保存目录" }));
 
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          customDataDir: "E:\\ToolDockData",
+          customDataDir: "E:\\DeckPaneData",
         }),
       );
     });

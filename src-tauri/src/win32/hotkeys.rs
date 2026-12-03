@@ -215,7 +215,7 @@ pub fn start_hotkey_listener<F: Fn(HotkeyAction) + Send + 'static>(
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(u32, Vec<String>), String>>(1);
 
     let handle = std::thread::Builder::new()
-        .name("tool-dock-hotkeys".to_string())
+        .name("deck-pane-hotkeys".to_string())
         .spawn(move || unsafe {
             let thread_id = GetCurrentThreadId();
             let mut registered_ids = Vec::new();

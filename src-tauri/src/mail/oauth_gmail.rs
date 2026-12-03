@@ -172,7 +172,7 @@ pub fn run_loopback_authorization(
                         let _ = stream.write_all(
                             http_html_response(
                                 "授权完成",
-                                "Gmail 授权已完成，可以关闭此页面并返回 Tool-Dock。",
+                                "Gmail 授权已完成，可以关闭此页面并返回 Deck Pane。",
                             )
                             .as_bytes(),
                         );
@@ -181,7 +181,7 @@ pub fn run_loopback_authorization(
                     }
                     LoopbackEvent::Rejected(reason) => {
                         let _ = stream.write_all(
-                            http_html_response("授权被取消", "授权未完成，请返回 Tool-Dock 重试。")
+                            http_html_response("授权被取消", "授权未完成，请返回 Deck Pane 重试。")
                                 .as_bytes(),
                         );
                         let _ = stream.flush();

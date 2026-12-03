@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn encrypts_and_masks_vault_entries_with_roundtrip_decryption() {
-        let dir = std::env::temp_dir().join("tooldock_vault_roundtrip_test");
+        let dir = std::env::temp_dir().join("deckpane_vault_roundtrip_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let vault_path = dir.join("secrets.enc");
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn persists_entry_source_and_keeps_secret_when_blank_on_update() {
-        let dir = std::env::temp_dir().join("tooldock_vault_source_test");
+        let dir = std::env::temp_dir().join("deckpane_vault_source_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let vault_path = dir.join("secrets.enc");
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn rejects_wrong_master_password_on_load() {
-        let dir = std::env::temp_dir().join("tooldock_vault_wrong_pw_test");
+        let dir = std::env::temp_dir().join("deckpane_vault_wrong_pw_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let vault_path = dir.join("secrets.enc");
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_nonce_length_without_panicking() {
-        let dir = std::env::temp_dir().join("tooldock_vault_bad_nonce_test");
+        let dir = std::env::temp_dir().join("deckpane_vault_bad_nonce_test");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let vault_path = dir.join("secrets.enc");

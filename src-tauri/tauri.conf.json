@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Tool-Dock",
+  "productName": "Deck Pane",
   "version": "0.1.0",
-  "identifier": "io.github.tool-dock",
+  "identifier": "io.github.deck-pane",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "desktop",
-        "title": "Tool-Dock Desktop",
+        "title": "Deck Pane Desktop",
         "url": "index.html",
         "transparent": true,
         "decorations": false,

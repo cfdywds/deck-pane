@@ -1,4 +1,4 @@
-; Tool-Dock NSIS 安装与卸载钩子：重建带独立版本图标路径的桌面/开始菜单快捷方式并通知 Shell 刷新图标缓存
+; Deck Pane NSIS 安装与卸载钩子：重建带独立版本图标路径的桌面/开始菜单快捷方式并通知 Shell 刷新图标缓存
 
 !macro NSIS_HOOK_PREFINISHPAGE
   !ifdef MUI_FINISHPAGE_SHOWREADME_FUNCTION

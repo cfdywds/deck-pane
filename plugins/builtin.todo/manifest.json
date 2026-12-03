@@ -3,7 +3,7 @@
   "id": "builtin.todo",
   "name": "快捷待办清单",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": [],
   "contributes": {
     "cardTypes": [

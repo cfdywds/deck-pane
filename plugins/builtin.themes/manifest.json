@@ -3,7 +3,7 @@
   "id": "builtin.themes",
   "name": "官方基础主题集",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": [],
   "contributes": {
     "themes": [

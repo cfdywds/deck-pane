@@ -224,7 +224,7 @@ pub fn start_foreground_watcher<F: Fn(bool) + Send + Sync + 'static>(
     let callback: ForegroundCallback = Arc::new(on_desktop_change);
 
     let handle = std::thread::Builder::new()
-        .name("tool-dock-foreground-hook".to_string())
+        .name("deck-pane-foreground-hook".to_string())
         .spawn(move || {
             let thread_id = unsafe { GetCurrentThreadId() };
             let hook = unsafe {

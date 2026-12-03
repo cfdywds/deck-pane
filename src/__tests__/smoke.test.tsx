@@ -4,14 +4,14 @@ import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 function SmokePlaceholder() {
-  return <div data-testid="smoke-root">Tool-Dock Ready</div>;
+  return <div data-testid="smoke-root">Deck Pane Ready</div>;
 }
 
-describe("Tool-Dock 前端测试环境冒烟检查", () => {
+describe("Deck Pane 前端测试环境冒烟检查", () => {
   it("能够正常在 jsdom 中渲染 React 组件", () => {
     render(<SmokePlaceholder />);
     const element = screen.getByTestId("smoke-root");
     expect(element).toBeInTheDocument();
-    expect(element).toHaveTextContent("Tool-Dock Ready");
+    expect(element).toHaveTextContent("Deck Pane Ready");
   });
 });

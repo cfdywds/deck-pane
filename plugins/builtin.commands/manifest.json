@@ -3,7 +3,7 @@
   "id": "builtin.commands",
   "name": "快捷 CLI 命令台",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": ["shell.launch"],
   "contributes": {
     "cardTypes": [

@@ -1,11 +1,11 @@
-# Tool-Dock Rust 后端依赖配置
+# Deck Pane Rust 后端依赖配置
 [package]
-name = "tool-dock"
+name = "deck-pane"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "tool_dock_lib"
+name = "deck_pane_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -778,7 +778,7 @@ describe("CardShell 与 FloatingOrb 交互完善", () => {
     expect(orbHandle).not.toHaveAttribute("title");
     fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
     expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-      "Tool-Dock 控制球（拖拽可移动）",
+      "Deck Pane 控制球（拖拽可移动）",
     );
     expect(screen.getByTestId("orb-action-toggle-hide-all")).toBeInTheDocument();
 

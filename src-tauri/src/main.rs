@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    tool_dock_lib::run();
+    deck_pane_lib::run();
 }

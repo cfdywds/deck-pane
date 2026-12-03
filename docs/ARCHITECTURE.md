@@ -1,4 +1,4 @@
-# Tool-Dock 项目整体架构与卡片开发指南
+# Deck Pane 项目整体架构与卡片开发指南
 
 > 本文档面向后续继续开发、重构或扩展卡片模块的工程师与 AI Agent，汇总当前工程的最新架构、数据流、Win32 双态机制与卡片开发约束。
 
@@ -26,7 +26,7 @@
 | `settings` | `settings.html` | `SettingsApp.tsx` | 点击打开设置时 `ensure_settings_window` 懒创建；关闭窗口直接销毁回收 WebView2 进程 |
 
 ### 关键 Win32 原生模块（`src-tauri/src/win32/`）
-- `desktop_layer.rs`：通过无锁 `WH_MOUSE_LL` 钩子记录光标坐标，唤醒单一串行线程 `tool-dock-hit-test-apply` 结合 `HitRegionTracker` 与 `WindowFromPoint` 切换 `WS_EX_TRANSPARENT`，实现**卡片可交互、空白壁纸 100% 鼠标穿透**，并防跨线程脱节锁死。
+- `desktop_layer.rs`：通过无锁 `WH_MOUSE_LL` 钩子记录光标坐标，唤醒单一串行线程 `deck-pane-hit-test-apply` 结合 `HitRegionTracker` 与 `WindowFromPoint` 切换 `WS_EX_TRANSPARENT`，实现**卡片可交互、空白壁纸 100% 鼠标穿透**，并防跨线程脱节锁死。
 - `foreground_hook.rs`：基于 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 零轮询监听前台窗口变化（识别 `Progman`、`WorkerW` 及归属桌面树的 `SHELLDLL_DefView` / `SysListView32`）。
 - `edge_handle.rs`：屏幕边缘中段 30%~70% 区域 4px 原生感应条（桌面态激活或全屏免打扰时自动抑制触发）。
 - `hotkeys.rs`：原生 `RegisterHotKey` 全局快捷键（呼出抽屉、新建卡片、随笔速记、全局搜索）。
@@ -38,14 +38,14 @@
 ## 3. 目录结构与模块职责
 
 ```text
-tool-dock/
+deck-pane/
 ├── index.html / drawer.html / settings.html   # 三窗体 HTML 入口
 ├── plugins/                                   # 内置主题与官方插件清单/资产
 │   ├── builtin.themes/                        # 内置主题 tokens (light-frosted / soft-mica / adaptive-clear)
 │   └── builtin.{desktop-organizer,todo,clipboard,commands,monitor-pomodoro}/
 ├── docs/
 │   ├── ARCHITECTURE.md                        # 本架构指南
-│   ├── handoffs/tool-dock-design.md           # 研发交接与变更日志
+│   ├── handoffs/deck-pane-design.md           # 研发交接与变更日志
 │   └── superpowers/{specs,plans}/             # 规格书与分步实施计划
 ├── src/                                       # React + TypeScript 前端
 │   ├── windows/                               # DesktopApp / DrawerApp / SettingsApp

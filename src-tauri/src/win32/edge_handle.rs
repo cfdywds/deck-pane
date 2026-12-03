@@ -256,7 +256,7 @@ mod native_edge {
     }
 
     fn edge_class_name() -> Vec<u16> {
-        "ToolDockEdgeHandle\0".encode_utf16().collect()
+        "DeckPaneEdgeHandle\0".encode_utf16().collect()
     }
 
     fn ensure_edge_class_registered() -> Result<(), String> {
@@ -393,7 +393,7 @@ mod native_edge {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
         let handle = std::thread::Builder::new()
-            .name("tool-dock-edge-handle".to_string())
+            .name("deck-pane-edge-handle".to_string())
             .spawn(move || unsafe {
                 let class_name = edge_class_name();
                 let width = (rect.right - rect.left).max(1);

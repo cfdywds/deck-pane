@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn saves_individual_markdown_and_finds_via_fts() {
-        let dir = std::env::temp_dir().join("tooldock_notes_fts_test");
+        let dir = std::env::temp_dir().join("deckpane_notes_fts_test");
         std::fs::remove_dir_all(&dir).ok();
         let store = NotesStore::open(&dir.join("notes"), &dir.join("idx.db")).unwrap();
 
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn lists_all_saved_notes_and_updates_existing_note() {
-        let dir = std::env::temp_dir().join("tooldock_notes_list_test");
+        let dir = std::env::temp_dir().join("deckpane_notes_list_test");
         std::fs::remove_dir_all(&dir).ok();
         let store = NotesStore::open(&dir.join("notes"), &dir.join("idx.db")).unwrap();
 
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn rejects_path_traversal_note_id() {
-        let dir = std::env::temp_dir().join("tooldock_notes_traversal_test");
+        let dir = std::env::temp_dir().join("deckpane_notes_traversal_test");
         std::fs::remove_dir_all(&dir).ok();
         let store = NotesStore::open(&dir.join("notes"), &dir.join("idx.db")).unwrap();
 
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn handles_special_characters_in_fts_query() {
-        let dir = std::env::temp_dir().join("tooldock_notes_fts_special_test");
+        let dir = std::env::temp_dir().join("deckpane_notes_fts_special_test");
         std::fs::remove_dir_all(&dir).ok();
         let store = NotesStore::open(&dir.join("notes"), &dir.join("idx.db")).unwrap();
 
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn reads_full_note_body_beyond_120_chars_and_rejects_invalid_id() {
-        let dir = std::env::temp_dir().join("tooldock_notes_read_full_test");
+        let dir = std::env::temp_dir().join("deckpane_notes_read_full_test");
         std::fs::remove_dir_all(&dir).ok();
         let store = NotesStore::open(&dir.join("notes"), &dir.join("idx.db")).unwrap();
 

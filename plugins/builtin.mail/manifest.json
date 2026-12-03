@@ -3,7 +3,7 @@
   "id": "builtin.mail",
   "name": "邮箱聚合",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": ["net.fetch"],
   "contributes": {
     "cardTypes": [

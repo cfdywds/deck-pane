@@ -92,7 +92,7 @@ export function CardGalleryModal({
       >
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold">新建 Tool-Dock 卡片</h2>
+            <h2 className="text-sm font-semibold">新建 Deck Pane 卡片</h2>
             <p className="text-[11px] text-[var(--td-text-muted)]">
               选择卡片类型，将自动寻找桌面右侧不重叠空位放置
             </p>

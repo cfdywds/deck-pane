@@ -191,7 +191,7 @@ function resolveInitialSettingsTab(): SettingsTabId {
 }
 
 /**
- * Tool-Dock 设置与插件管理中心窗口
+ * Deck Pane 设置与插件管理中心窗口
  */
 export function SettingsApp({
   initialSettings,
@@ -462,7 +462,7 @@ export function SettingsApp({
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `tool-dock-backup-${Date.now()}.json`;
+      link.download = `deck-pane-backup-${Date.now()}.json`;
       link.style.display = "none";
       document.body.appendChild(link);
       link.click();
@@ -524,7 +524,7 @@ export function SettingsApp({
         <div className="space-y-4">
           <div className="px-2">
             <h1 className="text-sm font-bold tracking-tight text-slate-900">
-              Tool-Dock 工具坞
+              Deck Pane 工具坞
             </h1>
             <p className="text-[11px] text-slate-500 mt-0.5">设置与插件中心</p>
           </div>
@@ -551,7 +551,7 @@ export function SettingsApp({
         </div>
 
         <div className="px-2 pt-4 border-t border-slate-100 text-[10px] text-slate-400">
-          Tool-Dock 双模桌面引擎
+          Deck Pane 双模桌面引擎
         </div>
       </aside>
 
@@ -583,7 +583,7 @@ export function SettingsApp({
                 <div>
                   <div className="font-medium">开机自启</div>
                   <div className="text-[11px] text-slate-500">
-                    登录 Windows 时自动启动 Tool-Dock 常驻托盘
+                    登录 Windows 时自动启动 Deck Pane 常驻托盘
                   </div>
                 </div>
                 <input

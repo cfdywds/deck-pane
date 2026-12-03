@@ -1,4 +1,4 @@
-# Tool-Dock 扩展开发规范
+# Deck Pane 扩展开发规范
 
 本文件是插件作者与后续维护者的契约来源。它描述 **什么能做、什么必须做、什么绝对不许做**；架构层面的原因见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 

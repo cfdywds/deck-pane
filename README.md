@@ -1,4 +1,4 @@
-# Tool-Dock
+# Deck Pane
 
 Windows 桌面双态效率工作台：桌面壁纸层铺开 Bento 卡片，工作时从屏幕边缘滑出抽屉，两态共享同一份卡片数据。
 
@@ -27,8 +27,8 @@ npm run tauri build    # 产出 exe 与 NSIS 安装包
 
 产物路径：
 
-- `src-tauri/target/release/tool-dock.exe`
-- `src-tauri/target/release/bundle/nsis/Tool-Dock_*_x64-setup.exe`
+- `src-tauri/target/release/deck-pane.exe`
+- `src-tauri/target/release/bundle/nsis/Deck Pane_*_x64-setup.exe`
 
 ## 常用命令
 
@@ -45,7 +45,7 @@ npx tsc --noEmit                                              # 类型检查
 ## 目录结构
 
 ```text
-tool-dock/
+deck-pane/
 ├── index.html / drawer.html / settings.html   # 三窗体入口
 ├── plugins/                                   # 官方内置主题与卡片插件
 ├── src/
@@ -85,7 +85,7 @@ tool-dock/
 
 ## 扩展开发
 
-Tool-Dock 的卡片与主题都通过 `plugins/<id>/manifest.json` 声明式扩展，官方卡片同样如此（邮箱聚合就是 `plugins/builtin.mail`），新增卡片一律走插件接入。关键契约：
+Deck Pane 的卡片与主题都通过 `plugins/<id>/manifest.json` 声明式扩展，官方卡片同样如此（邮箱聚合就是 `plugins/builtin.mail`），新增卡片一律走插件接入。关键契约：
 
 - `contributes.cardTypes[]` 声明卡片类型：`typeId`、`title`、`entry`、`defaultSize`、`configSchema`（自动生成配置表单）、`unique`（唯一卡片）。
 - `contributes.themes[]` 声明主题：只提供 `--td-*` 设计令牌，不允许覆盖组件样式。
@@ -108,4 +108,4 @@ Tool-Dock 的卡片与主题都通过 `plugins/<id>/manifest.json` 声明式扩�
 
 ## 命名提醒
 
-GitHub 上存在同名项目 `ErikPrograa/ToolDock`，对外发布时建议使用差异化名称（如 `ToolDock-Deck` / `EdgeDock`）并检查商标与许可证。
+GitHub 上存在同名项目 `ErikPrograa/DeckPane`，对外发布时建议使用差异化名称（如 `DeckPane-Deck` / `EdgeDock`）并检查商标与许可证。

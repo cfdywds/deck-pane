@@ -3,7 +3,7 @@
   "id": "builtin.clipboard",
   "name": "剪贴板历史速览卡",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": ["clipboard.read", "clipboard.write", "fs.read"],
   "contributes": {
     "cardTypes": [

@@ -1563,7 +1563,7 @@ pub fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         return Ok(existing);
     }
     WebviewWindowBuilder::new(app, "drawer", WebviewUrl::App("drawer.html".into()))
-        .title("Tool-Dock Drawer")
+        .title("Deck Pane Drawer")
         .transparent(true)
         .decorations(false)
         .resizable(false)
@@ -1614,7 +1614,7 @@ fn ensure_settings_window_with_tab(
         None => "settings.html".to_string(),
     };
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
-        .title("Tool-Dock 设置与插件中心")
+        .title("Deck Pane 设置与插件中心")
         .inner_size(980.0, 680.0)
         .visible(false)
         .build()
@@ -1756,7 +1756,7 @@ pub fn privacy_unlock_with_hello(
     if available != HelloAvailability::Available {
         return Err(format!("hello_unavailable:{available:?}"));
     }
-    match request_verification("解锁 Tool-Dock 私密内容") {
+    match request_verification("解锁 Deck Pane 私密内容") {
         Ok(HelloOutcome::Verified) => {
             let snapshot = {
                 let mut guard = state
@@ -2429,7 +2429,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("tooldock_cmd_{tag}_{nanos}"));
+        let root = std::env::temp_dir().join(format!("deckpane_cmd_{tag}_{nanos}"));
         let exe_dir = root.join("app");
         let custom_data = root.join("data");
         fs::create_dir_all(&exe_dir).unwrap();
@@ -2867,7 +2867,7 @@ mod tests {
     #[test]
     fn classifies_dropped_dirs_tools_and_files() {
         let root = std::env::temp_dir().join(format!(
-            "tool_dock_drop_test_{}",
+            "deck_pane_drop_test_{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

@@ -3,7 +3,7 @@
   "id": "builtin.desktop-organizer",
   "name": "桌面整理与收纳箱",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": ["fs.read", "desktop.icons", "shell.launch"],
   "contributes": {
     "cardTypes": [

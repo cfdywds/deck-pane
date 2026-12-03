@@ -15,7 +15,7 @@ pub const MAX_FETCH_LIMIT: u32 = 50;
 pub const DEFAULT_ENTERPRISE_HOST: &str = "mail.yunda-tec.com";
 
 /// 客户端标识名称（RFC 2971 ID 命令使用）
-pub const CLIENT_ID_NAME: &str = "Tool-Dock";
+pub const CLIENT_ID_NAME: &str = "Deck Pane";
 
 /// 客户端标识版本（与 Cargo 包版本保持一致）
 pub const CLIENT_ID_VERSION: &str = "0.1.0";
@@ -170,7 +170,7 @@ pub fn normalize_fetch_limit(limit: u32) -> u32 {
 /// 构造 RFC 2971 `ID` 客户端标识命令（QQ / 163 登录成功后立即发送）
 pub fn build_imap_id_command() -> String {
     format!(
-        "ID (\"name\" \"{CLIENT_ID_NAME}\" \"version\" \"{CLIENT_ID_VERSION}\" \"vendor\" \"{CLIENT_ID_NAME}\" \"support-email\" \"support@tool-dock.local\")"
+        "ID (\"name\" \"{CLIENT_ID_NAME}\" \"version\" \"{CLIENT_ID_VERSION}\" \"vendor\" \"{CLIENT_ID_NAME}\" \"support-email\" \"support@deck-pane.local\")"
     )
 }
 

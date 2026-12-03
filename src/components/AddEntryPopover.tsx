@@ -273,7 +273,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
               onChange={(e) => setTargetPath(e.target.value)}
               placeholder={
                 entryType === "folder"
-                  ? "D:\\Projects\\tool-dock"
+                  ? "D:\\Projects\\deck-pane"
                   : "D:\\Docs\\notes.pdf"
               }
               className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900"

@@ -3,7 +3,7 @@
   "id": "builtin.monitor-pomodoro",
   "name": "系统监控与番茄钟",
   "version": "1.0.0",
-  "author": "Tool-Dock",
+  "author": "Deck Pane",
   "permissions": ["system.stats"],
   "contributes": {
     "cardTypes": [

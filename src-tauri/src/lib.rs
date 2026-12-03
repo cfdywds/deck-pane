@@ -284,7 +284,7 @@ fn setup_tray_icon(
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Tool-Dock")
+        .tooltip("Deck Pane")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_settings" => {
                 // 菜单事件跑在菜单的模态消息循环里，创建 WebView2 窗口会等嵌套消息循环而死锁
@@ -446,6 +446,10 @@ pub fn run() {
             );
             app.manage(state);
 
+            // 改名迁移：旧产品名的开机自启项迁移到新值，避免用户开机启动失效
+            if shell_ops::is_legacy_autostart_enabled() && !shell_ops::is_autostart_enabled() {
+                let _ = shell_ops::set_autostart_enabled(true);
+            }
             let autostart_active = settings.autostart || shell_ops::is_autostart_enabled();
             let autostart_menu_item = setup_tray_icon(app.handle(), autostart_active)?;
 

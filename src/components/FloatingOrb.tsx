@@ -256,7 +256,7 @@ export function FloatingOrb({
       data-hit-region="orb"
       onMouseEnter={() => {
         setHovered(true);
-        setTooltipText((prev) => prev ?? "Tool-Dock 控制球（拖拽可移动）");
+        setTooltipText((prev) => prev ?? "Deck Pane 控制球（拖拽可移动）");
       }}
       onMouseLeave={() => {
         setHovered(false);
@@ -304,7 +304,7 @@ export function FloatingOrb({
               aria-label={item.label}
               onClick={item.onClick}
               onMouseEnter={() => setTooltipText(item.label)}
-              onMouseLeave={() => setTooltipText("Tool-Dock 控制球（拖拽可移动）")}
+              onMouseLeave={() => setTooltipText("Deck Pane 控制球（拖拽可移动）")}
               style={{
                 left: item.left,
                 top: item.top,
@@ -324,9 +324,9 @@ export function FloatingOrb({
 
       <div
         data-testid="floating-orb-handle"
-        aria-label="Tool-Dock 悬浮控制球（拖拽可移动）"
+        aria-label="Deck Pane 悬浮控制球（拖拽可移动）"
         onMouseDown={handleMouseDown}
-        onMouseEnter={() => setTooltipText("Tool-Dock 控制球（拖拽可移动）")}
+        onMouseEnter={() => setTooltipText("Deck Pane 控制球（拖拽可移动）")}
         style={{
           backgroundColor: "var(--td-card-bg)",
           borderColor: "var(--td-card-border)",

@@ -124,7 +124,7 @@ export function FolderMirrorCard({
                   saveFolderPath();
                 }
               }}
-              placeholder="例如：D:\\Projects\\tool-dock"
+              placeholder="例如：D:\\Projects\\deck-pane"
               className="w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-slate-900"
             />
             <div className="flex justify-end gap-1.5">

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Tool-Dock 桌面、抽屉与设置三窗体共享的核心事件与窗口能力权限",
+  "description": "Deck Pane 桌面、抽屉与设置三窗体共享的核心事件与窗口能力权限",
   "windows": [
     "desktop",
     "drawer",

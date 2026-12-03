@@ -265,7 +265,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("tooldock_plugin_{tag}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("deckpane_plugin_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -13,19 +13,35 @@ pub struct BootstrapConfig {
     pub custom_data_dir: Option<String>,
 }
 
-/// 计算默认数据根目录：优先便携 ./data，其次 %APPDATA%/tool-dock
+/// 当前应用数据目录名
+pub const APP_DIR_NAME: &str = "deck-pane";
+/// 改名前的应用数据目录名（一次性迁移用）
+pub const LEGACY_APP_DIR_NAME: &str = "tool-dock";
+/// 当前数据库文件名
+pub const DB_FILE_NAME: &str = "deck-pane.db";
+/// 改名前的数据库文件名
+pub const LEGACY_DB_FILE_NAME: &str = "tool-dock.db";
+
+/// 计算默认数据根目录：优先便携 ./data，其次 %APPDATA%/deck-pane
 fn default_base_dir(exe_dir: &Path) -> PathBuf {
     let portable_dir = exe_dir.join("data");
     if portable_dir.exists() {
-        portable_dir
-    } else if let Ok(appdata) = std::env::var("APPDATA") {
-        PathBuf::from(appdata).join("tool-dock")
-    } else {
-        portable_dir
+        return portable_dir;
     }
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return portable_dir;
+    };
+    let base = PathBuf::from(appdata);
+    let current = base.join(APP_DIR_NAME);
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    // 项目改名后整体迁移旧数据目录，避免用户数据"消失"
+    if !current.exists() && legacy.exists() && std::fs::rename(&legacy, &current).is_err() {
+        let _ = std::fs::create_dir_all(&current);
+    }
+    current
 }
 
-/// 解析引导指针文件路径（./data/bootstrap.json 或 %APPDATA%/tool-dock/bootstrap.json）
+/// 解析引导指针文件路径（./data/bootstrap.json 或 %APPDATA%/deck-pane/bootstrap.json）
 pub fn bootstrap_file_path(exe_dir: &Path) -> PathBuf {
     default_base_dir(exe_dir).join("bootstrap.json")
 }
@@ -84,7 +100,7 @@ pub struct DataPaths {
 }
 
 impl DataPaths {
-    /// 解析本地数据根目录：优先自定义路径，其次便携 ./data，最后 %APPDATA%/tool-dock
+    /// 解析本地数据根目录：优先自定义路径，其次便携 ./data，最后 %APPDATA%/deck-pane
     pub fn resolve(custom_root: Option<&Path>, exe_dir: &Path) -> Self {
         let root = if let Some(custom) = custom_root {
             custom.to_path_buf()
@@ -92,12 +108,20 @@ impl DataPaths {
             default_base_dir(exe_dir)
         };
 
+        // 数据库文件名随项目改名迁移
+        let db_file = root.join(DB_FILE_NAME);
+        if !db_file.exists() {
+            let legacy_db = root.join(LEGACY_DB_FILE_NAME);
+            if legacy_db.exists() {
+                let _ = std::fs::rename(&legacy_db, &db_file);
+            }
+        }
         let config_dir = root.join("config");
         Self {
             snapshots_dir: config_dir.join("snapshots"),
             notes_dir: root.join("notes"),
             vault_file: root.join("vault").join("secrets.enc"),
-            db_file: root.join("tool-dock.db"),
+            db_file,
             plugins_dir: exe_dir.join("plugins"),
             cache_dir: root.join("cache"),
             config_dir,
@@ -163,7 +187,7 @@ mod tests {
             resolved.vault_file,
             custom_root.join("vault").join("secrets.enc")
         );
-        assert_eq!(resolved.db_file, custom_root.join("tool-dock.db"));
+        assert_eq!(resolved.db_file, custom_root.join(DB_FILE_NAME));
         assert_eq!(resolved.plugins_dir, exe_dir.join("plugins"));
         assert_eq!(resolved.cache_dir, custom_root.join("cache"));
 

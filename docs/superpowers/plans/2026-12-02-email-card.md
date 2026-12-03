@@ -1,6 +1,6 @@
 # 邮箱卡片（第 1 期）实施计划
 
-> **说明**：基于设计规格书 [2026-12-02-email-card-design.md](../specs/2026-12-02-email-card-design.md) 拆分的 TDD 实施步骤，遵循 Tool-Dock 双态单源架构与敏感凭据零泄露红线。
+> **说明**：基于设计规格书 [2026-12-02-email-card-design.md](../specs/2026-12-02-email-card-design.md) 拆分的 TDD 实施步骤，遵循 Deck Pane 双态单源架构与敏感凭据零泄露红线。
 
 ## Task 1：Rust 邮件数据库层（`mail_db.rs`）
 - **文件**：`src-tauri/src/storage/mail_db.rs`、`src-tauri/src/storage/mod.rs`
@@ -15,7 +15,7 @@
 - **文件**：`src-tauri/src/mail/{mod.rs,presets.rs,imap_client.rs,oauth_gmail.rs}`
 - **内容**：
   - 内置 `qq` / `163` / `enterprise`（默认建议 `mail.yunda-tec.com`） / `gmail` 预设参数与 Webmail 跳转链接生成器；
-  - 实现 IMAP 连接封装：自动判断 `ssl` (993) / `starttls` (143)，为 `163` 自动发送 `ID ("name" "Tool-Dock" "version" "0.1.0")`，支持 `LOGIN` 与 `XOAUTH2`；
+  - 实现 IMAP 连接封装：自动判断 `ssl` (993) / `starttls` (143)，为 `163` 自动发送 `ID ("name" "Deck Pane" "version" "0.1.0")`，支持 `LOGIN` 与 `XOAUTH2`；
   - 使用 `mail-parser` 解码邮件头与纯文本/HTML 正文摘要；
   - 实现 Gmail Loopback OAuth2 PKCE 授权与 Access Token 自动刷新。
 - **测试**：服务商预设校验、RFC 2971 网易识别逻辑、XOAUTH2 SASL 载荷格式化与 MIME 解析单元测试（中文编码、Multipart HTML+Plain 提取）。
@@ -43,4 +43,4 @@
 
 ## Task 5：全量联调、真机连调提示与打包交付
 - 运行 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`、`npx vitest run`、`npm run tauri build`；
-- 更新 `docs/handoffs/tool-dock-design.md`。
+- 更新 `docs/handoffs/deck-pane-design.md`。
