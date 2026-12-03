@@ -1,0 +1,54 @@
+# Tool-Dock Rust 后端依赖配置
+[package]
+name = "tool-dock"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tool_dock_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.2", features = ["tray-icon"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+rand = "0.8"
+base64 = "0.22"
+notify = "7.0"
+sysinfo = "0.33"
+tokio = { version = "1.42", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+# IMAP 客户端保留默认 native-tls（Windows 原生 SChannel，零 OpenSSL 编译依赖）
+imap = "2.4.1"
+# 与 imap 共用同一 native-tls 实现，仅用于显式构建 TlsConnector（Windows 走 SChannel）
+native-tls = "0.2"
+# MIME 解析器启用 full_encoding 以正确解码 QQ/163 常见的 GBK/GB18030 中文正文
+mail-parser = { version = "1.0.3", features = ["full_encoding"] }
+# Gmail OAuth2 PKCE 使用的 SHA-256 纯 Rust 实现（无 OpenSSL 依赖）
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging"
+] }

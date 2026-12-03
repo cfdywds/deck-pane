@@ -1,0 +1,40 @@
+; Tool-Dock NSIS 安装与卸载钩子：重建带独立版本图标路径的桌面/开始菜单快捷方式并通知 Shell 刷新图标缓存
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  !ifdef MUI_FINISHPAGE_SHOWREADME_FUNCTION
+    !undef MUI_FINISHPAGE_SHOWREADME_FUNCTION
+  !endif
+  !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcutWithFreshIcon
+
+  Function CreateDesktopShortcutWithFreshIcon
+    Call CreateOrUpdateDesktopShortcut
+    ${If} ${FileExists} "$INSTDIR\icons\app-v2.ico"
+      ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+        Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+        CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\icons\app-v2.ico" 0
+        !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
+      ${EndIf}
+    ${EndIf}
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, p 0, p 0)'
+  FunctionEnd
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} ${FileExists} "$INSTDIR\icons\app-v2.ico"
+    ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+      CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\icons\app-v2.ico" 0
+      !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\icons\app-v2.ico" 0
+      !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    ${EndIf}
+  ${EndIf}
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, p 0, p 0)'
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, p 0, p 0)'
+!macroend
