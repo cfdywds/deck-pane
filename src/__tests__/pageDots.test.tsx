@@ -88,8 +88,6 @@ describe("PageDots", () => {
 });
 
 // 1024px 窗口下：整理卡 x=0.02/宽 400 → 左栏右边界 420.48px，页宽 603.52px；
-// 右侧卡片右边界 1452.8px（窗口变窄后遗留的越界坐标）→ 内容宽 1032.32px → 2 页
-const PAGE_WIDTH_PX = 603.52;
 
 const organizerCard: CardInstance = {
   id: "starter-organizer",
