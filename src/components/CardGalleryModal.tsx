@@ -84,7 +84,7 @@ export function CardGalleryModal({
       data-testid="card-gallery-modal"
       data-hit-region="modal"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center td-backdrop p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}

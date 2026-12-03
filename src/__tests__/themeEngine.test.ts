@@ -2,9 +2,11 @@
 import { describe, expect, it } from "vitest";
 import {
   ALPHA_CONTRAST_THRESHOLD,
+  BUILTIN_FALLBACK_THEMES,
   applyThemeTokens,
   clampCardOpacity,
   normalizeSurfaceTokens,
+  resolveThemeDefaultOpacity,
   splitColorToken,
 } from "../shared/themeEngine";
 
@@ -70,17 +72,26 @@ describe("normalizeSurfaceTokens", () => {
 });
 
 describe("clampCardOpacity", () => {
-  it("夹到 0.35 ~ 1，非法值回退 1", () => {
-    expect(clampCardOpacity(0.1)).toBe(0.35);
+  it("夹到 0.30 ~ 1，非法值回退 0.66", () => {
+    expect(clampCardOpacity(0.1)).toBe(0.3);
     expect(clampCardOpacity(2)).toBe(1);
     expect(clampCardOpacity(0.6)).toBe(0.6);
-    expect(clampCardOpacity(undefined)).toBe(1);
-    expect(clampCardOpacity("abc")).toBe(1);
+    expect(clampCardOpacity(undefined)).toBe(0.66);
+    expect(clampCardOpacity("abc")).toBe(0.66);
+  });
+});
+
+describe("resolveThemeDefaultOpacity", () => {
+  it("提取内置三套主题各自对应的默认透明度", () => {
+    const byId = new Map(BUILTIN_FALLBACK_THEMES.map((t) => [t.id, t]));
+    expect(resolveThemeDefaultOpacity(byId.get("light-frosted")!)).toBe(0.66);
+    expect(resolveThemeDefaultOpacity(byId.get("adaptive-clear")!)).toBe(0.34);
+    expect(resolveThemeDefaultOpacity(byId.get("soft-mica")!)).toBe(0.72);
   });
 });
 
 describe("applyThemeTokens", () => {
-  it("写入 rgb/alpha 两套令牌与全局系数", () => {
+  it("写入 rgb/alpha 与实效 --td-card-bg（100% 即实心 1）", () => {
     applyThemeTokens(
       document,
       { "--td-card-bg": "rgba(34, 40, 52, 0.72)" },
@@ -91,7 +102,17 @@ describe("applyThemeTokens", () => {
     expect(style.getPropertyValue("--td-card-rgb")).toBe("34 40 52");
     expect(style.getPropertyValue("--td-card-base-alpha")).toBe("0.72");
     expect(style.getPropertyValue("--td-alpha")).toBe("0.8");
+    expect(style.getPropertyValue("--td-card-bg")).toBe("rgb(34 40 52 / 0.8)");
     expect(document.documentElement.dataset.tdAlphaContrast).toBe("0");
+
+    // 100% 应产生真正实心的 alpha=1 背景
+    applyThemeTokens(
+      document,
+      { "--td-card-bg": "rgba(255, 255, 255, 0.66)" },
+      "",
+      { alpha: 1 },
+    );
+    expect(style.getPropertyValue("--td-card-bg")).toBe("rgb(255 255 255 / 1)");
   });
 
   it("低于对比度阈值时标记 data-td-alpha-contrast", () => {

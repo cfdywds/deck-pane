@@ -64,7 +64,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   fullscreenQuiet: true,
   layoutLocked: false,
   autostart: false,
-  cardOpacity: 1,
+  cardOpacity: 0.66,
   privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
   orbPosition: {
     xPct: 0.94,
@@ -120,17 +120,36 @@ export function resolveActiveTheme(
 }
 
 /** 卡片透明度可调区间与对比度阈值 */
-export const MIN_CARD_OPACITY = 0.35;
+export const MIN_CARD_OPACITY = 0.3;
 export const MAX_CARD_OPACITY = 1;
 export const ALPHA_CONTRAST_THRESHOLD = 0.55;
 
-/** 归一副全局透明度：非法值回退 1，越界夹到区间 */
+/** 归一全局透明度：非法值回退默认主题基准 0.66，越界夹到 0.30 ~ 1.0 */
 export function clampCardOpacity(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numeric)) {
-    return MAX_CARD_OPACITY;
+    return 0.66;
   }
-  return Math.min(MAX_CARD_OPACITY, Math.max(MIN_CARD_OPACITY, numeric));
+  return Math.min(
+    MAX_CARD_OPACITY,
+    Math.max(MIN_CARD_OPACITY, Number(numeric.toFixed(2))),
+  );
+}
+
+/** 提取指定主题预设的默认卡片透明度（例如 light-frosted = 0.66、adaptive-clear = 0.34、soft-mica = 0.72） */
+export function resolveThemeDefaultOpacity(theme: LoadedTheme): number {
+  const explicit = theme.tokens["--td-card-base-alpha"];
+  if (explicit !== undefined) {
+    return clampCardOpacity(Number(explicit));
+  }
+  const rawBg = theme.tokens["--td-card-bg"];
+  if (rawBg) {
+    const parsed = Number(splitColorToken(rawBg).alpha);
+    if (Number.isFinite(parsed)) {
+      return clampCardOpacity(parsed);
+    }
+  }
+  return 0.66;
 }
 
 /**
@@ -246,9 +265,35 @@ export function applyThemeTokens(
       rootStyle.setProperty(key, value);
     }
   }
-  // 全局透明度系数：只写一个变量，所有 .td-surface* 立即按新 alpha 重绘
+  // 绝对不透明度（0.30 ~ 1.0）：100% 即真·完全不透明（alpha = 1），条目/边框按相对主题基准缩放保证浅深主题皆可读
   const alpha = clampCardOpacity(options?.alpha);
+  const cardRgb = normalized["--td-card-rgb"] ?? "255 255 255";
+  const cardBaseAlpha =
+    Number(normalized["--td-card-base-alpha"] ?? "0.66") || 0.66;
+  const itemRgb = normalized["--td-item-rgb"] ?? cardRgb;
+  const itemBaseAlpha =
+    Number(normalized["--td-item-base-alpha"] ?? "0.56") || 0.56;
+  const borderRgb = normalized["--td-border-rgb"] ?? "255 255 255";
+  const borderBaseAlpha =
+    Number(normalized["--td-border-base-alpha"] ?? "0.78") || 0.78;
+
+  const safeBase = Math.max(cardBaseAlpha, 0.2);
+  const detailScale = Math.max(0.45, Math.min(1.5, alpha / safeBase));
+  const itemAlpha = Number(
+    Math.min(0.95, Math.max(0.04, itemBaseAlpha * detailScale)).toFixed(3),
+  );
+  const borderAlpha = Number(
+    (alpha >= 0.99
+      ? Math.max(borderBaseAlpha, 0.92)
+      : Math.min(1, Math.max(0.12, borderBaseAlpha * detailScale))
+    ).toFixed(3),
+  );
+
   rootStyle.setProperty("--td-alpha", String(alpha));
+  rootStyle.setProperty("--td-detail-scale", String(Number(detailScale.toFixed(3))));
+  rootStyle.setProperty("--td-card-bg", `rgb(${cardRgb} / ${alpha})`);
+  rootStyle.setProperty("--td-item-bg", `rgb(${itemRgb} / ${itemAlpha})`);
+  rootStyle.setProperty("--td-card-border", `rgb(${borderRgb} / ${borderAlpha})`);
   // 低透明度下加文字阴影兜底（CSS 按 data 属性匹配，避免给每张卡片挂类）
   doc.documentElement.dataset.tdAlphaContrast =
     alpha < ALPHA_CONTRAST_THRESHOLD ? "1" : "0";

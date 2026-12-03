@@ -171,3 +171,40 @@ export interface PrivacySettings {
   lockOnBlur: boolean;
   helloEnabled: boolean;
 }
+
+/** 桌面布局历史快照触发来源 */
+export type LayoutHistoryReason =
+  | "manual_drag"
+  | "manual_resize"
+  | "compact_bento"
+  | "add_starter"
+  | "card_change"
+  | "before_restore"
+  | "manual_save";
+
+/** 单张卡片在布局历史中的纯几何快照（不包含条目/邮件/随笔等业务数据） */
+export interface LayoutHistoryCardSnapshot {
+  cardId: string;
+  title: string;
+  kind: CardKind;
+  pluginTypeId?: string;
+  hidden: boolean;
+  collapsed?: boolean;
+  drawerOrder: number;
+  desktopLayout: DesktopRect;
+}
+
+/** 一条桌面布局历史记录 */
+export interface LayoutHistoryEntry {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  reason: LayoutHistoryReason;
+  label: string;
+  pinned?: boolean;
+  viewport: {
+    width: number;
+    height: number;
+  };
+  cards: LayoutHistoryCardSnapshot[];
+}

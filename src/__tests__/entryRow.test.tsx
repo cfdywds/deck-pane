@@ -240,7 +240,7 @@ describe("FloatingOrb", () => {
     );
     expect(screen.getByTestId("orb-action-align-desktop")).toHaveAttribute(
       "aria-label",
-      "对齐桌面布局",
+      "重排紧凑布局",
     );
     expect(screen.getByTestId("orb-action-toggle-hide-all")).toHaveAttribute(
       "aria-label",

@@ -7,6 +7,7 @@ import type { CardInstance, PrivacyDomain, PrivacySettings, PrivacySnapshot } fr
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
+import type { LayoutHistoryEntry } from "./types";
 import type { PluginManifest } from "./types";
 
 /** 已加载的主题插件资产 */
@@ -270,6 +271,7 @@ export function normalizeMailFetchLimit(limit: number | null | undefined): numbe
 /** Tauri 全局广播事件与载荷类型映射 */
 export interface IpcEventMap {
   "state:cards-updated": CardInstance[];
+  "state:layout-history-updated": LayoutHistoryEntry[];
   "state:settings-updated": DockSettings;
   "state:plugins-updated": LoadedPlugin[];
   "state:notes-updated": void;
@@ -284,6 +286,7 @@ export interface IpcEventMap {
   "dual-mode:foreground-changed": boolean;
   "dual-mode:edge-triggered": void;
   "drawer:shown": void;
+  "settings:navigate-tab": string;
   "ui:open-backup": void;
 }
 
@@ -328,6 +331,18 @@ export function loadCards(): Promise<CardInstance[]> {
 /** 保存全部卡片配置并广播同步 */
 export function saveCards(cards: CardInstance[]): Promise<void> {
   return safeInvoke("save_cards", { cards }, () => undefined);
+}
+
+/** 加载桌面布局历史记录 */
+export function loadLayoutHistory(): Promise<LayoutHistoryEntry[]> {
+  return safeInvoke("load_layout_history", undefined, () => []);
+}
+
+/** 保存桌面布局历史记录并广播同步 */
+export function saveLayoutHistory(
+  history: LayoutHistoryEntry[],
+): Promise<void> {
+  return safeInvoke("save_layout_history", { history }, () => undefined);
 }
 
 /** 加载应用全局设置 */
@@ -499,8 +514,8 @@ export function getAdjacentEdges(): Promise<DockEdge[]> {
 }
 
 /** 显示并聚焦设置与插件中心窗口 */
-export function openSettingsWindow(): Promise<void> {
-  return safeInvoke("open_settings_window", undefined, () => undefined);
+export function openSettingsWindow(tab?: string): Promise<void> {
+  return safeInvoke("open_settings_window", tab ? { tab } : undefined, () => undefined);
 }
 
 /** 读取当前系统壁纸路径 */
@@ -878,3 +893,18 @@ export function listenHotkeyGlobalSearch(
 export function listenDrawerShown(handler: () => void): Promise<UnlistenFn> {
   return listenEvent("drawer:shown", () => handler());
 }
+
+/** 监听桌面布局历史记录更新事件 */
+export function listenLayoutHistoryUpdated(
+  handler: (history: LayoutHistoryEntry[]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:layout-history-updated", handler);
+}
+
+/** 监听设置窗口跳转页签事件 */
+export function listenSettingsNavigateTab(
+  handler: (tab: string) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("settings:navigate-tab", handler);
+}
+

@@ -1,16 +1,21 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
 import { getAdjacentEdges } from "../shared/ipc";
 import { listPlugins } from "../shared/ipc";
 import { listenCardsUpdated } from "../shared/ipc";
 import { listenEvent } from "../shared/ipc";
+import { listenLayoutHistoryUpdated } from "../shared/ipc";
 import { listenPluginsUpdated } from "../shared/ipc";
+import { listenSettingsNavigateTab } from "../shared/ipc";
 import { listenSettingsUpdated } from "../shared/ipc";
 import { loadCards } from "../shared/ipc";
+import { loadLayoutHistory } from "../shared/ipc";
 import { loadSettings } from "../shared/ipc";
 import { reloadPlugins } from "../shared/ipc";
 import { restoreDesktopIconsIfDirty } from "../shared/ipc";
 import { saveCards } from "../shared/ipc";
+import { saveLayoutHistory } from "../shared/ipc";
 import { saveSettings } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
 import { toggleDrawer } from "../shared/ipc";
@@ -22,10 +27,16 @@ import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
 import { resolveActiveTheme } from "../shared/themeEngine";
 import { resolveAvailableThemes } from "../shared/themeEngine";
+import { resolveThemeDefaultOpacity } from "../shared/themeEngine";
+import {
+  appendLayoutHistorySnapshot,
+  restoreCardsFromLayoutSnapshot,
+} from "../shared/layoutHistory";
 import type { CardInstance } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import type { HotkeyConfig } from "../shared/types";
+import type { LayoutHistoryEntry } from "../shared/types";
 
 type SettingsTabId =
   | "general"
@@ -34,7 +45,6 @@ type SettingsTabId =
   | "themes"
   | "plugins"
   | "data"
-  | "privacy"
   | "privacy";
 
 type HotkeyField = keyof HotkeyConfig;
@@ -156,6 +166,30 @@ function formatHotkeyFromEvent(e: React.KeyboardEvent): string | null {
   return [...modifiers, mainKey].join("+");
 }
 
+function isValidSettingsTab(value: string | null | undefined): value is SettingsTabId {
+  return (
+    value === "general" ||
+    value === "edge" ||
+    value === "hotkeys" ||
+    value === "themes" ||
+    value === "plugins" ||
+    value === "data" ||
+    value === "privacy"
+  );
+}
+
+function resolveInitialSettingsTab(): SettingsTabId {
+  try {
+    const param = new URLSearchParams(window.location.search).get("tab");
+    if (isValidSettingsTab(param)) {
+      return param;
+    }
+  } catch {
+    // 忽略非浏览器参数读取异常
+  }
+  return "general";
+}
+
 /**
  * Tool-Dock 设置与插件管理中心窗口
  */
@@ -164,12 +198,15 @@ export function SettingsApp({
   initialPlugins,
   adjacentEdges,
 }: SettingsAppProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>("general");
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
+    resolveInitialSettingsTab(),
+  );
   const [settings, setSettings] = useState<DockSettings>(
     initialSettings ?? DEFAULT_DOCK_SETTINGS,
   );
   const [plugins, setPlugins] = useState<LoadedPlugin[]>(initialPlugins ?? []);
   const [cards, setCards] = useState<CardInstance[]>([]);
+  const [layoutHistory, setLayoutHistory] = useState<LayoutHistoryEntry[]>([]);
   const [fetchedAdjacentEdges, setFetchedAdjacentEdges] = useState<DockEdge[]>(
     [],
   );
@@ -190,15 +227,23 @@ export function SettingsApp({
   useEffect(() => {
     let active = true;
     void (async () => {
-      const [loadedSettings, loadedPlugins, loadedCards, loadedAdjacent] =
-        await Promise.all([
-          loadSettings(),
-          listPlugins(),
-          loadCards(),
-          adjacentEdges === undefined
-            ? getAdjacentEdges()
-            : Promise.resolve(adjacentEdges),
-        ]);
+      const [
+        loadedSettings,
+        loadedPlugins,
+        loadedCards,
+        loadedHistory,
+        loadedAdjacent,
+      ] = await Promise.all([
+        loadSettings(),
+        listPlugins(),
+        loadCards(),
+        typeof loadLayoutHistory === "function"
+          ? loadLayoutHistory()
+          : Promise.resolve<LayoutHistoryEntry[]>([]),
+        adjacentEdges === undefined
+          ? getAdjacentEdges()
+          : Promise.resolve(adjacentEdges),
+      ]);
       if (!active) {
         return;
       }
@@ -211,6 +256,9 @@ export function SettingsApp({
         setPlugins(loadedPlugins);
       }
       setCards(loadedCards);
+      if (Array.isArray(loadedHistory)) {
+        setLayoutHistory(loadedHistory);
+      }
       if (adjacentEdges === undefined) {
         setFetchedAdjacentEdges(loadedAdjacent);
       }
@@ -222,6 +270,15 @@ export function SettingsApp({
           setCards(nextCards);
         }
       }),
+      ...(typeof listenLayoutHistoryUpdated === "function"
+        ? [
+            listenLayoutHistoryUpdated((nextHistory) => {
+              if (active && Array.isArray(nextHistory)) {
+                setLayoutHistory(nextHistory);
+              }
+            }),
+          ]
+        : []),
       listenSettingsUpdated((nextSettings) => {
         if (active) {
           settingsRef.current = nextSettings;
@@ -234,6 +291,15 @@ export function SettingsApp({
           setPlugins(nextPlugins);
         }
       }),
+      ...(typeof listenSettingsNavigateTab === "function"
+        ? [
+            listenSettingsNavigateTab((tab) => {
+              if (active && isValidSettingsTab(tab)) {
+                setActiveTab(tab);
+              }
+            }),
+          ]
+        : []),
       listenEvent("ui:open-backup", () => {
         if (active) {
           setActiveTab("data");
@@ -452,9 +518,9 @@ export function SettingsApp({
   return (
     <div
       data-window="settings"
-      className="min-h-screen bg-slate-50 text-slate-900 flex text-xs select-none"
+      className="h-screen overflow-hidden bg-slate-50 text-slate-900 flex text-xs select-none"
     >
-      <aside className="w-52 shrink-0 border-r border-slate-200 bg-white p-4 flex flex-col justify-between">
+      <aside className="w-52 shrink-0 h-full overflow-y-auto border-r border-slate-200 bg-white p-4 flex flex-col justify-between">
         <div className="space-y-4">
           <div className="px-2">
             <h1 className="text-sm font-bold tracking-tight text-slate-900">
@@ -489,7 +555,7 @@ export function SettingsApp({
         </div>
       </aside>
 
-      <main className="flex-1 p-6 overflow-y-auto space-y-5">
+      <main className="flex-1 h-full min-h-0 p-6 overflow-y-auto space-y-5">
         {statusNotice && (
           <div className="rounded-xl px-3.5 py-2 bg-blue-50 border border-blue-200 text-blue-800 flex items-center justify-between">
             <span>{statusNotice}</span>
@@ -877,35 +943,79 @@ export function SettingsApp({
             </div>
 
             <div className="rounded-xl border border-slate-200 p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-700">卡片透明度</span>
-                <span className="text-[11px] text-slate-500">
-                  {Math.round(settings.cardOpacity * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={35}
-                max={100}
-                step={5}
-                value={Math.round(settings.cardOpacity * 100)}
-                aria-label="卡片透明度"
-                onChange={(e) => {
-                  void updateAndSaveSettings({
-                    ...settings,
-                    cardOpacity: clampCardOpacity(Number(e.target.value) / 100),
-                  });
-                }}
-                className="w-full accent-blue-600"
-              />
-              <p className="text-[10px] text-slate-500">
-                只影响卡片表面，不改变文字与主题色；低于 55% 时自动加文字阴影保证可读。
-              </p>
+              {(() => {
+                const currentPct = Math.round(settings.cardOpacity * 100);
+                const recommendedOpacity =
+                  resolveThemeDefaultOpacity(activeTheme);
+                const recommendedPct = Math.round(recommendedOpacity * 100);
+                const isSolid = currentPct >= 100;
+                const isRecommended = currentPct === recommendedPct;
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-700">
+                        卡片透明度
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {!isRecommended && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void updateAndSaveSettings({
+                                ...settings,
+                                cardOpacity: recommendedOpacity,
+                              });
+                            }}
+                            className="text-[10px] text-blue-600 hover:underline"
+                          >
+                            恢复主题默认 ({recommendedPct}%)
+                          </button>
+                        )}
+                        <span className="text-[11px] font-mono text-slate-600">
+                          {currentPct}%
+                          {isSolid
+                            ? "（实心）"
+                            : isRecommended
+                              ? "（主题默认）"
+                              : ""}
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={30}
+                      max={100}
+                      step={1}
+                      value={currentPct}
+                      aria-label="卡片透明度"
+                      onChange={(e) => {
+                        void updateAndSaveSettings({
+                          ...settings,
+                          cardOpacity: clampCardOpacity(
+                            Number(e.target.value) / 100,
+                          ),
+                        });
+                      }}
+                      className="w-full accent-blue-600"
+                    />
+                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500">
+                      <span>通透</span>
+                      <span>实心</span>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      100% 为完全不透明（实心），切换主题时自动同步为该主题默认透明度；低于 55% 时自动加文字阴影保证可读。
+                    </p>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               {availableThemes.map((theme) => {
                 const selected = settings.themeId === theme.id;
+                const themeDefaultPct = Math.round(
+                  resolveThemeDefaultOpacity(theme) * 100,
+                );
                 return (
                   <button
                     key={theme.id}
@@ -915,8 +1025,9 @@ export function SettingsApp({
                         {
                           ...settings,
                           themeId: theme.id,
+                          cardOpacity: resolveThemeDefaultOpacity(theme),
                         },
-                        `已切换主题：${theme.name}`,
+                        `已切换主题：${theme.name}（默认 ${themeDefaultPct}%）`,
                       )
                     }
                     className={`text-left p-3.5 rounded-2xl border transition space-y-2 ${
@@ -958,6 +1069,77 @@ export function SettingsApp({
                 );
               })}
             </div>
+
+            <LayoutHistoryPanel
+              history={layoutHistory}
+              cards={cards}
+              onRestoreSnapshot={(entry) => {
+                const { nextCards, restoredCount, skippedDeletedCount } =
+                  restoreCardsFromLayoutSnapshot(cards, entry);
+                const backupRes = appendLayoutHistorySnapshot({
+                  history: layoutHistory,
+                  beforeCards: cards,
+                  afterCards: nextCards,
+                  reason: "before_restore",
+                  viewport: entry.viewport,
+                });
+                setCards(nextCards);
+                void saveCards(nextCards);
+                if (backupRes.history !== layoutHistory) {
+                  setLayoutHistory(backupRes.history);
+                  if (typeof saveLayoutHistory === "function") {
+                    void saveLayoutHistory(backupRes.history);
+                  }
+                }
+                setStatusNotice(
+                  skippedDeletedCount > 0
+                    ? `已恢复 ${restoredCount} 张卡片的布局（已跳过 ${skippedDeletedCount} 张已删除卡片）`
+                    : `已恢复 ${restoredCount} 张卡片布局（卡片内数据未变动）`,
+                );
+              }}
+              onSaveManualSnapshot={() => {
+                const vp = {
+                  width: Math.max(window.screen?.availWidth ?? 1920, 960),
+                  height: Math.max(window.screen?.availHeight ?? 1080, 640),
+                };
+                const res = appendLayoutHistorySnapshot({
+                  history: layoutHistory,
+                  beforeCards: cards,
+                  afterCards: cards,
+                  reason: "manual_save",
+                  viewport: vp,
+                });
+                setLayoutHistory(res.history);
+                if (typeof saveLayoutHistory === "function") {
+                  void saveLayoutHistory(res.history);
+                }
+                setStatusNotice("已保存当前桌面布局快照");
+              }}
+              onDeleteSnapshot={(id) => {
+                const next = layoutHistory.filter((item) => item.id !== id);
+                setLayoutHistory(next);
+                if (typeof saveLayoutHistory === "function") {
+                  void saveLayoutHistory(next);
+                }
+              }}
+              onTogglePinSnapshot={(id) => {
+                const next = layoutHistory.map((item) =>
+                  item.id === id ? { ...item, pinned: !item.pinned } : item,
+                );
+                setLayoutHistory(next);
+                if (typeof saveLayoutHistory === "function") {
+                  void saveLayoutHistory(next);
+                }
+              }}
+              onClearUnpinned={() => {
+                const next = layoutHistory.filter((item) => item.pinned);
+                setLayoutHistory(next);
+                if (typeof saveLayoutHistory === "function") {
+                  void saveLayoutHistory(next);
+                }
+                setStatusNotice("已清空未收藏的布局记录");
+              }}
+            />
           </section>
         )}
 

@@ -105,4 +105,31 @@ describe("layoutEngine", () => {
     const alignedHidden = aligned.find((c) => c.id === "c4-hidden");
     expect(alignedHidden?.desktopLayout).toEqual(hiddenCard.desktopLayout);
   });
+
+  it("finds gaps below staggered right columns with 16px grid step", () => {
+    const vp = { width: 1920, height: 1080 };
+    const leftCard: CardInstance = {
+      ...makeCard("left", 0.01, 0.02, 0),
+      desktopLayout: { xPct: 0.0104, yPct: 0.0185, width: 880, height: 1008 },
+    };
+    const rightCol1: CardInstance = {
+      ...makeCard("col1", 0.476, 0.0185, 1),
+      desktopLayout: { xPct: 0.476, yPct: 0.0185, width: 480, height: 700 },
+    };
+    const rightCol2: CardInstance = {
+      ...makeCard("col2", 0.7333, 0.0185, 2),
+      desktopLayout: { xPct: 0.7333, yPct: 0.0185, width: 480, height: 640 },
+    };
+
+    const slot = findEmptyDesktopSlot(
+      [leftCard, rightCol1, rightCol2],
+      { width: 384, height: 320 },
+      vp,
+    );
+
+    const slotX = Math.round(slot.xPct * vp.width);
+    const slotY = Math.round(slot.yPct * vp.height);
+    expect(slotX).toBeGreaterThanOrEqual(914);
+    expect(slotY).toBeGreaterThan(640);
+  });
 });

@@ -116,7 +116,7 @@ export function FloatingOrb({
         },
         {
           id: "align-desktop",
-          label: "对齐桌面布局",
+          label: "重排紧凑布局",
           left: "88px",
           top: "49px",
           onClick: onAlignDesktop,
@@ -196,7 +196,7 @@ export function FloatingOrb({
         },
         {
           id: "align-desktop",
-          label: "对齐桌面布局",
+          label: "重排紧凑布局",
           left: "73px",
           top: "49px",
           onClick: onAlignDesktop,
@@ -266,7 +266,7 @@ export function FloatingOrb({
         left: `${xPct * 100}%`,
         top: `${yPct * 100}%`,
       }}
-      className="fixed z-40 w-14 h-14"
+      className="fixed z-[70] w-14 h-14"
     >
       {/* 主题化毛玻璃悬浮提示胶囊：位于整圈放射按钮外侧 14px，确保绝不与 + 按钮互相遮挡 */}
       {tooltipText && (
@@ -278,7 +278,7 @@ export function FloatingOrb({
             borderColor: "var(--td-card-border)",
             color: "var(--td-text-primary)",
           }}
-          className="pointer-events-none absolute top-1/2 -translate-y-1/2 z-50 px-3 py-1.5 rounded-xl border shadow-lg text-[11px] font-medium whitespace-nowrap"
+          className="pointer-events-none absolute top-1/2 -translate-y-1/2 z-[75] px-3 py-1.5 rounded-xl border shadow-lg text-[11px] font-medium whitespace-nowrap"
         >
           {tooltipText}
         </div>

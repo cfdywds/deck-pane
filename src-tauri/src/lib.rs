@@ -158,7 +158,10 @@ fn spawn_app_hotkey_listener(
     let hk_app = app.clone();
     start_hotkey_listener(config, move |action| match action {
         HotkeyAction::ToggleDrawer => {
-            let _ = commands::toggle_drawer_window(&hk_app);
+            let app = hk_app.clone();
+            std::thread::spawn(move || {
+                let _ = commands::toggle_drawer_window(&app);
+            });
         }
         HotkeyAction::NewCard => {
             let _ = hk_app.emit("hotkey:new-card", ());
@@ -167,8 +170,11 @@ fn spawn_app_hotkey_listener(
             let _ = hk_app.emit("hotkey:quick-note", ());
         }
         HotkeyAction::GlobalSearch => {
-            let _ = commands::show_drawer_window(&hk_app);
-            let _ = hk_app.emit("hotkey:global-search", ());
+            let app = hk_app.clone();
+            std::thread::spawn(move || {
+                let _ = commands::show_drawer_window(&app);
+                let _ = app.emit("hotkey:global-search", ());
+            });
         }
     })
 }
@@ -541,7 +547,9 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     if let Some(drawer) = window.app_handle().get_webview_window("drawer") {
-                        commands::set_drawer_suspended(&drawer, true);
+                        std::thread::spawn(move || {
+                            commands::set_drawer_suspended(&drawer, true);
+                        });
                     }
                 }
                 // settings 窗口直接允许关闭并销毁释放独立 WebView2 进程，下次打开时按需重建
@@ -550,6 +558,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::load_cards,
             commands::save_cards,
+            commands::load_layout_history,
+            commands::save_layout_history,
             commands::load_settings,
             commands::save_settings,
             commands::list_plugins,

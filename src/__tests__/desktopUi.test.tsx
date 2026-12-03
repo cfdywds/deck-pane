@@ -21,6 +21,8 @@ import type { CardInstance } from "../shared/types";
 const ipcMocks = vi.hoisted(() => ({
   loadCards: vi.fn(),
   saveCards: vi.fn(),
+  loadLayoutHistory: vi.fn(),
+  saveLayoutHistory: vi.fn(),
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
   listPlugins: vi.fn(),
@@ -39,6 +41,8 @@ const ipcMocks = vi.hoisted(() => ({
   listenHotkeyNewCard: vi.fn(),
   listenHotkeyQuickNote: vi.fn(),
   listenDrawerShown: vi.fn(),
+  listenLayoutHistoryUpdated: vi.fn(),
+  listenSettingsNavigateTab: vi.fn(),
   listenEvent: vi.fn(),
 }));
 
@@ -46,6 +50,8 @@ vi.mock("../shared/ipc", () => ({
   isTauriRuntime: () => false,
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
+  loadLayoutHistory: ipcMocks.loadLayoutHistory,
+  saveLayoutHistory: ipcMocks.saveLayoutHistory,
   loadSettings: ipcMocks.loadSettings,
   saveSettings: ipcMocks.saveSettings,
   listPlugins: ipcMocks.listPlugins,
@@ -64,6 +70,8 @@ vi.mock("../shared/ipc", () => ({
   listenHotkeyNewCard: ipcMocks.listenHotkeyNewCard,
   listenHotkeyQuickNote: ipcMocks.listenHotkeyQuickNote,
   listenDrawerShown: ipcMocks.listenDrawerShown,
+  listenLayoutHistoryUpdated: ipcMocks.listenLayoutHistoryUpdated,
+  listenSettingsNavigateTab: ipcMocks.listenSettingsNavigateTab,
   listenEvent: ipcMocks.listenEvent,
 }));
 
@@ -177,10 +185,14 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     ipcMocks.listenHotkeyNewCard.mockResolvedValue(() => {});
     ipcMocks.listenHotkeyQuickNote.mockResolvedValue(() => {});
     ipcMocks.listenDrawerShown.mockResolvedValue(() => {});
+    ipcMocks.listenLayoutHistoryUpdated.mockResolvedValue(() => {});
+    ipcMocks.listenSettingsNavigateTab.mockResolvedValue(() => {});
     ipcMocks.listenEvent.mockResolvedValue(() => {});
     ipcMocks.readWallpaperInfo.mockResolvedValue({ path: null });
     ipcMocks.saveSettings.mockResolvedValue(undefined);
     ipcMocks.saveCards.mockResolvedValue(undefined);
+    ipcMocks.loadLayoutHistory.mockResolvedValue([]);
+    ipcMocks.saveLayoutHistory.mockResolvedValue(undefined);
     ipcMocks.updateDesktopHitRects.mockResolvedValue(undefined);
   });
 
@@ -407,6 +419,158 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     expect(hitObserverObserveCalls).toBe(1);
     expect(hitObserverDisconnectCalls).toBe(disconnectBeforeDrag);
     vi.unstubAllGlobals();
+  });
+
+  it("FloatingOrb 点击重排紧凑布局按钮会调用推荐紧凑布局而不打乱分组", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const origWidth = window.innerWidth;
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1920, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 1080, configurable: true });
+    ipcMocks.loadSettings.mockResolvedValue({
+      themeId: "light-frosted",
+      dockEdge: "right",
+      hoverDebounceMs: 120,
+      hideDelayMs: 300,
+      fullscreenQuiet: true,
+      layoutLocked: false,
+      autostart: false,
+      cardOpacity: 1,
+      privacy: { autoLockMinutes: 5, lockOnBlur: true, helloEnabled: true },
+      orbPosition: { xPct: 0.9, yPct: 0.8 },
+      hotkeys: {
+        toggleDrawer: "Alt+\\",
+        newCard: "Ctrl+Alt+N",
+        quickNote: "Ctrl+Alt+Q",
+        globalSearch: "Ctrl+Alt+F",
+      },
+      enabledPlugins: ["builtin.mail"],
+    });
+    ipcMocks.listPlugins.mockResolvedValue([]);
+    ipcMocks.loadCards.mockResolvedValue([
+      {
+        ...sampleNoteCard,
+        id: "starter-organizer",
+        kind: "plugin",
+        pluginTypeId: "desktop-organizer",
+        title: "桌面快捷整理",
+        desktopLayout: { xPct: 0.55, yPct: 0.02, width: 880, height: 960 },
+      },
+      {
+        ...sampleNoteCard,
+        id: "starter-tools",
+        kind: "container",
+        title: "开发工具 & 入口",
+        desktopLayout: { xPct: 0.02, yPct: 0.02, width: 480, height: 416 },
+      },
+      {
+        ...sampleNoteCard,
+        id: "extra-mail",
+        kind: "container",
+        title: "邮箱聚合",
+        desktopLayout: { xPct: 0.01, yPct: 0.02, width: 384, height: 320 },
+      },
+    ]);
+
+    try {
+      render(<DesktopApp />);
+      await screen.findByText("桌面快捷整理");
+
+      fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+      const compactBtn = screen.getByTestId("orb-action-align-desktop");
+      expect(compactBtn).toHaveAttribute("aria-label", "重排紧凑布局");
+      fireEvent.click(compactBtn);
+
+      await waitFor(() => {
+        expect(ipcMocks.saveCards).toHaveBeenCalled();
+      });
+
+      const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+      const organizer = saved.find((c) => c.id === "starter-organizer")!;
+      const tools = saved.find((c) => c.id === "starter-tools")!;
+      const mail = saved.find((c) => c.id === "extra-mail")!;
+
+      // 整理卡回左侧，开发工具回右侧，碰撞的邮箱聚合被自动移出左侧主区
+      expect(organizer.desktopLayout.xPct).toBeLessThan(0.05);
+      expect(tools.desktopLayout.xPct).toBeGreaterThan(0.45);
+      expect(mail.desktopLayout.xPct).toBeGreaterThan(0.45);
+
+      // 重排后应弹出布局记录提醒条，支持一键跳转设置页「主题与外观」或撤销到上次
+      const toast = await screen.findByTestId("layout-history-toast");
+      expect(toast).toHaveTextContent("主题与外观");
+      expect(ipcMocks.saveLayoutHistory).toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "查看记录" }));
+      expect(ipcMocks.openSettingsWindow).toHaveBeenCalledWith("themes");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origWidth, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origHeight, configurable: true });
+    }
+  });
+
+  it("点击重叠卡片中位于下层的卡片时，该卡片会置顶浮于最上层且仍低于悬浮球", async () => {
+    window.localStorage.removeItem("td_card_z_order");
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    ipcMocks.loadSettings.mockResolvedValue({
+      themeId: "light-frosted",
+      dockEdge: "right",
+      hoverDebounceMs: 120,
+      hideDelayMs: 300,
+      fullscreenQuiet: true,
+      layoutLocked: false,
+      autostart: false,
+      cardOpacity: 1,
+      privacy: { autoLockMinutes: 5, lockOnBlur: true, helloEnabled: true },
+      orbPosition: { xPct: 0.9, yPct: 0.8 },
+      hotkeys: {
+        toggleDrawer: "Alt+\\",
+        newCard: "Ctrl+Alt+N",
+        quickNote: "Ctrl+Alt+Q",
+        globalSearch: "Ctrl+Alt+F",
+      },
+      enabledPlugins: [],
+    });
+    ipcMocks.listPlugins.mockResolvedValue([]);
+    ipcMocks.loadCards.mockResolvedValue([
+      {
+        ...sampleNoteCard,
+        id: "overlap-bottom",
+        kind: "container",
+        title: "下层卡片",
+        desktopLayout: { xPct: 0.1, yPct: 0.1, width: 320, height: 280 },
+      },
+      {
+        ...sampleNoteCard,
+        id: "overlap-top",
+        kind: "container",
+        title: "上层卡片",
+        desktopLayout: { xPct: 0.14, yPct: 0.14, width: 320, height: 280 },
+      },
+    ]);
+
+    render(<DesktopApp />);
+    const bottomTitle = await screen.findByText("下层卡片");
+    const topTitle = screen.getByText("上层卡片");
+    const bottomSection = bottomTitle.closest("section")!;
+    const topSection = topTitle.closest("section")!;
+
+    // 初始后渲染者 zIndex 更高
+    expect(Number(topSection.style.zIndex)).toBeGreaterThan(
+      Number(bottomSection.style.zIndex),
+    );
+
+    // 点击下层卡片后，下层卡片立即浮到最上层
+    fireEvent.mouseDown(bottomSection);
+    expect(Number(bottomSection.style.zIndex)).toBeGreaterThan(
+      Number(topSection.style.zIndex),
+    );
+    expect(Number(bottomSection.style.zIndex)).toBeLessThan(70);
+
+    // 再点击原本的上层卡片，它重新置顶
+    fireEvent.mouseDown(topSection);
+    expect(Number(topSection.style.zIndex)).toBeGreaterThan(
+      Number(bottomSection.style.zIndex),
+    );
   });
 });
 
@@ -999,5 +1163,49 @@ describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", (
     const todoText = screen.getByText("xxx");
     expect(todoText.className).toContain("line-through");
     expect(todoText).toHaveStyle({ textDecorationLine: "line-through" });
+  });
+
+  it("桌面快捷整理卡隐藏调整尺寸预设按钮但保留拖拽调整尺寸手柄", () => {
+    const onUpdateLayout = vi.fn();
+    const organizerCard: CardInstance = {
+      ...sampleNoteCard,
+      id: "starter-organizer",
+      kind: "plugin",
+      pluginTypeId: "desktop-organizer",
+      title: "桌面快捷整理",
+      desktopLayout: { xPct: 0.01, yPct: 0.02, width: 640, height: 480 },
+    };
+
+    render(
+      <CardShell
+        card={organizerCard}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={vi.fn()}
+      >
+        <div>桌面快捷内容</div>
+      </CardShell>,
+    );
+
+    fireEvent.click(screen.getByTitle("卡片选项"));
+    expect(screen.getByText("重命名")).toBeInTheDocument();
+    expect(screen.queryByText("调整尺寸")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "紧凑" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "大屏" })).not.toBeInTheDocument();
+
+    const resizeHandle = screen.getByTitle("拖拽调整卡片尺寸");
+    fireEvent.mouseDown(resizeHandle, { clientX: 640, clientY: 480 });
+    fireEvent.mouseMove(window, { clientX: 688, clientY: 512 });
+    fireEvent.mouseUp(window);
+
+    expect(onUpdateLayout).toHaveBeenLastCalledWith(
+      "starter-organizer",
+      expect.objectContaining({
+        width: 688,
+        height: 512,
+      }),
+      true,
+    );
   });
 });

@@ -153,7 +153,7 @@ impl Default for DockSettingsData {
             fullscreen_quiet: true,
             layout_locked: false,
             autostart: false,
-            card_opacity: 1.0,
+            card_opacity: 0.66,
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             hotkeys: HotkeyConfig::default(),
@@ -1379,6 +1379,43 @@ pub fn save_cards_to_paths(paths: &DataPaths, cards: &serde_json::Value) -> Resu
     .map_err(|e| format!("保存卡片配置失败: {e}"))
 }
 
+/// 从配置目录读取 layout_history.json（不存在时返回空数组）
+pub fn load_layout_history_from_paths(paths: &DataPaths) -> Result<serde_json::Value, String> {
+    let history_path = paths.config_dir.join("layout_history.json");
+    if !history_path.exists() {
+        return Ok(serde_json::json!([]));
+    }
+    let raw =
+        fs::read_to_string(&history_path).map_err(|e| format!("读取布局历史记录失败: {e}"))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("解析布局历史记录失败: {e}"))?;
+    if parsed.is_array() {
+        Ok(parsed)
+    } else {
+        Ok(serde_json::json!([]))
+    }
+}
+
+/// 使用原子写盘保存 layout_history.json（限制最多保留 30 条记录）
+pub fn save_layout_history_to_paths(
+    paths: &DataPaths,
+    history: &serde_json::Value,
+) -> Result<(), String> {
+    let arr = history
+        .as_array()
+        .ok_or_else(|| "布局历史记录必须为数组格式".to_string())?;
+    let capped: Vec<serde_json::Value> = arr.iter().take(30).cloned().collect();
+    let history_path = paths.config_dir.join("layout_history.json");
+    let encoded = serde_json::to_string_pretty(&capped).map_err(|e| e.to_string())?;
+    atomic_write_with_snapshots(
+        &history_path,
+        &paths.snapshots_dir,
+        &encoded,
+        MAX_CONFIG_SNAPSHOTS,
+    )
+    .map_err(|e| format!("保存布局历史记录失败: {e}"))
+}
+
 /// 从配置目录读取 settings.json（缺省字段自动回退默认值）
 pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, String> {
     let settings_path = paths.config_dir.join("settings.json");
@@ -1388,8 +1425,8 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
     let raw = fs::read_to_string(&settings_path).map_err(|e| format!("读取设置失败: {e}"))?;
     let mut settings: DockSettingsData =
         serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))?;
-    // 透明度做一次边界归一，防止手改配置文件后写入非法系数
-    settings.card_opacity = settings.card_opacity.clamp(0.35, 1.0);
+    // 透明度做一次边界归一，防止手改配置文件后写入非法系数（0.30 ~ 1.0）
+    settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
     Ok(settings)
 }
 
@@ -1508,8 +1545,20 @@ pub fn position_drawer_window(app: &AppHandle, edge: DockEdge) -> Result<(), Str
     Ok(())
 }
 
+/// 串行保护懒创建抽屉/设置窗体的并发互斥锁（仅由后台/异步线程获取，严禁在主 UI 线程同步等待）
+fn window_create_lock() -> &'static Mutex<()> {
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 /// 按需懒创建边缘抽屉窗口（启动时不预创建，减少空闲 WebView2 进程常驻内存）
 pub fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("drawer") {
+        return Ok(existing);
+    }
+    let _guard = window_create_lock()
+        .lock()
+        .map_err(|_| "窗口创建锁已损坏".to_string())?;
     if let Some(existing) = app.get_webview_window("drawer") {
         return Ok(existing);
     }
@@ -1529,10 +1578,42 @@ pub fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 
 /// 按需懒创建设置与插件中心窗口（关闭后自动销毁释放 WebView2 进程）
 pub fn ensure_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    ensure_settings_window_with_tab(app, None)
+}
+
+/// 白名单校验设置窗体目标页签，防止注入非法 URL 片段
+fn sanitize_settings_tab(tab: Option<&str>) -> Option<&'static str> {
+    match tab {
+        Some("general") => Some("general"),
+        Some("edge") => Some("edge"),
+        Some("hotkeys") => Some("hotkeys"),
+        Some("themes") => Some("themes"),
+        Some("plugins") => Some("plugins"),
+        Some("data") => Some("data"),
+        Some("privacy") => Some("privacy"),
+        _ => None,
+    }
+}
+
+/// 按需懒创建设置与插件中心窗口，并支持在首次创建时携带目标页签参数
+fn ensure_settings_window_with_tab(
+    app: &AppHandle,
+    tab: Option<&str>,
+) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("settings") {
         return Ok(existing);
     }
-    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+    let _guard = window_create_lock()
+        .lock()
+        .map_err(|_| "窗口创建锁已损坏".to_string())?;
+    if let Some(existing) = app.get_webview_window("settings") {
+        return Ok(existing);
+    }
+    let url = match sanitize_settings_tab(tab) {
+        Some(target_tab) => format!("settings.html?tab={target_tab}"),
+        None => "settings.html".to_string(),
+    };
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("Tool-Dock 设置与插件中心")
         .inner_size(980.0, 680.0)
         .visible(false)
@@ -1776,9 +1857,18 @@ pub fn privacy_set_timeout(
 }
 /// 显示并聚焦设置与插件中心窗口
 pub fn show_settings_window(app: &AppHandle) -> Result<(), String> {
-    let settings = ensure_settings_window(app)?;
+    show_settings_window_tab(app, None)
+}
+
+/// 显示并聚焦设置与插件中心窗口，并在指定了 tab 时切换到目标页签
+pub fn show_settings_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), String> {
+    let target_tab = sanitize_settings_tab(tab);
+    let settings = ensure_settings_window_with_tab(app, target_tab)?;
     settings.show().map_err(|e| e.to_string())?;
     let _ = settings.unminimize();
+    if let Some(tab_id) = target_tab {
+        let _ = settings.emit("settings:navigate-tab", tab_id);
+    }
     settings.set_focus().map_err(|e| e.to_string())
 }
 
@@ -1843,6 +1933,24 @@ pub fn save_cards(
 ) -> Result<(), String> {
     save_cards_to_paths(&state.paths, &cards)?;
     let _ = app.emit("state:cards-updated", &cards);
+    Ok(())
+}
+
+/// 加载桌面布局历史记录
+#[tauri::command]
+pub fn load_layout_history(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    load_layout_history_from_paths(&state.paths)
+}
+
+/// 保存桌面布局历史记录并广播同步事件
+#[tauri::command]
+pub fn save_layout_history(
+    history: serde_json::Value,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    save_layout_history_to_paths(&state.paths, &history)?;
+    let _ = app.emit("state:layout-history-updated", &history);
     Ok(())
 }
 
@@ -2039,16 +2147,20 @@ pub fn update_desktop_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>)
     state.hit_tracker.set_rects(rects);
 }
 
-/// 切换边缘抽屉显隐状态
+/// 切换边缘抽屉显隐状态（异步脱离主线程 IPC 回调，避免创建 WebView2 窗口时产生 COM/消息循环死锁）
 #[tauri::command]
-pub fn toggle_drawer(app: AppHandle) -> Result<bool, String> {
-    toggle_drawer_window(&app)
+pub async fn toggle_drawer(app: AppHandle) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || toggle_drawer_window(&app))
+        .await
+        .map_err(|e| format!("切换抽屉窗口任务异常: {e}"))?
 }
 
-/// 隐藏并挂起边缘抽屉窗口（避免失焦自动隐藏时产生显隐竞态）
+/// 隐藏并挂起边缘抽屉窗口（异步避免 with_webview 阻塞主线程 IPC 回调）
 #[tauri::command]
-pub fn hide_drawer(app: AppHandle) -> Result<(), String> {
-    hide_drawer_window(&app)
+pub async fn hide_drawer(app: AppHandle) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || hide_drawer_window(&app))
+        .await
+        .map_err(|e| format!("隐藏抽屉窗口任务异常: {e}"))?
 }
 
 /// 查询主显示器四个方向上是否存在相邻显示器（用于设置页跨屏冲突提示）
@@ -2076,10 +2188,12 @@ pub fn get_adjacent_edges(app: AppHandle) -> Vec<DockEdge> {
     compute_adjacent_edges(&rects, idx)
 }
 
-/// 打开设置与插件中心窗口
+/// 打开设置与插件中心窗口（异步派发至后台工作线程重建 WebView2，彻底避免在主线程 IPC 回调中 build() 死锁）
 #[tauri::command]
-pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
-    show_settings_window(&app)
+pub async fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || show_settings_window_tab(&app, tab.as_deref()))
+        .await
+        .map_err(|e| format!("打开设置窗口任务异常: {e}"))?
 }
 
 /// 读取当前桌面壁纸路径信息
@@ -2788,6 +2902,33 @@ mod tests {
         assert_eq!(items[2].subtype.as_deref(), Some("script"));
 
         assert_eq!(items[3].kind, "file");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn layout_history_roundtrips_and_caps_at_thirty_entries() {
+        let (root, paths) = temp_paths("layout_history");
+        let empty = load_layout_history_from_paths(&paths).unwrap();
+        assert_eq!(empty, serde_json::json!([]));
+
+        let invalid_err =
+            save_layout_history_to_paths(&paths, &serde_json::json!({ "not": "array" }))
+                .unwrap_err();
+        assert!(invalid_err.contains("数组"));
+
+        let entries: Vec<serde_json::Value> = (0..35)
+            .map(|idx| serde_json::json!({ "id": format!("hist-{idx}"), "label": "手动调整前" }))
+            .collect();
+        save_layout_history_to_paths(&paths, &serde_json::Value::Array(entries)).unwrap();
+
+        let loaded = load_layout_history_from_paths(&paths).unwrap();
+        let arr = loaded.as_array().unwrap();
+        assert_eq!(arr.len(), 30);
+        assert_eq!(arr[0]["id"], "hist-0");
+        assert_eq!(arr[29]["id"], "hist-29");
+        assert_eq!(sanitize_settings_tab(Some("themes")), Some("themes"));
+        assert_eq!(sanitize_settings_tab(Some("../evil")), None);
 
         fs::remove_dir_all(&root).ok();
     }

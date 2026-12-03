@@ -37,7 +37,17 @@ function intersects(a: PixelRect, b: PixelRect, gap: number): boolean {
   );
 }
 
-/** 从屏幕右侧向左侧扫描不重叠的桌面空位 */
+/** 判断两个桌面卡片矩形在保留安全间距时是否重叠 */
+export function desktopRectsOverlap(
+  a: DesktopRect,
+  b: DesktopRect,
+  vp: ViewportSize,
+  gap = CARD_GAP,
+): boolean {
+  return intersects(toPixelRect(a, vp), toPixelRect(b, vp), gap);
+}
+
+/** 从屏幕右侧向左侧扫描不重叠的桌面空位（按 16px 栅格步进，避免跳过窄栏空隙） */
 export function findEmptyDesktopSlot(
   existingCards: CardInstance[],
   desiredSize: { width: number; height: number },
@@ -50,19 +60,19 @@ export function findEmptyDesktopSlot(
   const margin = 24;
   const maxX = Math.max(margin, vp.width - desiredSize.width - margin);
   const maxY = Math.max(margin, vp.height - desiredSize.height - margin);
+  const alignedMaxX = Math.max(margin, Math.floor(maxX / GRID_STEP) * GRID_STEP);
 
-  for (let x = maxX; x >= margin; x -= desiredSize.width + CARD_GAP) {
-    const snappedX = Math.round(x / GRID_STEP) * GRID_STEP;
+  for (let x = alignedMaxX; x >= margin; x -= GRID_STEP) {
     for (let y = margin; y <= maxY; y += GRID_STEP * 2) {
       const candidate: PixelRect = {
-        x: snappedX,
+        x,
         y,
         w: desiredSize.width,
         h: desiredSize.height,
       };
       if (!occupied.some((rect) => intersects(candidate, rect, CARD_GAP))) {
         return {
-          xPct: Number((snappedX / vp.width).toFixed(4)),
+          xPct: Number((x / vp.width).toFixed(4)),
           yPct: Number((y / vp.height).toFixed(4)),
           width: desiredSize.width,
           height: desiredSize.height,

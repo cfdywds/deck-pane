@@ -1,6 +1,7 @@
 // 桌面悬浮卡片通用外壳：毛玻璃样式、拖拽定位（16px 吸附）、悬停显隐操作栏、更多菜单与右下角拖拽缩放
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useCardLayer } from "../shared/cardLayer";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 
@@ -46,6 +47,7 @@ export function CardShell({
 }: Props) {
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
+  const { zIndex: desktopZIndex, bringToFront } = useCardLayer(card.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(card.title);
@@ -198,6 +200,7 @@ export function CardShell({
         top: `${card.desktopLayout.yPct * 100}%`,
         width: `${card.desktopLayout.width}px`,
         height: isCollapsed ? "44px" : `${card.desktopLayout.height}px`,
+        zIndex: desktopZIndex,
         backgroundColor: "var(--td-card-bg)",
         borderColor: "var(--td-card-border)",
         borderRadius: "var(--td-card-radius)",
@@ -218,6 +221,7 @@ export function CardShell({
     <section
       data-hit-region="card"
       data-card-id={card.id}
+      onMouseDownCapture={!isDrawer ? bringToFront : undefined}
       style={sectionStyle}
       className={sectionClassName}
     >
@@ -363,7 +367,7 @@ export function CardShell({
               <div
                 data-hit-region="modal"
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-7 z-50 w-44 rounded-xl border td-border-soft td-surface shadow-xl p-1.5 text-xs space-y-1 text-[var(--td-text-primary)]"
+                className="absolute right-0 top-7 z-50 w-44 rounded-xl border td-border-soft td-modal-surface shadow-xl p-1.5 text-xs space-y-1 text-[var(--td-text-primary)]"
               >
                 <button
                   type="button"
@@ -376,7 +380,7 @@ export function CardShell({
                   重命名
                 </button>
 
-                {!isDrawer && (
+                {!isDrawer && card.pluginTypeId !== "desktop-organizer" && (
                   <>
                     <div className="px-2.5 py-1 text-[10px] text-[var(--td-text-muted)]">
                       调整尺寸
@@ -496,7 +500,7 @@ export function CardShell({
           title="拖拽调整卡片尺寸"
           aria-label="调整卡片尺寸"
           onMouseDown={handleResizeMouseDown}
-          className="absolute right-1 bottom-1 w-4 h-4 flex items-center justify-center text-[10px] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] opacity-0 group-hover/card:opacity-100 cursor-nwse-resize select-none"
+          className="absolute right-1 bottom-1 z-10 w-5 h-5 flex items-center justify-center text-[11px] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] opacity-0 group-hover/card:opacity-100 cursor-nwse-resize select-none"
         >
           ↘
         </div>

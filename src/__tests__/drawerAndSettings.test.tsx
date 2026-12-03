@@ -18,6 +18,8 @@ import { SettingsApp } from "../windows/SettingsApp";
 const ipcMocks = vi.hoisted(() => ({
   loadCards: vi.fn(),
   saveCards: vi.fn(),
+  loadLayoutHistory: vi.fn(),
+  saveLayoutHistory: vi.fn(),
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
   listPlugins: vi.fn(),
@@ -44,6 +46,8 @@ const ipcMocks = vi.hoisted(() => ({
   listenHotkeyQuickNote: vi.fn(),
   listenHotkeyGlobalSearch: vi.fn(),
   listenDrawerShown: vi.fn(),
+  listenLayoutHistoryUpdated: vi.fn(),
+  listenSettingsNavigateTab: vi.fn(),
   listenEvent: vi.fn(),
 }));
 
@@ -51,6 +55,8 @@ vi.mock("../shared/ipc", () => ({
   isTauriRuntime: () => false,
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
+  loadLayoutHistory: ipcMocks.loadLayoutHistory,
+  saveLayoutHistory: ipcMocks.saveLayoutHistory,
   loadSettings: ipcMocks.loadSettings,
   saveSettings: ipcMocks.saveSettings,
   listPlugins: ipcMocks.listPlugins,
@@ -77,6 +83,8 @@ vi.mock("../shared/ipc", () => ({
   listenHotkeyQuickNote: ipcMocks.listenHotkeyQuickNote,
   listenHotkeyGlobalSearch: ipcMocks.listenHotkeyGlobalSearch,
   listenDrawerShown: ipcMocks.listenDrawerShown,
+  listenLayoutHistoryUpdated: ipcMocks.listenLayoutHistoryUpdated,
+  listenSettingsNavigateTab: ipcMocks.listenSettingsNavigateTab,
   listenEvent: ipcMocks.listenEvent,
 }));
 
@@ -217,6 +225,8 @@ function setupDefaultMocks(
 ) {
   ipcMocks.loadCards.mockResolvedValue(cards);
   ipcMocks.saveCards.mockResolvedValue(undefined);
+  ipcMocks.loadLayoutHistory.mockResolvedValue([]);
+  ipcMocks.saveLayoutHistory.mockResolvedValue(undefined);
   ipcMocks.loadSettings.mockResolvedValue(settings);
   ipcMocks.saveSettings.mockResolvedValue(undefined);
   ipcMocks.listPlugins.mockResolvedValue(plugins);
@@ -236,6 +246,8 @@ function setupDefaultMocks(
   ipcMocks.listenHotkeyQuickNote.mockResolvedValue(() => {});
   ipcMocks.listenHotkeyGlobalSearch.mockResolvedValue(() => {});
   ipcMocks.listenDrawerShown.mockResolvedValue(() => {});
+  ipcMocks.listenLayoutHistoryUpdated.mockResolvedValue(() => {});
+  ipcMocks.listenSettingsNavigateTab.mockResolvedValue(() => {});
   ipcMocks.listenEvent.mockResolvedValue(() => {});
 }
 
