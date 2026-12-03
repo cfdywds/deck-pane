@@ -281,10 +281,17 @@ fn setup_tray_icon(
         .tooltip("Tool-Dock")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_settings" => {
-                let _ = commands::show_settings_window(app);
+                // 菜单事件跑在菜单的模态消息循环里，创建 WebView2 窗口会等嵌套消息循环而死锁
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = commands::show_settings_window(&handle);
+                });
             }
             "toggle_dual_mode" => {
-                let _ = commands::toggle_drawer_window(app);
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = commands::toggle_drawer_window(&handle);
+                });
             }
             "restore_desktop_icons" => {
                 let state = app.state::<AppState>();
@@ -295,8 +302,11 @@ fn setup_tray_icon(
                 let _ = commands::reload_plugins_state(app, &state);
             }
             "backup_export_import" => {
-                let _ = commands::show_settings_window(app);
-                let _ = app.emit("ui:open-backup", ());
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = commands::show_settings_window(&handle);
+                    let _ = handle.emit("ui:open-backup", ());
+                });
             }
             "toggle_autostart" => {
                 let state = app.state::<AppState>();
@@ -323,7 +333,10 @@ fn setup_tray_icon(
                 ..
             } = event
             {
-                let _ = commands::toggle_drawer_window(tray.app_handle());
+                let handle = tray.app_handle().clone();
+                std::thread::spawn(move || {
+                    let _ = commands::toggle_drawer_window(&handle);
+                });
             }
         });
 
