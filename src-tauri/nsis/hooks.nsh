@@ -3,7 +3,7 @@
   DetailPrint "结束正在运行的 ${PRODUCTNAME}..."
   ; 结束进程后再等一会儿，确保句柄释放，随后的 CheckIfAppIsRunning 才不会命中
   nsExec::Exec 'taskkill /F /IM "${MAINBINARYNAME}.exe" /T'
-  Sleep 1200
+  Sleep 2500
 !macroend
 
 ; 卸载前同样结束进程，避免文件占用导致卸载不完整
