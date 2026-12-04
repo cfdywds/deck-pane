@@ -8,7 +8,7 @@ vi.mock("../shared/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shared/ipc")>();
   return {
     ...actual,
-    reminderPreview: vi.fn(async () => "2026-12-04T09:00:00+08:00"),
+    reminderPreview: vi.fn(async () => new Date(2026, 11, 4, 9, 0).toISOString()),
   };
 });
 

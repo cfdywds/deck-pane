@@ -57,6 +57,8 @@ pub fn send_toast(app: &tauri::AppHandle, title: &str, body: &str) -> bool {
 mod tests {
     use super::*;
 
+    // 注意：这里的 ISO 时区字面量只用于反序列化解析，不参与时刻比较，
+    // 因此与时区无关；涉及「现在」的比较一律用 Local 基准构造（见 scheduler 模块）。
     #[test]
     fn extracts_only_entries_with_time() {
         let cards = serde_json::json!([{
