@@ -13,6 +13,28 @@ interface Props {
 }
 
 /** 将 ISO 时间格式化为紧凑本地月日时分秒 */
+/** 快照卡片落在第几页（旧快照没有 paneLeftPct 时全部视为第 0 页） */
+function pageOfSnapshotCard(
+  entry: LayoutHistoryEntry,
+  card: { desktopLayout: { xPct: number } },
+): number {
+  const paneLeftPct = entry.paneLeftPct ?? 0;
+  const pageW = Math.max(0.2, 1 - paneLeftPct);
+  const left = card.desktopLayout.xPct;
+  return left < paneLeftPct ? 0 : Math.max(0, Math.floor((left - paneLeftPct) / pageW));
+}
+
+/** 快照卡片在所在页内的横向占比 */
+function inPageXOfSnapshotCard(
+  entry: LayoutHistoryEntry,
+  card: { desktopLayout: { xPct: number } },
+): number {
+  const paneLeftPct = entry.paneLeftPct ?? 0;
+  const pageW = Math.max(0.2, 1 - paneLeftPct);
+  const left = card.desktopLayout.xPct;
+  return left < paneLeftPct ? left : left - pageOfSnapshotCard(entry, card) * pageW;
+}
+
 function formatSnapshotTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
@@ -34,6 +56,8 @@ export function LayoutHistoryPanel({
   onTogglePinSnapshot,
   onClearUnpinned,
 }: Props) {
+  // 缩略图当前预览页（多页时只画一页，配页码点与页带）
+  const [thumbPage, setThumbPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(
     history[0]?.id ?? null,
   );
@@ -211,14 +235,18 @@ export function LayoutHistoryPanel({
                   }}
                   className="relative w-full overflow-hidden rounded-lg border border-slate-700/40 bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950 shadow-inner"
                 >
+                    <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-slate-900/70 px-1.5 py-[1px] text-[9px] text-slate-200">
+                      第 {(selectedEntry.pageCount ?? 1) > 1 ? thumbPage + 1 : 1} / {selectedEntry.pageCount ?? 1} 页
+                    </span>
                   {selectedEntry.cards
                     .filter((c) => !c.hidden)
+                    .filter((c) => pageOfSnapshotCard(selectedEntry, c) === thumbPage)
                     .map((cardSnap) => {
                       const vpW = Math.max(selectedEntry.viewport.width, 960);
                       const vpH = Math.max(selectedEntry.viewport.height, 640);
                       const leftPct = Math.max(
                         0,
-                        Math.min(94, cardSnap.desktopLayout.xPct * 100),
+                        Math.min(94, inPageXOfSnapshotCard(selectedEntry, cardSnap) * 100),
                       );
                       const topPct = Math.max(
                         0,
@@ -268,6 +296,39 @@ export function LayoutHistoryPanel({
                       );
                     })}
                 </div>
+
+                {(selectedEntry.pageCount ?? 1) > 1 && (
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-center gap-1.5">
+                      {Array.from({ length: selectedEntry.pageCount ?? 1 }, (_, index) => (
+                        <button
+                          key={index}
+                          type="button"
+                          data-testid={`layout-history-dot-${index}`}
+                          aria-label={`第 ${index + 1} 页`}
+                          onClick={() => setThumbPage(index)}
+                          className={`h-1.5 rounded-full transition-all ${index === Math.min(thumbPage, (selectedEntry.pageCount ?? 1) - 1) ? "w-4 bg-sky-500" : "w-1.5 bg-slate-300"}`}
+                        />
+                      ))}
+                    </div>
+                    <div className="flex gap-1">
+                      {Array.from({ length: selectedEntry.pageCount ?? 1 }, (_, index) => {
+                        const count = selectedEntry.cards.filter(
+                          (c) => !c.hidden && pageOfSnapshotCard(selectedEntry, c) === index,
+                        ).length;
+                        return (
+                          <div
+                            key={index}
+                            className={`h-2.5 flex-1 rounded-sm ${index === Math.min(thumbPage, (selectedEntry.pageCount ?? 1) - 1) ? "bg-sky-100 ring-1 ring-sky-400" : "bg-slate-100"}`}
+                            title={`第 ${index + 1} 页 · ${count} 张卡`}
+                          >
+                            <div className="h-full rounded-sm bg-slate-400/70" style={{ width: `${Math.min(100, count * 18)}%` }} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="text-[10px] text-slate-500 truncate">

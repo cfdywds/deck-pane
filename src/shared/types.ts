@@ -218,5 +218,9 @@ export interface LayoutHistoryEntry {
     width: number;
     height: number;
   };
+  /** 左栏宽度占比（0 表示无左栏）；旧快照缺省按 0 处理 */
+  paneLeftPct?: number;
+  /** 快照时刻的页数；旧快照缺省按 1 页处理 */
+  pageCount?: number;
   cards: LayoutHistoryCardSnapshot[];
 }

@@ -114,6 +114,16 @@ export function isLayoutMeaningfullyDifferent(
   return false;
 }
 
+/** 当前桌面布局元信息：由 DesktopApp 每次渲染同步，供快照记录分页信息 */
+let snapshotLayoutMeta: { paneLeftPct: number; pageCount: number } = {
+  paneLeftPct: 0,
+  pageCount: 1,
+};
+
+export function setSnapshotLayoutMeta(meta: { paneLeftPct: number; pageCount: number }) {
+  snapshotLayoutMeta = meta;
+}
+
 /** 从卡片集合抽取纯布局快照（不含条目内容/凭据/配置数据） */
 export function createLayoutSnapshotEntry(
   cards: CardInstance[],
@@ -132,6 +142,8 @@ export function createLayoutSnapshotEntry(
       width: Math.max(Math.round(viewport.width), 960),
       height: Math.max(Math.round(viewport.height), 640),
     },
+    paneLeftPct: snapshotLayoutMeta.paneLeftPct,
+    pageCount: Math.max(1, snapshotLayoutMeta.pageCount),
     cards: cards.map((card) => ({
       cardId: card.id,
       title: card.title,
