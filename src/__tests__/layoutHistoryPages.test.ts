@@ -5,12 +5,14 @@ import type { CardInstance } from "../shared/types";
 function card(id: string, xPct: number): CardInstance {
   return {
     id,
-    kind: "note",
+    kind: "notes",
     title: id,
     items: [],
     drawerOrder: 0,
+    hidden: false,
+    pinnedInDrawer: false,
     desktopLayout: { xPct, yPct: 0.1, width: 320, height: 240 },
-  } as CardInstance;
+  };
 }
 
 afterEach(() => {
@@ -24,7 +26,7 @@ describe("布局快照的分页信息", () => {
 
     const entry = createLayoutSnapshotEntry(
       [card("a", 0.25), card("b", 0.1)],
-      "manual",
+      "manual_drag",
       { width: 1600, height: 900 },
       1_700_000_000_000,
     );
@@ -38,7 +40,7 @@ describe("布局快照的分页信息", () => {
     window.localStorage.setItem("td_desktop_left_width", "400");
 
     // 左栏 400px，右栏页宽 1200px：x=1.3*1600=2080 → (2080-400)/1200 = 1.4 → 第 2 页
-    const entry = createLayoutSnapshotEntry([card("a", 1.3)], "manual", {
+    const entry = createLayoutSnapshotEntry([card("a", 1.3)], "manual_drag", {
       width: 1600,
       height: 900,
     });
@@ -47,7 +49,7 @@ describe("布局快照的分页信息", () => {
   });
 
   it("读不到 localStorage 时退化为单页且不抛错", () => {
-    const entry = createLayoutSnapshotEntry([card("a", 0.3)], "manual", {
+    const entry = createLayoutSnapshotEntry([card("a", 0.3)], "manual_drag", {
       width: 1600,
       height: 900,
     });
