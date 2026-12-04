@@ -13,7 +13,7 @@ import { FloatingOrb } from "../components/FloatingOrb";
 import { PageDots } from "../components/PageDots";
 
 import { TodoSourcesProvider } from "../shared/todoSources";
-import { setSnapshotLayoutMeta } from "../shared/layoutHistory";
+
 
 import { CardLayerProvider } from "../shared/cardLayer";
 
@@ -552,13 +552,6 @@ export function DesktopApp() {
 
   };
 
-  // 布局快照需要知道左栏宽度与页数，才能画出分页缩略图
-  useEffect(() => {
-    setSnapshotLayoutMeta({
-      paneLeftPct: viewportWidth > 0 ? paneLeftPx / viewportWidth : 0,
-      pageCount: pagedLayout.pageCount,
-    });
-  }, [paneLeftPx, pagedLayout.pageCount, viewportWidth]);
 
   // 页数与左栏宽度持久化
   useEffect(() => {

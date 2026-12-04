@@ -114,14 +114,27 @@ export function isLayoutMeaningfullyDifferent(
   return false;
 }
 
-/** 当前桌面布局元信息：由 DesktopApp 每次渲染同步，供快照记录分页信息 */
-let snapshotLayoutMeta: { paneLeftPct: number; pageCount: number } = {
-  paneLeftPct: 0,
-  pageCount: 1,
-};
-
-export function setSnapshotLayoutMeta(meta: { paneLeftPct: number; pageCount: number }) {
-  snapshotLayoutMeta = meta;
+/**
+ * 读取桌面布局元信息（左栏宽度、显式页数）。
+ *
+ * 注意：桌面窗口与设置窗口是两个独立 webview，模块级变量不共享，
+ * 所以这里只从两边都能读到的 localStorage 推导，避免快照丢了分页信息。
+ */
+function readLayoutMeta(viewportWidth: number) {
+  let leftWidth = 0;
+  let explicitPages = 1;
+  try {
+    const rawLeft = Number(window.localStorage.getItem("td_desktop_left_width") ?? 0);
+    const rawPages = Number(window.localStorage.getItem("td_desktop_pages") ?? 1);
+    leftWidth = Number.isFinite(rawLeft) && rawLeft > 0 ? rawLeft : 0;
+    explicitPages = Number.isFinite(rawPages) && rawPages >= 1 ? Math.floor(rawPages) : 1;
+  } catch {
+    // 隐私模式等场景读不到 localStorage 时按单页处理
+  }
+  return {
+    leftWidth: Math.min(leftWidth, viewportWidth * 0.6),
+    explicitPages,
+  };
 }
 
 /** 从卡片集合抽取纯布局快照（不含条目内容/凭据/配置数据） */
@@ -132,6 +145,19 @@ export function createLayoutSnapshotEntry(
   nowMs = Date.now(),
 ): LayoutHistoryEntry {
   const iso = new Date(nowMs).toISOString();
+  const vpWidth = Math.max(Math.round(viewport.width), 960);
+  const { leftWidth, explicitPages } = readLayoutMeta(vpWidth);
+  const pageW = Math.max(240, vpWidth - leftWidth);
+  // 页数 = max(显式页数, 卡片实际落在的最远页 + 1)
+  const maxPageIndex = cards.reduce((max, card) => {
+    const left = card.desktopLayout.xPct * vpWidth;
+    const index = left < leftWidth ? 0 : Math.max(0, Math.floor((left - leftWidth) / pageW));
+    return Math.max(max, index);
+  }, 0);
+  const meta = {
+    paneLeftPct: vpWidth > 0 ? leftWidth / vpWidth : 0,
+    pageCount: Math.max(explicitPages, maxPageIndex + 1, 1),
+  };
   return {
     id: `lh-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
     createdAt: iso,
@@ -142,8 +168,8 @@ export function createLayoutSnapshotEntry(
       width: Math.max(Math.round(viewport.width), 960),
       height: Math.max(Math.round(viewport.height), 640),
     },
-    paneLeftPct: snapshotLayoutMeta.paneLeftPct,
-    pageCount: Math.max(1, snapshotLayoutMeta.pageCount),
+    paneLeftPct: meta.paneLeftPct,
+    pageCount: meta.pageCount,
     cards: cards.map((card) => ({
       cardId: card.id,
       title: card.title,
