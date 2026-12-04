@@ -111,7 +111,7 @@ mod tests {
     fn catches_up_within_grace_window_only() {
         let item = ReminderItem {
             kind: "once".into(),
-            remind_at: Some("2026-12-03T08:55:00+08:00".into()),
+            remind_at: Some(at(8, 55).to_rfc3339()),
             recurrence: None,
             ..ReminderItem::recurring("x", "0 9 * * *")
         };
@@ -133,7 +133,7 @@ mod tests {
     fn overdue_single_reminder_is_dropped_after_firing() {
         let item = ReminderItem {
             kind: "once".into(),
-            remind_at: Some("2026-12-03T08:00:00+08:00".into()),
+            remind_at: Some(at(8, 0).to_rfc3339()),
             recurrence: None,
             ..ReminderItem::recurring("x", "0 9 * * *")
         };
