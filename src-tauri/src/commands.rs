@@ -3,9 +3,17 @@ use crate::mail::imap_client;
 use crate::mail::imap_client::FetchedMessage;
 use crate::mail::imap_client::ImapAuth;
 use crate::mail::imap_client::ImapTarget;
+use crate::mail::ldap_client;
+use crate::mail::mime;
+use crate::mail::mime::Attachment as MailAttachment;
+use crate::mail::mime::OutgoingMessage;
+use crate::mail::ntlm::NtlmIdentity;
 use crate::mail::oauth_gmail;
 use crate::mail::presets;
 use crate::mail::presets::TlsMode;
+use crate::mail::smtp_client;
+use crate::mail::smtp_client::SmtpCredential;
+use crate::mail::smtp_client::SmtpTarget;
 use crate::mail::MailCredentials;
 use crate::plugins::loader::read_plugin_entry_from_plugins;
 use crate::plugins::loader::scan_plugins;
@@ -13,9 +21,12 @@ use crate::plugins::loader::LoadedPlugin;
 use crate::storage::atomic_json::atomic_write_with_snapshots;
 use crate::storage::clipboard_db::ClipboardDb;
 use crate::storage::clipboard_db::ClipboardEntry;
+use crate::storage::mail_db::ContactRow;
 use crate::storage::mail_db::MailAccountRow;
 use crate::storage::mail_db::MailAccountSummary;
+use crate::storage::mail_db::MailChannelSettings;
 use crate::storage::mail_db::MailDb;
+use crate::storage::mail_db::MailDraft;
 use crate::storage::mail_db::MailMessageDetail;
 use crate::storage::mail_db::MailMessageHeader;
 use crate::storage::mail_db::MailMessageInput;
@@ -42,6 +53,8 @@ use crate::win32::shell_ops;
 use crate::win32::shell_ops::DesktopShortcut;
 use crate::win32::shell_ops::QuickCommandResult;
 use crate::win32::shell_ops::UrlMetadata;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use serde::Deserialize;
 use serde::Serialize;
 use std::fs;
@@ -1230,7 +1243,759 @@ pub async fn set_mail_seen(
     Ok(())
 }
 
+/* ==================== 发件 / 地址簿（第 2 期） ==================== */
+
+/// 发件与地址簿命令的统一错误：前端按 `kind` 决定文案与是否给「重试」
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailCommandError {
+    /// `locked` / `config` / `auth` / `network` / `tls` / `protocol` / `recipientRejected`
+    /// / `tooLarge` / `serverTemp` / `serverPermanent`
+    pub kind: String,
+    /// 可直接展示的中文说明
+    pub message: String,
+    /// 是否值得原样重试
+    pub retryable: bool,
+    /// 服务器原文（可选）
+    pub server_reply: Option<String>,
+}
+
+impl MailCommandError {
+    /// 构造错误
+    fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            message: message.into(),
+            retryable: false,
+            server_reply: None,
+        }
+    }
+}
+
+impl From<String> for MailCommandError {
+    fn from(message: String) -> Self {
+        Self::new("config", message)
+    }
+}
+
+impl From<&str> for MailCommandError {
+    fn from(message: &str) -> Self {
+        Self::new("config", message)
+    }
+}
+
+impl From<smtp_client::SmtpFailure> for MailCommandError {
+    fn from(failure: smtp_client::SmtpFailure) -> Self {
+        let kind = match failure.kind {
+            smtp_client::SmtpFailureKind::Network => "network",
+            smtp_client::SmtpFailureKind::Tls => "tls",
+            smtp_client::SmtpFailureKind::Protocol => "protocol",
+            smtp_client::SmtpFailureKind::Auth => "auth",
+            smtp_client::SmtpFailureKind::RecipientRejected => "recipientRejected",
+            smtp_client::SmtpFailureKind::TooLarge => "tooLarge",
+            smtp_client::SmtpFailureKind::ServerTemp => "serverTemp",
+            smtp_client::SmtpFailureKind::ServerPermanent => "serverPermanent",
+        };
+        Self {
+            kind: kind.to_string(),
+            message: failure.message,
+            retryable: failure.retryable,
+            server_reply: failure.server_reply,
+        }
+    }
+}
+
+/// 待发送附件（前端以 base64 传入，避免后端再碰文件系统）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendAttachmentInput {
+    /// 文件名
+    pub name: String,
+    /// MIME 类型
+    #[serde(default)]
+    pub mime: String,
+    /// base64 内容
+    pub data_base64: String,
+}
+
+/// 发件请求
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMailRequest {
+    /// 发件账号
+    pub account_id: String,
+    /// 收件人
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// 抄送
+    #[serde(default)]
+    pub cc: Vec<String>,
+    /// 密送
+    #[serde(default)]
+    pub bcc: Vec<String>,
+    /// 主题
+    #[serde(default)]
+    pub subject: String,
+    /// 富文本正文
+    #[serde(default)]
+    pub body_html: String,
+    /// 纯文本正文
+    #[serde(default)]
+    pub body_text: String,
+    /// 附件
+    #[serde(default)]
+    pub attachments: Vec<SendAttachmentInput>,
+    /// 发送成功后要删除的草稿
+    #[serde(default)]
+    pub draft_id: Option<String>,
+}
+
+/// 发件结果
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMailOutcome {
+    /// 本次邮件的 Message-ID（重试时复用保证幂等）
+    pub message_id: String,
+    /// 被服务器接受的收件人
+    pub accepted: Vec<String>,
+    /// 被拒绝的收件人及原因
+    pub rejected: Vec<(String, String)>,
+    /// 是否成功写入「已发送」
+    pub saved_to_sent: bool,
+    /// 写入的文件夹名
+    pub sent_folder: Option<String>,
+    /// 非致命告警（例如存档失败）
+    pub warning: Option<String>,
+}
+
+/// 通讯录同步结果
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSyncSummary {
+    /// 同步后该账号联系人总数
+    pub total: u32,
+    /// 本次拉取条数
+    pub fetched: u32,
+    /// 是否为增量同步
+    pub incremental: bool,
+    /// 同步时间
+    pub last_sync_at: Option<i64>,
+}
+
+/// 默认发件 / 地址簿设置：服务商预设 + 账号本身的信息
+fn default_channel_settings(account: &MailAccountRow) -> MailChannelSettings {
+    let preset = presets::preset_for(&account.provider);
+    let smtp_host = if preset.smtp_host.is_empty() {
+        // 企业邮箱的 SMTP 与 IMAP 同主机
+        account.imap_host.clone()
+    } else {
+        preset.smtp_host.to_string()
+    };
+    let ldap_host = if account.provider == "enterprise" {
+        account.imap_host.clone()
+    } else {
+        String::new()
+    };
+    MailChannelSettings {
+        account_id: account.id.clone(),
+        smtp_host,
+        smtp_port: preset.smtp_port,
+        smtp_tls_mode: preset.smtp_tls_mode.id().to_string(),
+        smtp_auth: preset.smtp_auth.to_string(),
+        smtp_login: account.username.clone(),
+        ldap_host,
+        ldap_port: 389,
+        ldap_base_dn: String::new(),
+        ldap_bind_name: account.username.clone(),
+        ldap_last_sync_at: None,
+        ldap_last_error: None,
+    }
+}
+
+/// 读取账号通道设置（未配置时返回服务商默认值，不写库）
+fn load_channel_settings(
+    state: &AppState,
+    account: &MailAccountRow,
+) -> Result<MailChannelSettings, String> {
+    let db = state
+        .mail_db
+        .lock()
+        .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+    Ok(db
+        .get_channel_settings(&account.id)?
+        .unwrap_or_else(|| default_channel_settings(account)))
+}
+
+/// 按通道设置构造 SMTP 目标
+fn build_smtp_target(settings: &MailChannelSettings) -> SmtpTarget {
+    SmtpTarget {
+        host: settings.smtp_host.trim().to_string(),
+        port: settings.smtp_port,
+        tls_mode: TlsMode::parse(&settings.smtp_tls_mode),
+    }
+}
+
+/// 按通道设置与凭据构造 SMTP 认证信息（密码只在内存中出现）
+fn build_smtp_credential(
+    account: &MailAccountRow,
+    settings: &MailChannelSettings,
+    credentials: &MailCredentials,
+) -> Result<SmtpCredential, MailCommandError> {
+    if account.auth_type == "oauth2" {
+        return Err(MailCommandError::new(
+            "config",
+            "该账号使用 OAuth2 授权，暂不支持发件；请改用应用专用密码登录",
+        ));
+    }
+    let password = credentials
+        .password
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| MailCommandError::new("auth", "缺少邮箱密码或授权码，请重新填写"))?;
+    let login = if settings.smtp_login.trim().is_empty() {
+        account.username.clone()
+    } else {
+        settings.smtp_login.trim().to_string()
+    };
+    if settings.smtp_auth.eq_ignore_ascii_case("ntlm") {
+        Ok(SmtpCredential::Ntlm(
+            NtlmIdentity::parse(&login, password).map_err(MailCommandError::from)?,
+        ))
+    } else {
+        Ok(SmtpCredential::Plain {
+            username: login,
+            password,
+        })
+    }
+}
+
+/// 读取账号的发件 / 地址簿设置（未配置时返回默认值）
+#[tauri::command]
+pub fn get_mail_channel_settings(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<MailChannelSettings, String> {
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    load_channel_settings(&state, &account)
+}
+
+/// 保存账号的发件 / 地址簿设置
+#[tauri::command]
+pub fn save_mail_channel_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: MailChannelSettings,
+) -> Result<MailChannelSettings, String> {
+    let account_id = settings.account_id.trim().to_string();
+    if account_id.is_empty() {
+        return Err("缺少账号标识".to_string());
+    }
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
+        db.save_channel_settings(&settings)?;
+    }
+    let _ = app.emit("state:mail-updated", ());
+    Ok(settings)
+}
+
+/// 诊断发件通道：连接、TLS、EHLO、认证后立即 QUIT，不投递任何邮件
+#[tauri::command]
+pub async fn test_smtp_channel(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<smtp_client::SmtpProbeReport, MailCommandError> {
+    if mail_privacy_locked(&state) {
+        return Err(MailCommandError::new(
+            "locked",
+            "邮件已锁定，请先解锁后再测试发件通道",
+        ));
+    }
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| MailCommandError::new("config", "邮箱数据库锁已损坏"))?;
+        db.get_account(&account_id)
+            .map_err(MailCommandError::from)?
+            .ok_or_else(|| MailCommandError::new("config", "未找到对应的邮箱账号"))?
+    };
+    let settings = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
+    if settings.smtp_host.trim().is_empty() {
+        return Err(MailCommandError::new(
+            "config",
+            "该账号尚未填写 SMTP 服务器地址",
+        ));
+    }
+    let credentials = state
+        .read_mail_credentials(&account_id)
+        .map_err(MailCommandError::from)?;
+    let credential = build_smtp_credential(&account, &settings, &credentials)?;
+    let target = build_smtp_target(&settings);
+
+    tokio::task::spawn_blocking(move || smtp_client::test_connection(&target, &credential))
+        .await
+        .map_err(|err| MailCommandError::new("config", format!("发件通道探测线程异常：{err}")))?
+        .map_err(MailCommandError::from)
+}
+
+/// 发送邮件：组装 MIME → SMTP 投递 → 写入已发送 → 记录最近联系人
+#[tauri::command]
+pub async fn send_mail(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: SendMailRequest,
+) -> Result<SendMailOutcome, MailCommandError> {
+    if mail_privacy_locked(&state) {
+        return Err(MailCommandError::new(
+            "locked",
+            "邮件已锁定，请先解锁后再发送",
+        ));
+    }
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| MailCommandError::new("config", "邮箱数据库锁已损坏"))?;
+        db.get_account(&request.account_id)
+            .map_err(MailCommandError::from)?
+            .ok_or_else(|| MailCommandError::new("config", "未找到对应的邮箱账号"))?
+    };
+    let settings = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
+    if settings.smtp_host.trim().is_empty() {
+        return Err(MailCommandError::new(
+            "config",
+            "该账号尚未配置 SMTP 发件服务器",
+        ));
+    }
+    let credentials = state
+        .read_mail_credentials(&request.account_id)
+        .map_err(MailCommandError::from)?;
+    let credential = build_smtp_credential(&account, &settings, &credentials)?;
+
+    let mut attachments = Vec::with_capacity(request.attachments.len());
+    for item in &request.attachments {
+        let data = BASE64_STANDARD
+            .decode(item.data_base64.trim().as_bytes())
+            .map_err(|_| {
+                MailCommandError::new(
+                    "config",
+                    format!("附件「{}」不是合法的 base64 数据", item.name),
+                )
+            })?;
+        attachments.push(MailAttachment {
+            name: item.name.clone(),
+            mime: item.mime.clone(),
+            data,
+        });
+    }
+
+    let domain = account
+        .email
+        .split_once('@')
+        .map(|(_, domain)| domain.to_string())
+        .unwrap_or_else(|| "deck-pane.local".to_string());
+    let message_id = mime::generate_message_id(&domain);
+    let message = OutgoingMessage {
+        from: account.email.clone(),
+        from_name: account.label.clone(),
+        to: request.to.clone(),
+        cc: request.cc.clone(),
+        bcc: request.bcc.clone(),
+        subject: request.subject.clone(),
+        body_html: request.body_html.clone(),
+        body_text: request.body_text.clone(),
+        attachments,
+        message_id: Some(message_id.clone()),
+    };
+    let raw = std::sync::Arc::new(mime::build(&message).map_err(MailCommandError::from)?);
+    let envelope = message.envelope_recipients();
+    let target = build_smtp_target(&settings);
+    let from = account.email.clone();
+
+    let send_raw = std::sync::Arc::clone(&raw);
+    let report = tokio::task::spawn_blocking(move || {
+        smtp_client::send(&target, &credential, &from, &envelope, send_raw.as_slice())
+    })
+    .await
+    .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))?
+    .map_err(MailCommandError::from)?;
+
+    // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
+    let (saved_to_sent, sent_folder, warning) = {
+        let account_for_append = account.clone();
+        let credentials_for_append = credentials.clone();
+        let raw_for_append = std::sync::Arc::clone(&raw);
+        match tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let target = build_imap_target(&account_for_append);
+            let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
+            imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
+        })
+        .await
+        {
+            Ok(Ok(folder)) => (true, Some(folder), None),
+            Ok(Err(err)) => (
+                false,
+                None,
+                Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
+            ),
+            Err(err) => (
+                false,
+                None,
+                Some(format!("邮件已发出，但存档线程异常：{err}")),
+            ),
+        }
+    };
+
+    // 最近联系人：只为真正被服务器接受的收件人计数
+    let now = current_unix_seconds();
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| MailCommandError::new("config", "邮箱数据库锁已损坏"))?;
+        for address in &report.accepted {
+            let _ = db.touch_contact(&account.id, address, "", now);
+        }
+        if let Some(draft_id) = request.draft_id.as_deref() {
+            let _ = db.delete_draft(draft_id);
+        }
+    }
+    let _ = app.emit("state:mail-updated", ());
+
+    Ok(SendMailOutcome {
+        message_id,
+        accepted: report.accepted,
+        rejected: report.rejected,
+        saved_to_sent,
+        sent_folder,
+        warning,
+    })
+}
+
+/// 草稿写入参数
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailDraftInput {
+    /// 草稿 ID（为空表示新建）
+    #[serde(default)]
+    pub id: Option<String>,
+    /// 所属账号
+    pub account_id: String,
+    /// 收件人
+    #[serde(default)]
+    pub to_addrs: Vec<String>,
+    /// 抄送
+    #[serde(default)]
+    pub cc_addrs: Vec<String>,
+    /// 密送
+    #[serde(default)]
+    pub bcc_addrs: Vec<String>,
+    /// 主题
+    #[serde(default)]
+    pub subject: String,
+    /// 富文本正文
+    #[serde(default)]
+    pub body_html: String,
+    /// 纯文本正文
+    #[serde(default)]
+    pub body_text: String,
+}
+
+/// 列出草稿（可选按账号过滤）
+#[tauri::command]
+pub fn list_mail_drafts(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<Vec<MailDraft>, String> {
+    let db = state
+        .mail_db
+        .lock()
+        .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+    db.list_drafts(account_id.as_deref())
+}
+
+/// 保存草稿（新建或覆盖），返回落库后的完整草稿
+#[tauri::command]
+pub fn save_mail_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    draft: MailDraftInput,
+) -> Result<MailDraft, String> {
+    let now = current_unix_seconds();
+    let id = draft
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("draft-{nanos}")
+        });
+    let created_at = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_draft(&id)?
+            .map(|item| item.created_at)
+            .unwrap_or(now)
+    };
+    let record = MailDraft {
+        id: id.clone(),
+        account_id: draft.account_id,
+        to_addrs: draft.to_addrs,
+        cc_addrs: draft.cc_addrs,
+        bcc_addrs: draft.bcc_addrs,
+        subject: draft.subject,
+        body_html: draft.body_html,
+        body_text: draft.body_text,
+        created_at,
+        updated_at: now,
+    };
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.upsert_draft(&record)?;
+    }
+    let _ = app.emit("state:mail-updated", ());
+    Ok(record)
+}
+
+/// 删除草稿
+#[tauri::command]
+pub fn delete_mail_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let removed = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.delete_draft(&id)?
+    };
+    let _ = app.emit("state:mail-updated", ());
+    Ok(removed)
+}
+
+/// 诊断 LDAP 地址簿通道
+#[tauri::command]
+pub async fn test_ldap_connection(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<String, String> {
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再测试通讯录".to_string());
+    }
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    let settings = load_channel_settings(&state, &account)?;
+    if settings.ldap_host.trim().is_empty() || settings.ldap_base_dn.trim().is_empty() {
+        return Err("请先填写 LDAP 主机与基准 DN".to_string());
+    }
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let password = credentials
+        .password
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "缺少邮箱密码，无法绑定 LDAP".to_string())?;
+    let bind_name = if settings.ldap_bind_name.trim().is_empty() {
+        account.username.clone()
+    } else {
+        settings.ldap_bind_name.trim().to_string()
+    };
+    let target = ldap_client::LdapTarget {
+        host: settings.ldap_host.trim().to_string(),
+        port: settings.ldap_port,
+        base_dn: settings.ldap_base_dn.trim().to_string(),
+    };
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        ldap_client::test_connection(&target, &bind_name, &password),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err("LDAP 连接超时（30 秒）".to_string()),
+    }
+}
+
+/// 同步通讯录：首次全量替换，之后按 uSNChanged 增量
+#[tauri::command]
+pub async fn sync_contacts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<ContactSyncSummary, String> {
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再同步通讯录".to_string());
+    }
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    let settings = load_channel_settings(&state, &account)?;
+    if settings.ldap_host.trim().is_empty() || settings.ldap_base_dn.trim().is_empty() {
+        return Err("请先在「通讯录」中填写 LDAP 主机与基准 DN".to_string());
+    }
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let password = credentials
+        .password
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "缺少邮箱密码，无法绑定 LDAP".to_string())?;
+    let bind_name = if settings.ldap_bind_name.trim().is_empty() {
+        account.username.clone()
+    } else {
+        settings.ldap_bind_name.trim().to_string()
+    };
+    let since_usn = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.max_contact_usn(&account_id)?
+    };
+    let target = ldap_client::LdapTarget {
+        host: settings.ldap_host.trim().to_string(),
+        port: settings.ldap_port,
+        base_dn: settings.ldap_base_dn.trim().to_string(),
+    };
+
+    let fetched = match tokio::time::timeout(
+        std::time::Duration::from_secs(180),
+        ldap_client::fetch_contacts(&target, &bind_name, &password, since_usn),
+    )
+    .await
+    {
+        Ok(Ok(contacts)) => contacts,
+        Ok(Err(err)) => {
+            record_ldap_error(&state, &account_id, &err);
+            return Err(err);
+        }
+        Err(_) => {
+            let err = "LDAP 同步超时（180 秒）".to_string();
+            record_ldap_error(&state, &account_id, &err);
+            return Err(err);
+        }
+    };
+
+    let now = current_unix_seconds();
+    let rows: Vec<ContactRow> = fetched
+        .iter()
+        .map(|contact| ContactRow {
+            id: format!("{account_id}:{}", contact.email.to_ascii_lowercase()),
+            account_id: account_id.clone(),
+            email: contact.email.clone(),
+            display_name: contact.display_name.clone(),
+            department: contact.department.clone(),
+            title: contact.title.clone(),
+            phone: contact.phone.clone(),
+            mobile: contact.mobile.clone(),
+            office: contact.office.clone(),
+            source: "ldap".to_string(),
+            usn: contact.usn,
+            hit_count: 0,
+            updated_at: now,
+        })
+        .collect();
+
+    let total = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        if since_usn.is_none() {
+            db.replace_ldap_contacts(&account_id, &rows)?;
+        } else {
+            db.upsert_ldap_contacts(&rows)?;
+        }
+        db.record_ldap_sync(&account_id, Some(now), None)?;
+        db.count_contacts(&account_id)?
+    };
+    let _ = app.emit("state:contacts-updated", ());
+    Ok(ContactSyncSummary {
+        total,
+        fetched: rows.len() as u32,
+        incremental: since_usn.is_some(),
+        last_sync_at: Some(now),
+    })
+}
+
+/// 读取通讯录（前端在内存里做拼音检索）
+#[tauri::command]
+pub fn query_contacts(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<Vec<ContactRow>, String> {
+    let db = state
+        .mail_db
+        .lock()
+        .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+    let mut contacts = db.list_contacts(&account_id)?;
+    contacts.truncate(5000);
+    Ok(contacts)
+}
+
+/// 记录通讯录同步失败原因（不覆盖上次成功时间）
+fn record_ldap_error(state: &AppState, account_id: &str, message: &str) {
+    if let Ok(db) = state.mail_db.lock() {
+        let _ = db.record_ldap_sync(account_id, None, Some(message));
+    }
+}
+
 /// 使用系统默认浏览器打开外部 http/https 链接（仅允许 http/https 协议）
+
+/// 把前端生成的配置备份 JSON 落到数据目录下的 backups/ 并返回完整路径，
+/// 这样界面可以明确告诉用户文件在哪，而不是让它消失在浏览器下载目录里。
+#[tauri::command]
+pub fn export_backup_json(content: String, state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state.paths.root.join("backups");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("创建备份目录失败: {err}"))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let file = dir.join(format!("deck-pane-backup-{stamp}.json"));
+    std::fs::write(&file, content).map_err(|err| format!("写入备份文件失败: {err}"))?;
+    Ok(file.to_string_lossy().to_string())
+}
+
+/// 打开数据根目录（不存在时先创建），返回实际路径供界面提示
+#[tauri::command]
+pub fn open_data_dir(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state.paths.root.clone();
+    std::fs::create_dir_all(&dir).map_err(|err| format!("创建数据目录失败: {err}"))?;
+    open_folder_or_terminal(dir.to_string_lossy().to_string(), false)?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     shell_ops::open_url(&url)

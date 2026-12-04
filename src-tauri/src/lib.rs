@@ -626,7 +626,19 @@ pub fn run() {
             commands::query_mail_overview,
             commands::read_mail_detail,
             commands::set_mail_seen,
+            commands::get_mail_channel_settings,
+            commands::save_mail_channel_settings,
+            commands::test_smtp_channel,
+            commands::send_mail,
+            commands::list_mail_drafts,
+            commands::save_mail_draft,
+            commands::delete_mail_draft,
+            commands::test_ldap_connection,
+            commands::sync_contacts,
+            commands::query_contacts,
             commands::open_external_url,
+            commands::export_backup_json,
+            commands::open_data_dir,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用时发生错误");

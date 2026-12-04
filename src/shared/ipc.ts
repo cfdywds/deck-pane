@@ -281,6 +281,7 @@ export interface IpcEventMap {
   "state:mail-updated": void;
   "state:privacy-updated": PrivacySnapshot;
   "reminder:due": ReminderDuePayload;
+  "state:contacts-updated": void;
   "dock:mode-changed": DockMode;
   "hotkey:new-card": void;
   "hotkey:quick-note": void;
@@ -488,6 +489,20 @@ export function launchTool(params: LaunchToolParams): Promise<void> {
     },
     () => undefined,
   );
+}
+
+/** 把配置备份 JSON 写入数据目录下的 backups/，返回完整路径 */
+export function exportBackupJson(content: string): Promise<string> {
+  return safeInvoke(
+    "export_backup_json",
+    { content },
+    () => "",
+  );
+}
+
+/** 打开数据根目录，返回实际路径 */
+export function openDataDir(): Promise<string> {
+  return safeInvoke("open_data_dir", {}, () => "");
 }
 
 /** 打开目标文件夹或终端 */
@@ -949,5 +964,231 @@ export function listenSettingsNavigateTab(
   handler: (tab: string) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("settings:navigate-tab", handler);
+}
+
+/* ==================== 发件 / 地址簿（第 2 期） ==================== */
+
+/** 发件与地址簿通道设置 */
+export interface MailChannelSettings {
+  accountId: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpTlsMode: MailTlsMode;
+  smtpAuth: "plain" | "ntlm";
+  smtpLogin: string;
+  ldapHost: string;
+  ldapPort: number;
+  ldapBaseDn: string;
+  ldapBindName: string;
+  ldapLastSyncAt: number | null;
+  ldapLastError: string | null;
+}
+
+/** 待发送附件（前端以 base64 上行） */
+export interface SendAttachmentInput {
+  name: string;
+  mime: string;
+  dataBase64: string;
+}
+
+/** 发件请求 */
+export interface SendMailRequest {
+  accountId: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  bodyHtml?: string;
+  bodyText?: string;
+  attachments?: SendAttachmentInput[];
+  draftId?: string | null;
+}
+
+/** 发件结果 */
+export interface SendMailOutcome {
+  messageId: string;
+  accepted: string[];
+  rejected: Array<[string, string]>;
+  savedToSent: boolean;
+  sentFolder: string | null;
+  warning: string | null;
+}
+
+/** 发件/地址簿命令错误 */
+export interface MailCommandError {
+  kind:
+    | "locked"
+    | "config"
+    | "auth"
+    | "network"
+    | "tls"
+    | "protocol"
+    | "recipientRejected"
+    | "tooLarge"
+    | "serverTemp"
+    | "serverPermanent";
+  message: string;
+  retryable: boolean;
+  serverReply: string | null;
+}
+
+/** 发件通道诊断结果 */
+export interface SmtpProbeReport {
+  tls: string;
+  greeting: string;
+  capabilities: string[];
+  authMechanism: string;
+}
+
+/** 通讯录条目 */
+export interface MailContact {
+  id: string;
+  accountId: string;
+  email: string;
+  displayName: string;
+  department: string;
+  title: string;
+  phone: string;
+  mobile: string;
+  office: string;
+  source: "ldap" | "history" | "manual";
+}
+
+/** 通讯录同步结果 */
+export interface ContactSyncSummary {
+  total: number;
+  fetched: number;
+  incremental: boolean;
+  lastSyncAt: number | null;
+}
+
+/** 本地草稿 */
+export interface MailDraft {
+  id: string;
+  accountId: string;
+  toAddrs: string[];
+  ccAddrs: string[];
+  bccAddrs: string[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 草稿写入参数 */
+export interface MailDraftInput {
+  id?: string | null;
+  accountId: string;
+  toAddrs: string[];
+  ccAddrs: string[];
+  bccAddrs: string[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+}
+
+/** 读取账号的发件 / 地址簿设置 */
+export function getMailChannelSettings(
+  accountId: string,
+): Promise<MailChannelSettings> {
+  return safeInvoke("get_mail_channel_settings", { accountId }, () => ({
+    accountId,
+    smtpHost: "",
+    smtpPort: 0,
+    smtpTlsMode: "starttls",
+    smtpAuth: "plain",
+    smtpLogin: "",
+    ldapHost: "",
+    ldapPort: 389,
+    ldapBaseDn: "",
+    ldapBindName: "",
+    ldapLastSyncAt: null,
+    ldapLastError: null,
+  }));
+}
+
+/** 保存账号的发件 / 地址簿设置 */
+export function saveMailChannelSettings(
+  settings: MailChannelSettings,
+): Promise<MailChannelSettings> {
+  return safeInvoke("save_mail_channel_settings", { settings }, () => settings);
+}
+
+/** 诊断发件通道（只做连接与认证，不投递） */
+export function testSmtpChannel(accountId: string): Promise<SmtpProbeReport> {
+  return safeInvoke(
+    "test_smtp_channel",
+    { accountId },
+    () => ({ tls: "tls", greeting: "", capabilities: [], authMechanism: "" }),
+  ) as Promise<SmtpProbeReport>;
+}
+
+/** 发送邮件 */
+export function sendMail(request: SendMailRequest): Promise<SendMailOutcome> {
+  return safeInvoke(
+    "send_mail",
+    { request },
+    () =>
+      ({
+        messageId: "",
+        accepted: [],
+        rejected: [],
+        savedToSent: false,
+        sentFolder: null,
+        warning: null,
+      }) as SendMailOutcome,
+  ) as Promise<SendMailOutcome>;
+}
+
+/** 列出草稿 */
+export function listMailDrafts(accountId?: string | null): Promise<MailDraft[]> {
+  return safeInvoke("list_mail_drafts", { accountId: accountId ?? null }, () => []);
+}
+
+/** 保存草稿 */
+export function saveMailDraft(draft: MailDraftInput): Promise<MailDraft> {
+  return safeInvoke("save_mail_draft", { draft }, () => ({
+    id: draft.id ?? "",
+    accountId: draft.accountId,
+    toAddrs: draft.toAddrs,
+    ccAddrs: draft.ccAddrs,
+    bccAddrs: draft.bccAddrs,
+    subject: draft.subject,
+    bodyHtml: draft.bodyHtml,
+    bodyText: draft.bodyText,
+    createdAt: 0,
+    updatedAt: 0,
+  }));
+}
+
+/** 删除草稿 */
+export function deleteMailDraft(id: string): Promise<boolean> {
+  return safeInvoke("delete_mail_draft", { id }, () => false);
+}
+
+/** 诊断 LDAP 通讯录通道 */
+export function testLdapConnection(accountId: string): Promise<string> {
+  return safeInvoke("test_ldap_connection", { accountId }, () => "");
+}
+
+/** 同步通讯录（首次全量、之后增量） */
+export function syncContacts(accountId: string): Promise<ContactSyncSummary> {
+  return safeInvoke("sync_contacts", { accountId }, () => ({
+    total: 0,
+    fetched: 0,
+    incremental: false,
+    lastSyncAt: null,
+  })) as Promise<ContactSyncSummary>;
+}
+
+/** 读取通讯录（前端做拼音检索） */
+export function queryContacts(accountId: string): Promise<MailContact[]> {
+  return safeInvoke("query_contacts", { accountId }, () => []);
+}
+
+/** 监听通讯录同步事件 */
+export function listenContactsUpdated(handler: () => void): Promise<UnlistenFn> {
+  return listenEvent("state:contacts-updated", () => handler());
 }
 

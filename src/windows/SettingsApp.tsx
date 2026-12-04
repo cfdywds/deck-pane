@@ -1,6 +1,7 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
+import { exportBackupJson, openDataDir } from "../shared/ipc";
 import { getAdjacentEdges } from "../shared/ipc";
 import { listPlugins } from "../shared/ipc";
 import { listenCardsUpdated } from "../shared/ipc";
@@ -458,19 +459,8 @@ export function SettingsApp({
         null,
         2,
       );
-      const blob = new Blob([payload], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `deck-pane-backup-${Date.now()}.json`;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.setTimeout(() => {
-        URL.revokeObjectURL(url);
-      }, 1000);
-      setStatusNotice("配置备份 JSON 已导出");
+      const savedPath = await exportBackupJson(payload);
+      setStatusNotice(savedPath ? `配置备份已导出：${savedPath}` : "配置备份已导出");
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : "导出备份失败");
     }
@@ -1370,6 +1360,23 @@ export function SettingsApp({
                 className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-medium"
               >
                 导出配置备份 JSON
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    try {
+                      const dir = await openDataDir();
+                      setStatusNotice(dir ? `已打开数据目录：${dir}` : "已请求打开数据目录");
+                    } catch (err) {
+                      setStatusNotice(err instanceof Error ? err.message : "打开数据目录失败");
+                    }
+                  })();
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-medium"
+              >
+                打开数据目录
               </button>
 
               <label className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-medium cursor-pointer">
