@@ -1142,10 +1142,10 @@ export function DesktopApp() {
             data-testid="desktop-splitter"
             role="separator"
             aria-orientation="vertical"
-            title="拖动调整左右栏宽度"
+            aria-label="拖动调整左右栏宽度"
             onMouseDown={startSplitterDrag}
-            style={{ left: paneLeftPx - 4 }}
-            className="group absolute top-0 bottom-0 z-[70] w-2 cursor-col-resize"
+            style={{ left: paneLeftPx - 4, zIndex: 0 }}
+            className="group absolute top-0 bottom-0 w-2 cursor-col-resize"
           >
             <span className="mx-auto block h-full w-[2px] bg-[var(--td-accent)] opacity-0 transition-opacity group-hover:opacity-60" />
           </div>
