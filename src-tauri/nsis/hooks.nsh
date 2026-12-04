@@ -1,3 +1,16 @@
+; 安装前先结束正在运行的 Deck Pane，避免「应用正在运行，请先关闭」的阻塞提示
+!macro NSIS_HOOK_PREINSTALL
+  DetailPrint "结束正在运行的 ${PRODUCTNAME}..."
+  ; 结束进程后再等一会儿，确保句柄释放，随后的 CheckIfAppIsRunning 才不会命中
+  nsExec::Exec 'taskkill /F /IM "${MAINBINARYNAME}.exe" /T'
+  Sleep 1200
+!macroend
+
+; 卸载前同样结束进程，避免文件占用导致卸载不完整
+!macro NSIS_HOOK_PREUNINSTALL
+  nsExec::Exec 'taskkill /F /IM "${MAINBINARYNAME}.exe" /T'
+  Sleep 300
+!macroend
 ; Deck Pane NSIS 安装与卸载钩子：重建带独立版本图标路径的桌面/开始菜单快捷方式并通知 Shell 刷新图标缓存
 
 !macro NSIS_HOOK_PREFINISHPAGE
