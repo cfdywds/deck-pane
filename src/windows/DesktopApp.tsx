@@ -111,14 +111,10 @@ export function DesktopApp() {
     const raw = Number(window.localStorage.getItem("td_desktop_pages") ?? 1);
     return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
   });
-  const [leftPaneWidth, setLeftPaneWidth] = useState<number>(() => {
+  const [leftPaneWidth] = useState<number>(() => {
     const raw = Number(window.localStorage.getItem("td_desktop_left_width") ?? 0);
     return Number.isFinite(raw) && raw > 200 ? raw : 0;
   });
-
-  // 是否有卡内弹层打开：打开时让分界线完全让路，避免抢走卡片的拖拽
-  const [overlayOpen, setOverlayOpen] = useState(false);
-
   const lastFlipRef = useRef(0);
 
 
@@ -301,8 +297,6 @@ export function DesktopApp() {
 
         rafId = 0;
 
-        // 同一个观察者顺带刷新弹层状态：分界线据此让路，不再另建 observer
-        setOverlayOpen(document.querySelector('[data-hit-region="modal"]') !== null);
         reportHitRects();
 
       });
@@ -565,21 +559,6 @@ export function DesktopApp() {
   useEffect(() => {
     window.localStorage.setItem("td_desktop_left_width", String(leftPaneWidth));
   }, [leftPaneWidth]);
-
-  // 分界线拖动：改左栏宽度，给右栏留出至少 320px
-  const startSplitterDrag = (event: React.MouseEvent) => {
-    event.preventDefault();
-    const onMove = (move: MouseEvent) => {
-      const next = Math.min(Math.max(240, move.clientX), Math.max(240, viewportWidth - 320));
-      setLeftPaneWidth(next);
-    };
-    const onUp = () => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
-  };
 
   // 页码持久化：重启后回到上次停留的页
 
@@ -1142,21 +1121,6 @@ export function DesktopApp() {
 
         <CardLayerProvider value={cardLayerValue}>
 
-        {organizerCard && (
-          <div
-            data-hit-region={overlayOpen ? undefined : "card"}
-            data-testid="desktop-splitter"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="拖动调整左右栏宽度"
-            onMouseDown={startSplitterDrag}
-            style={{ left: paneLeftPx - 4, zIndex: overlayOpen ? -1 : 70 }}
-            className={`group absolute top-0 bottom-0 w-2 cursor-col-resize ${overlayOpen ? "pointer-events-none opacity-0" : ""}`}
-          >
-            <span className="mx-auto block h-full w-[2px] bg-[var(--td-accent)] opacity-0 transition-opacity group-hover:opacity-60" />
-          </div>
-        )}
-        {fixedCards.map(renderDesktopCard)}
 
         {/* 右栏只渲染当前页：每页独立坐标空间，页内自由摆放，永远不会叠到左栏上 */}
 
@@ -1189,6 +1153,8 @@ export function DesktopApp() {
             )}
 
         </div>
+
+        {fixedCards.map(renderDesktopCard)}
 
       </CardLayerProvider>
 
