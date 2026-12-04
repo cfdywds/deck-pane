@@ -97,9 +97,12 @@ describe("待办卡提醒", () => {
     expect(screen.queryByTestId("reminder-date-input")).toBeNull();
 
     fireEvent.click(screen.getByTestId("reminder-chip"));
+    // 注意：date 输入会被初始化成今天，必须改成「另一天」，否则受控值未变 React 不触发 onChange
+    const future = new Date(Date.now() + 5 * 86_400_000);
+    const futureDate = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, "0")}-${String(future.getDate()).padStart(2, "0")}`;
     fireEvent.change(screen.getByTestId("reminder-date-input"), {
-      target: { value: "2026-12-04" },
-    });
+      target: { value: futureDate },
+      });
 
     expect(onUpdateCard).toHaveBeenCalledTimes(1);
     const nextCard = onUpdateCard.mock.calls[0][0];

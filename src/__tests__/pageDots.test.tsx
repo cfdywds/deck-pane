@@ -163,6 +163,21 @@ describe("DesktopApp 视口翻页接线", () => {
     });
   });
 
+  it("只有 1 页时页码条也常显，点「＋」能新建第 2 页", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    ipcMocks.loadCards.mockResolvedValue([organizerCard]);
+    render(<DesktopApp />);
+    await screen.findByText("桌面快捷整理");
+
+    // 1 页时页码条必须可见，否则用户永远点不到「＋」
+    expect(screen.getByTestId("page-add")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("page-add"));
+
+    // 新建页后应出现两个页码点
+    expect(screen.getAllByTestId(/page-dot-/)).toHaveLength(2);
+    expect(screen.getByTestId("page-remove")).toBeInTheDocument();
+  });
+
   it("左栏整理卡在分页容器外，右栏只渲染当前页的卡片", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
