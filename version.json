@@ -3,5 +3,20 @@
   "version": "0.1.3",
   "tag": "v0.1.3",
   "notes": [],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v0.1.3-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "69d6c5e00f20346ab69156967033a1827a52829de55c4ef67a1dfb39280198f1",
+      "size": 7126636,
+      "sizeText": "6.80 MiB"
+    },
+    {
+      "name": "DeckPane-v0.1.3-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "adad88a86fb42b187df0cdeede6b62ddb028fd0d5dd093c2eae58b0e28982bb7",
+      "size": 5552772,
+      "sizeText": "5.30 MiB"
+    }
+  ]
 }
