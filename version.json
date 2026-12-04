@@ -1,22 +1,7 @@
 {
   "name": "Deck Pane",
-  "version": "0.1.1",
-  "tag": "v0.1.1",
+  "version": "0.1.2",
+  "tag": "v0.1.2",
   "notes": [],
-  "artifacts": [
-    {
-      "name": "DeckPane-v0.1.1-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "621d4c024f875a4c272f4dea7352acd51c1fd36307dc601a5942d37abf828c88",
-      "size": 7126539,
-      "sizeText": "6.80 MiB"
-    },
-    {
-      "name": "DeckPane-v0.1.1-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "e4649b6859f6c1f728e25b17e13dbd3aea4d524adb0bd27048467f7d6c449683",
-      "size": 5545259,
-      "sizeText": "5.29 MiB"
-    }
-  ]
+  "artifacts": []
 }
