@@ -142,7 +142,9 @@ export function ComposeModal({
   const [bodyHtml, setBodyHtml] = useState(initialDraft?.bodyHtml ?? "");
   const [bodyText, setBodyText] = useState(initialDraft?.bodyText ?? "");
   const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
-  const [draftId, setDraftId] = useState<string | null>(initialDraft?.id ?? null);
+  const [draftId, setDraftId] = useState<string | null>(
+    initialDraft?.id?.trim() ? initialDraft.id : null,
+  );
   const [fullscreen, setFullscreen] = useState(false);
   const [sending, setSending] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -377,7 +379,7 @@ export function ComposeModal({
     >
       <div
         className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border td-border-soft td-modal-surface shadow-2xl ${
-          fullscreen ? "max-w-[min(960px,92vw)] h-[80vh]" : "max-w-[620px]"
+          fullscreen ? "max-w-[min(960px,92vw)] h-[84vh]" : "max-w-[680px]"
         }`}
         onClick={(event) => event.stopPropagation()}
         onPaste={(event) => {
@@ -451,7 +453,7 @@ export function ComposeModal({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
           <RecipientField
             label="收件人"
             value={to}
@@ -514,10 +516,10 @@ export function ComposeModal({
             />
           </div>
 
-          <div className="py-2">
+          <div className={`py-2 ${fullscreen ? "flex flex-1 flex-col min-h-0" : ""}`}>
             <Suspense
               fallback={
-                <div className="flex h-[150px] items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+                <div className="flex h-[240px] items-center justify-center text-[11px] text-[var(--td-text-muted)]">
                   正在加载编辑器…
                 </div>
               }
@@ -525,6 +527,7 @@ export function ComposeModal({
               <RichTextEditor
                 initialHtml={initialDraft?.bodyHtml ?? ""}
                 disabled={sending}
+                fullscreen={fullscreen}
                 onChange={(html, text) => {
                   setBodyHtml(html);
                   setBodyText(text);

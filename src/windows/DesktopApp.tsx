@@ -375,7 +375,42 @@ export function DesktopApp() {
 
 
 
-    const observer = new MutationObserver(scheduleReport);
+    const isOrContainsHitRegion = (node: Node): boolean => {
+      if (!(node instanceof Element)) {
+        return false;
+      }
+      return (
+        node.hasAttribute("data-hit-region") ||
+        node.querySelector("[data-hit-region]") !== null
+      );
+    };
+
+    const observer = new MutationObserver((mutations) => {
+      const relevant = mutations.some((mutation) => {
+        if (mutation.type === "attributes") {
+          return (
+            mutation.target instanceof Element &&
+            mutation.target.hasAttribute("data-hit-region")
+          );
+        }
+        if (mutation.type === "childList") {
+          for (const node of mutation.addedNodes) {
+            if (isOrContainsHitRegion(node)) {
+              return true;
+            }
+          }
+          for (const node of mutation.removedNodes) {
+            if (isOrContainsHitRegion(node)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      });
+      if (relevant) {
+        scheduleReport();
+      }
+    });
 
     if (canvasRef.current) {
 

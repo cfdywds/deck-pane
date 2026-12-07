@@ -76,11 +76,21 @@ impl MailAccountRow {
     }
 }
 
+/// 归一化邮箱文件夹名称（当前仅开放 `inbox` 与 `sent`，其余统一回退 `inbox`）
+pub fn normalize_mail_folder(raw: Option<&str>) -> &'static str {
+    if raw.is_some_and(|value| value.trim().eq_ignore_ascii_case("sent")) {
+        "sent"
+    } else {
+        "inbox"
+    }
+}
+
 /// 邮件列表头元数据（不含正文）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailMessageHeader {
     pub account_id: String,
+    pub folder: String,
     pub uid: u32,
     pub subject: String,
     pub sender: String,
@@ -209,7 +219,10 @@ impl MailDb {
         }
         let conn = Connection::open(db_path).map_err(|err| err.to_string())?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS mail_accounts (
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS mail_accounts (
                 id TEXT PRIMARY KEY,
                 provider TEXT NOT NULL,
                 label TEXT NOT NULL,
@@ -228,6 +241,7 @@ impl MailDb {
             );
             CREATE TABLE IF NOT EXISTS mail_messages (
                 account_id TEXT NOT NULL,
+                folder TEXT NOT NULL DEFAULT 'inbox',
                 uid INTEGER NOT NULL,
                 message_id TEXT,
                 subject TEXT NOT NULL,
@@ -239,10 +253,8 @@ impl MailDb {
                 seen INTEGER NOT NULL DEFAULT 0,
                 body_text TEXT,
                 body_html TEXT,
-                PRIMARY KEY (account_id, uid)
+                PRIMARY KEY (account_id, folder, uid)
             );
-            CREATE INDEX IF NOT EXISTS idx_mail_messages_account_date
-            ON mail_messages (account_id, date_ts DESC, uid DESC);
             CREATE TABLE IF NOT EXISTS mail_channel_settings (
                 account_id TEXT PRIMARY KEY,
                 smtp_host TEXT NOT NULL DEFAULT '',
@@ -304,6 +316,13 @@ impl MailDb {
             "remote_id",
             "TEXT NOT NULL DEFAULT ''",
         )?;
+        migrate_mail_messages_folder(&conn)?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mail_messages_account_date
+             ON mail_messages (account_id, folder, date_ts DESC, uid DESC)",
+            [],
+        )
+        .map_err(|err| err.to_string())?;
         Ok(Self { conn })
     }
 
@@ -444,24 +463,95 @@ impl MailDb {
         Ok(())
     }
 
-    /// 批量写入邮件头缓存并按每账号上限裁剪旧缓存（保留最新 `limit` 条）
-    pub fn upsert_messages(
+    /// 批量写入指定文件夹的邮件头缓存并按每账号+文件夹上限裁剪旧缓存（保留最新 `limit` 条）
+    pub fn upsert_messages_in_folder(
         &self,
         account_id: &str,
+        folder: &str,
         messages: &[MailMessageInput],
         limit: usize,
     ) -> Result<(), String> {
+        let folder = normalize_mail_folder(Some(folder));
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|err| err.to_string())?;
         for message in messages {
+            // 若「已发送」从服务端拉回，自动替换本卡片此前写入的同 Message-ID 本地即时占位记录
+            if folder == "sent" {
+                if let Some(msg_id) = message
+                    .message_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let existing_local: Option<(u32, Option<String>, Option<String>)> = tx
+                        .query_row(
+                            "SELECT uid, body_text, body_html
+                             FROM mail_messages
+                             WHERE account_id = ?1 AND folder = 'sent'
+                               AND remote_id = '__local_sent__'
+                               AND LOWER(COALESCE(message_id, '')) = LOWER(?2)
+                               AND uid != ?3
+                             LIMIT 1",
+                            params![account_id, msg_id, message.uid],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .optional()
+                        .map_err(|err| err.to_string())?;
+                    if let Some((old_uid, old_text, old_html)) = existing_local {
+                        tx.execute(
+                            "DELETE FROM mail_messages
+                             WHERE account_id = ?1 AND folder = 'sent' AND uid = ?2",
+                            params![account_id, old_uid],
+                        )
+                        .map_err(|err| err.to_string())?;
+                        tx.execute(
+                            "INSERT INTO mail_messages (
+                                account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+                                snippet, date_ts, date_display, seen, body_text, body_html
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                             ON CONFLICT(account_id, folder, uid) DO UPDATE SET
+                                remote_id = excluded.remote_id,
+                                message_id = excluded.message_id,
+                                subject = excluded.subject,
+                                sender = excluded.sender,
+                                recipients = excluded.recipients,
+                                snippet = excluded.snippet,
+                                date_ts = excluded.date_ts,
+                                date_display = excluded.date_display,
+                                seen = excluded.seen,
+                                body_text = COALESCE(mail_messages.body_text, excluded.body_text),
+                                body_html = COALESCE(mail_messages.body_html, excluded.body_html)",
+                            params![
+                                account_id,
+                                folder,
+                                message.uid,
+                                message.remote_id,
+                                message.message_id,
+                                message.subject,
+                                message.sender,
+                                message.recipients,
+                                message.snippet,
+                                message.date_ts,
+                                message.date_display,
+                                if message.seen { 1 } else { 0 },
+                                old_text,
+                                old_html,
+                            ],
+                        )
+                        .map_err(|err| err.to_string())?;
+                        continue;
+                    }
+                }
+            }
+
             tx.execute(
                 "INSERT INTO mail_messages (
-                    account_id, uid, remote_id, message_id, subject, sender, recipients,
+                    account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
                     snippet, date_ts, date_display, seen
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(account_id, uid) DO UPDATE SET
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(account_id, folder, uid) DO UPDATE SET
                     remote_id = excluded.remote_id,
                     message_id = excluded.message_id,
                     subject = excluded.subject,
@@ -473,6 +563,7 @@ impl MailDb {
                     seen = excluded.seen",
                 params![
                     account_id,
+                    folder,
                     message.uid,
                     message.remote_id,
                     message.message_id,
@@ -488,12 +579,80 @@ impl MailDb {
             .map_err(|err| err.to_string())?;
         }
 
-        // 仅保留该账号最新 limit 条缓存，避免 SQLite 无限膨胀
+        // 仅保留该账号当前文件夹最新 limit 条缓存，避免 SQLite 无限膨胀
         tx.execute(
             "DELETE FROM mail_messages
-             WHERE account_id = ?1 AND uid NOT IN (
+             WHERE account_id = ?1 AND folder = ?2 AND uid NOT IN (
                 SELECT uid FROM mail_messages
-                WHERE account_id = ?1
+                WHERE account_id = ?1 AND folder = ?2
+                ORDER BY date_ts DESC, uid DESC
+                LIMIT ?3
+             )",
+            params![account_id, folder, limit as i64],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())
+    }
+
+    /// 批量写入收件箱邮件头缓存并裁剪旧缓存
+    pub fn upsert_messages(
+        &self,
+        account_id: &str,
+        messages: &[MailMessageInput],
+        limit: usize,
+    ) -> Result<(), String> {
+        self.upsert_messages_in_folder(account_id, "inbox", messages, limit)
+    }
+
+    /// 发信成功后立即将邮件写入本地「已发送」缓存（附正文，后续拉取服务端时按 Message-ID 去重替换）
+    pub fn insert_local_sent_message(
+        &self,
+        account_id: &str,
+        message: &MailMessageInput,
+        body_text: Option<&str>,
+        body_html: Option<&str>,
+        limit: usize,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        tx.execute(
+            "INSERT INTO mail_messages (
+                account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+                snippet, date_ts, date_display, seen, body_text, body_html
+             ) VALUES (?1, 'sent', ?2, '__local_sent__', ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11)
+             ON CONFLICT(account_id, folder, uid) DO UPDATE SET
+                message_id = excluded.message_id,
+                subject = excluded.subject,
+                sender = excluded.sender,
+                recipients = excluded.recipients,
+                snippet = excluded.snippet,
+                date_ts = excluded.date_ts,
+                date_display = excluded.date_display,
+                seen = 1,
+                body_text = COALESCE(excluded.body_text, mail_messages.body_text),
+                body_html = COALESCE(excluded.body_html, mail_messages.body_html)",
+            params![
+                account_id,
+                message.uid,
+                message.message_id,
+                message.subject,
+                message.sender,
+                message.recipients,
+                message.snippet,
+                message.date_ts,
+                message.date_display,
+                body_text,
+                body_html,
+            ],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.execute(
+            "DELETE FROM mail_messages
+             WHERE account_id = ?1 AND folder = 'sent' AND uid NOT IN (
+                SELECT uid FROM mail_messages
+                WHERE account_id = ?1 AND folder = 'sent'
                 ORDER BY date_ts DESC, uid DESC
                 LIMIT ?2
              )",
@@ -503,12 +662,12 @@ impl MailDb {
         tx.commit().map_err(|err| err.to_string())
     }
 
-    /// 统计单账号未读邮件数
+    /// 统计单账号收件箱未读邮件数
     pub fn count_unread(&self, account_id: &str) -> Result<u32, String> {
         let count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM mail_messages WHERE account_id = ?1 AND seen = 0",
+                "SELECT COUNT(*) FROM mail_messages WHERE account_id = ?1 AND folder = 'inbox' AND seen = 0",
                 params![account_id],
                 |row| row.get(0),
             )
@@ -516,8 +675,13 @@ impl MailDb {
         Ok(count.max(0) as u32)
     }
 
-    /// 汇总全部启用账号的未读计数与各自最近 `limit_per_account` 条邮件头
-    pub fn query_overview(&self, limit_per_account: usize) -> Result<MailOverviewSnapshot, String> {
+    /// 汇总全部启用账号的收件箱未读计数，并返回指定文件夹的最新邮件头
+    pub fn query_overview_in_folder(
+        &self,
+        limit_per_account: usize,
+        folder: &str,
+    ) -> Result<MailOverviewSnapshot, String> {
+        let folder = normalize_mail_folder(Some(folder));
         let limit = limit_per_account.max(1) as i64;
         let mut snapshot = MailOverviewSnapshot::default();
 
@@ -532,16 +696,16 @@ impl MailDb {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT account_id, uid, subject, sender, recipients, snippet,
+                    "SELECT account_id, folder, uid, subject, sender, recipients, snippet,
                             date_ts, date_display, seen
                      FROM mail_messages
-                     WHERE account_id = ?1
+                     WHERE account_id = ?1 AND folder = ?2
                      ORDER BY date_ts DESC, uid DESC
-                     LIMIT ?2",
+                     LIMIT ?3",
                 )
                 .map_err(|err| err.to_string())?;
             let rows = stmt
-                .query_map(params![account.id, limit], map_message_header)
+                .query_map(params![account.id, folder, limit], map_message_header)
                 .map_err(|err| err.to_string())?;
             for header in rows {
                 snapshot
@@ -559,13 +723,25 @@ impl MailDb {
         Ok(snapshot)
     }
 
-    /// 更新单封邮件的已读状态
-    pub fn update_seen(&self, account_id: &str, uid: u32, seen: bool) -> Result<(), String> {
+    /// 汇总全部启用账号的收件箱未读计数与最近邮件头
+    pub fn query_overview(&self, limit_per_account: usize) -> Result<MailOverviewSnapshot, String> {
+        self.query_overview_in_folder(limit_per_account, "inbox")
+    }
+
+    /// 更新指定文件夹单封邮件的已读状态
+    pub fn update_seen_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u32,
+        seen: bool,
+    ) -> Result<(), String> {
+        let folder = normalize_mail_folder(Some(folder));
         let changed = self
             .conn
             .execute(
-                "UPDATE mail_messages SET seen = ?3 WHERE account_id = ?1 AND uid = ?2",
-                params![account_id, uid, if seen { 1 } else { 0 }],
+                "UPDATE mail_messages SET seen = ?4 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![account_id, folder, uid, if seen { 1 } else { 0 }],
             )
             .map_err(|err| err.to_string())?;
         if changed == 0 {
@@ -574,18 +750,25 @@ impl MailDb {
         Ok(())
     }
 
-    /// 读取单封邮件详情（含已缓存的正文）
-    pub fn read_detail(
+    /// 更新收件箱单封邮件的已读状态
+    pub fn update_seen(&self, account_id: &str, uid: u32, seen: bool) -> Result<(), String> {
+        self.update_seen_in_folder(account_id, "inbox", uid, seen)
+    }
+
+    /// 读取指定文件夹单封邮件详情（含已缓存的正文）
+    pub fn read_detail_in_folder(
         &self,
         account_id: &str,
+        folder: &str,
         uid: u32,
     ) -> Result<Option<MailMessageDetail>, String> {
+        let folder = normalize_mail_folder(Some(folder));
         self.conn
             .query_row(
                 "SELECT account_id, uid, subject, sender, recipients, date_display, seen,
                         body_text, body_html
-                 FROM mail_messages WHERE account_id = ?1 AND uid = ?2",
-                params![account_id, uid],
+                 FROM mail_messages WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![account_id, folder, uid],
                 |row| {
                     Ok(MailMessageDetail {
                         account_id: row.get(0)?,
@@ -604,21 +787,68 @@ impl MailDb {
             .map_err(|err| err.to_string())
     }
 
-    /// 读取单封邮件关联的远端字符串主键（Exchange EWS ItemId 等）
-    pub fn read_remote_id(&self, account_id: &str, uid: u32) -> Result<Option<String>, String> {
+    /// 读取收件箱单封邮件详情
+    pub fn read_detail(
+        &self,
+        account_id: &str,
+        uid: u32,
+    ) -> Result<Option<MailMessageDetail>, String> {
+        self.read_detail_in_folder(account_id, "inbox", uid)
+    }
+
+    /// 读取指定文件夹单封邮件关联的远端字符串主键（Exchange EWS ItemId 等；本地即时写入占位标记自动忽略）
+    pub fn read_remote_id_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u32,
+    ) -> Result<Option<String>, String> {
+        let folder = normalize_mail_folder(Some(folder));
         let value: Option<String> = self
             .conn
             .query_row(
-                "SELECT remote_id FROM mail_messages WHERE account_id = ?1 AND uid = ?2",
-                params![account_id, uid],
+                "SELECT remote_id FROM mail_messages WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![account_id, folder, uid],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|err| err.to_string())?;
-        Ok(value.filter(|item| !item.trim().is_empty()))
+        Ok(value.filter(|item| {
+            let trimmed = item.trim();
+            !trimmed.is_empty() && trimmed != "__local_sent__"
+        }))
     }
 
-    /// 写入邮件正文懒加载缓存
+    /// 读取收件箱单封邮件的远端字符串主键
+    pub fn read_remote_id(&self, account_id: &str, uid: u32) -> Result<Option<String>, String> {
+        self.read_remote_id_in_folder(account_id, "inbox", uid)
+    }
+
+    /// 写入指定文件夹邮件正文懒加载缓存
+    pub fn save_body_cache_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u32,
+        body_text: Option<&str>,
+        body_html: Option<&str>,
+    ) -> Result<(), String> {
+        let folder = normalize_mail_folder(Some(folder));
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE mail_messages SET body_text = ?4, body_html = ?5
+                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![account_id, folder, uid, body_text, body_html],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err("本地缓存中未找到该邮件，无法写入正文缓存".to_string());
+        }
+        Ok(())
+    }
+
+    /// 写入收件箱邮件正文懒加载缓存
     pub fn save_body_cache(
         &self,
         account_id: &str,
@@ -626,18 +856,7 @@ impl MailDb {
         body_text: Option<&str>,
         body_html: Option<&str>,
     ) -> Result<(), String> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE mail_messages SET body_text = ?3, body_html = ?4
-                 WHERE account_id = ?1 AND uid = ?2",
-                params![account_id, uid, body_text, body_html],
-            )
-            .map_err(|err| err.to_string())?;
-        if changed == 0 {
-            return Err("本地缓存中未找到该邮件，无法写入正文缓存".to_string());
-        }
-        Ok(())
+        self.save_body_cache_in_folder(account_id, "inbox", uid, body_text, body_html)
     }
 
     /* ---------------- 发件 / 地址簿通道设置 ---------------- */
@@ -1043,6 +1262,57 @@ fn map_contact_row(row: &Row<'_>) -> rusqlite::Result<ContactRow> {
     })
 }
 
+/// 幂等将旧版 `mail_messages`（主键 `(account_id, uid)`）迁移到含 `folder` 的复合主键表
+fn migrate_mail_messages_folder(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(mail_messages)")
+        .map_err(|err| err.to_string())?;
+    let has_folder = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|err| err.to_string())?
+        .filter_map(Result::ok)
+        .any(|name| name.eq_ignore_ascii_case("folder"));
+    drop(stmt);
+    if has_folder {
+        return Ok(());
+    }
+
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE TABLE mail_messages_v2 (
+             account_id TEXT NOT NULL,
+             folder TEXT NOT NULL DEFAULT 'inbox',
+             uid INTEGER NOT NULL,
+             remote_id TEXT NOT NULL DEFAULT '',
+             message_id TEXT,
+             subject TEXT NOT NULL,
+             sender TEXT NOT NULL,
+             recipients TEXT NOT NULL,
+             snippet TEXT NOT NULL,
+             date_ts INTEGER NOT NULL,
+             date_display TEXT NOT NULL,
+             seen INTEGER NOT NULL DEFAULT 0,
+             body_text TEXT,
+             body_html TEXT,
+             PRIMARY KEY (account_id, folder, uid)
+         );
+         INSERT INTO mail_messages_v2 (
+             account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+             snippet, date_ts, date_display, seen, body_text, body_html
+         )
+         SELECT
+             account_id, 'inbox', uid, COALESCE(remote_id, ''), message_id, subject, sender,
+             recipients, snippet, date_ts, date_display, seen, body_text, body_html
+         FROM mail_messages;
+         DROP TABLE mail_messages;
+         ALTER TABLE mail_messages_v2 RENAME TO mail_messages;
+         CREATE INDEX IF NOT EXISTS idx_mail_messages_account_date
+         ON mail_messages (account_id, folder, date_ts DESC, uid DESC);
+         COMMIT;",
+    )
+    .map_err(|err| err.to_string())
+}
+
 /// 若表中尚未存在目标列，则通过 ALTER TABLE 幂等补齐（兼容旧版 data.db）
 fn ensure_column(conn: &Connection, table: &str, column: &str, spec: &str) -> Result<(), String> {
     let mut stmt = conn
@@ -1089,14 +1359,15 @@ fn map_account_row(row: &Row<'_>) -> rusqlite::Result<MailAccountRow> {
 fn map_message_header(row: &Row<'_>) -> rusqlite::Result<MailMessageHeader> {
     Ok(MailMessageHeader {
         account_id: row.get(0)?,
-        uid: row.get(1)?,
-        subject: row.get(2)?,
-        sender: row.get(3)?,
-        recipients: row.get(4)?,
-        snippet: row.get(5)?,
-        date_ts: row.get(6)?,
-        date_display: row.get(7)?,
-        seen: row.get::<_, i32>(8)? != 0,
+        folder: row.get(1)?,
+        uid: row.get(2)?,
+        subject: row.get(3)?,
+        sender: row.get(4)?,
+        recipients: row.get(5)?,
+        snippet: row.get(6)?,
+        date_ts: row.get(7)?,
+        date_display: row.get(8)?,
+        seen: row.get::<_, i32>(9)? != 0,
     })
 }
 
@@ -1454,6 +1725,142 @@ mod tests {
         assert_eq!(history.source, "history");
         assert_eq!(history.hit_count, 2);
         assert_eq!(history.display_name, "王五");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn isolates_inbox_and_sent_folders_with_local_sent_deduplication() {
+        let (dir, db) = temp_db("sent-folder");
+        db.upsert_account(&account("acc-a", "qq", true)).unwrap();
+
+        // 同 UID 在收件箱与已发送相互隔离，且已发送不计入未读总数
+        db.upsert_messages_in_folder("acc-a", "inbox", &[message(10, 1_000, false)], 25)
+            .unwrap();
+        let mut local_sent = message(0x8000_0001, 2_000, false);
+        local_sent.message_id = Some("<msg-sent-1@example.com>".to_string());
+        local_sent.subject = "刚发出的测试邮件".to_string();
+        db.insert_local_sent_message(
+            "acc-a",
+            &local_sent,
+            Some("纯文本正文"),
+            Some("<p>HTML正文</p>"),
+            25,
+        )
+        .unwrap();
+
+        let inbox_overview = db.query_overview_in_folder(25, "inbox").unwrap();
+        assert_eq!(inbox_overview.total_unread, 1);
+        assert_eq!(inbox_overview.messages.len(), 1);
+        assert_eq!(inbox_overview.messages[0].folder, "inbox");
+
+        let sent_overview = db.query_overview_in_folder(25, "sent").unwrap();
+        assert_eq!(sent_overview.total_unread, 1);
+        assert_eq!(sent_overview.messages.len(), 1);
+        assert_eq!(sent_overview.messages[0].folder, "sent");
+        assert_eq!(sent_overview.messages[0].uid, 0x8000_0001);
+
+        // 服务端已发送同期回同 Message-ID（真实 UID 10 与收件箱同号）：去重替换占位行并保留已缓存正文
+        let mut remote_sent = message(10, 2_100, true);
+        remote_sent.remote_id = "ews-item-sent-10".to_string();
+        remote_sent.message_id = Some("<MSG-SENT-1@example.com>".to_string());
+        remote_sent.subject = "刚发出的测试邮件".to_string();
+        db.upsert_messages_in_folder("acc-a", "sent", &[remote_sent], 25)
+            .unwrap();
+
+        let after_sync = db.query_overview_in_folder(25, "sent").unwrap();
+        assert_eq!(after_sync.messages.len(), 1);
+        assert_eq!(after_sync.messages[0].uid, 10);
+        let detail = db
+            .read_detail_in_folder("acc-a", "sent", 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.body_text.as_deref(), Some("纯文本正文"));
+        assert_eq!(detail.body_html.as_deref(), Some("<p>HTML正文</p>"));
+        // 收件箱同 UID 10 原件不受影响
+        assert_eq!(
+            db.read_detail_in_folder("acc-a", "inbox", 10)
+                .unwrap()
+                .unwrap()
+                .subject,
+            "主题 10"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migrates_legacy_mail_messages_table_without_folder_column() {
+        let dir = std::env::temp_dir().join("deckpane_mail_db_legacy_migrate");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("data.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE mail_accounts (
+                    id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    username TEXT NOT NULL,
+                    imap_host TEXT NOT NULL,
+                    imap_port INTEGER NOT NULL,
+                    tls_mode TEXT NOT NULL,
+                    auth_type TEXT NOT NULL,
+                    webmail_url TEXT NOT NULL,
+                    color TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_sync_at INTEGER,
+                    last_error TEXT,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE mail_messages (
+                    account_id TEXT NOT NULL,
+                    uid INTEGER NOT NULL,
+                    message_id TEXT,
+                    subject TEXT NOT NULL,
+                    sender TEXT NOT NULL,
+                    recipients TEXT NOT NULL,
+                    snippet TEXT NOT NULL,
+                    date_ts INTEGER NOT NULL,
+                    date_display TEXT NOT NULL,
+                    seen INTEGER NOT NULL DEFAULT 0,
+                    body_text TEXT,
+                    body_html TEXT,
+                    PRIMARY KEY (account_id, uid)
+                );
+                INSERT INTO mail_accounts VALUES (
+                    'acc-legacy', 'qq', '旧账号', 'legacy@qq.com', 'legacy@qq.com',
+                    'imap.qq.com', 993, 'ssl', 'password', 'https://mail.qq.com',
+                    '#2563eb', 1, NULL, NULL, 0
+                );
+                INSERT INTO mail_messages VALUES (
+                    'acc-legacy', 7, '<m7>', '旧邮件', 'a@b.com', 'legacy@qq.com',
+                    '摘要', 999, '2026-12-01 10:00', 0, '正文', NULL
+                );",
+            )
+            .unwrap();
+        }
+
+        let db = MailDb::open(&db_path).unwrap();
+        let inbox = db.query_overview_in_folder(25, "inbox").unwrap();
+        assert_eq!(inbox.total_unread, 1);
+        assert_eq!(inbox.messages.len(), 1);
+        assert_eq!(inbox.messages[0].subject, "旧邮件");
+        assert_eq!(inbox.messages[0].folder, "inbox");
+
+        // 迁移后允许在相同 UID 下独立写入已发送
+        db.upsert_messages_in_folder("acc-legacy", "sent", &[message(7, 1_500, true)], 25)
+            .unwrap();
+        assert_eq!(
+            db.query_overview_in_folder(25, "sent")
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

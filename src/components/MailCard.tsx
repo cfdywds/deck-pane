@@ -1,6 +1,24 @@
 // 邮箱卡片（第 2 期）：多账号 IMAP 收件、SMTP 发件、本地草稿与通讯录补全
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, Mail, MailOpen, PenLine, RefreshCw, Reply, Settings } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Inbox,
+  Mail,
+  MailOpen,
+  PenLine,
+  RefreshCw,
+  Reply,
+  ReplyAll,
+  Search,
+  Send,
+  Settings,
+  Trash2,
+  Users,
+} from "lucide-react";
 import {
   deleteMailAccount,
   deleteMailDraft,
@@ -27,6 +45,7 @@ import type {
   MailAuthType,
   MailConnectionDraft,
   MailDraft,
+  MailFolder,
   MailMessageDetail,
   MailMessageHeader,
   MailOverview,
@@ -35,7 +54,7 @@ import type {
   SendMailOutcome,
 } from "../shared/ipc";
 import type { CardInstance, DesktopRect } from "../shared/types";
-import { indexContacts } from "../shared/mailContacts";
+import { indexContacts, searchContacts } from "../shared/mailContacts";
 import type { IndexedContact } from "../shared/mailContacts";
 import { CardShell } from "./CardShell";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
@@ -44,6 +63,7 @@ import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
 import { ContactAvatar } from "./mail/Avatar";
 import { ComposeModal } from "./mail/ComposeModal";
 import { ContactsPanel } from "./mail/ContactsPanel";
+import { buildReplyDraft, extractEmailAddresses } from "../shared/mailHtml";
 
 /* ========================= 常量与预设 ========================= */
 
@@ -52,6 +72,9 @@ type MailAccountsLayout = "grouped" | "mixed";
 
 /** 卡片配置弹窗页签 */
 type MailSettingsTab = "accounts" | "card" | "contacts";
+
+/** 邮箱业务一级导航（方案 A：与卡片标题栏彻底分离） */
+type MailNavSection = "inbox" | "sent" | "drafts" | "contacts";
 
 /** 自动同步频率默认值（分钟，0 表示仅手动） */
 const DEFAULT_AUTO_SYNC_MINUTES = 5;
@@ -141,6 +164,7 @@ interface MailFormDraft {
 /** 邮件详情弹窗状态 */
 interface MailDetailState {
   accountId: string;
+  folder: MailFolder;
   uid: number;
   header: MailMessageHeader;
   loading: boolean;
@@ -511,8 +535,16 @@ export function MailCard({
   onDeleteCard,
 }: Props) {
   const privacy = usePrivacyLock("mail");
-  /* ---------- 总览与列表状态 ---------- */
+  const privacyLockedRef = useRef(privacy.locked);
+  privacyLockedRef.current = privacy.locked;
+  /* ---------- 总览与导航状态 ---------- */
   const [overview, setOverview] = useState<MailOverview>(() => emptyMailOverview());
+  const [activeNav, setActiveNav] = useState<MailNavSection>("inbox");
+  const activeFolderRef = useRef<MailFolder>("inbox");
+  activeFolderRef.current = activeNav === "sent" ? "sent" : "inbox";
+  const sentSyncedOnceRef = useRef(false);
+  const overviewSeqRef = useRef(0);
+  const [contactSearchQuery, setContactSearchQuery] = useState("");
   const [errorTip, setErrorTip] = useState<string | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
@@ -561,18 +593,32 @@ export function MailCard({
   const autoSyncMinutes = mailConfig.autoSyncMinutes;
 
   /* ---------- 总览拉取 ---------- */
-  const reloadOverview = useCallback(async (limit: number) => {
+  const reloadOverview = useCallback(async (limit: number, folder?: MailFolder) => {
+    const seq = ++overviewSeqRef.current;
     try {
-      const snapshot = await queryMailOverview(limit);
-      setOverview(normalizeOverview(snapshot));
-      setErrorTip(null);
+      const targetFolder = privacyLockedRef.current ? "inbox" : folder ?? activeFolderRef.current;
+      const snapshot =
+        targetFolder === "sent"
+          ? await queryMailOverview(limit, "sent")
+          : await queryMailOverview(limit);
+      const normalized = normalizeOverview(snapshot);
+      // 双重兜底：隐私锁锁定期间仅保留未读计数与账号摘要，清空邮件明细
+      if (privacyLockedRef.current && normalized.messages.length > 0) {
+        normalized.messages = [];
+      }
+      if (seq === overviewSeqRef.current) {
+        setOverview(normalized);
+        setErrorTip(null);
+      }
     } catch (err) {
-      setErrorTip(errorText(err, "读取邮箱总览失败"));
+      if (seq === overviewSeqRef.current) {
+        setErrorTip(errorText(err, "读取邮箱总览失败"));
+      }
     }
   }, []);
 
   const refresh = useCallback(async () => {
-    await reloadOverview(fetchLimit);
+    await reloadOverview(fetchLimit, activeFolderRef.current);
   }, [reloadOverview, fetchLimit]);
 
   // 事件回调始终使用最新一次 refresh（含最新 fetchLimit），避免重复订阅
@@ -584,20 +630,35 @@ export function MailCard({
     void refresh();
   }, [refresh]);
 
-  /* ---------- 手动 / 定时同步 ---------- */
+  /* ---------- 手动 / 定时同步（隐私锁锁定期间仍可后台拉取收件箱未读计数） ---------- */
   const handleSync = useCallback(
-    async (targetAccountId: string | null) => {
+    async (targetAccountId: string | null, folderOverride?: MailFolder) => {
+      const seq = ++overviewSeqRef.current;
       setSyncBusy(true);
       setErrorTip(null);
+      const targetFolder: MailFolder = privacyLockedRef.current
+        ? "inbox"
+        : folderOverride ?? activeFolderRef.current;
       try {
-        const snapshot = await syncMailAccounts(targetAccountId, fetchLimit);
+        const snapshot =
+          targetFolder === "sent"
+            ? await syncMailAccounts(targetAccountId, fetchLimit, "sent")
+            : await syncMailAccounts(targetAccountId, fetchLimit);
         if (snapshot && Array.isArray(snapshot.accounts)) {
-          setOverview(normalizeOverview(snapshot));
+          const normalized = normalizeOverview(snapshot);
+          if (privacyLockedRef.current && normalized.messages.length > 0) {
+            normalized.messages = [];
+          }
+          if (!folderOverride || folderOverride === activeFolderRef.current) {
+            setOverview(normalized);
+          }
         } else {
           await refreshRef.current();
         }
       } catch (err) {
-        setErrorTip(errorText(err, "同步邮件失败"));
+        if (seq === overviewSeqRef.current) {
+          setErrorTip(errorText(err, "同步邮件失败"));
+        }
       } finally {
         setSyncBusy(false);
       }
@@ -605,10 +666,29 @@ export function MailCard({
     [fetchLimit],
   );
 
-  // autoSyncMinutes > 0 时按配置间隔静默同步，卸载或配置为 0 时清理定时器
+  // 解锁瞬间自动拉取当前文件夹列表与草稿（无需等切屏或手动点刷新）
+  const prevPrivacyLockedRef = useRef(privacy.locked);
+  useEffect(() => {
+    if (prevPrivacyLockedRef.current && !privacy.locked) {
+      void refreshRef.current();
+    }
+    prevPrivacyLockedRef.current = privacy.locked;
+  }, [privacy.locked]);
+
+  // autoSyncMinutes > 0 时：启动约 3 秒先静默收件一次，再按配置间隔定期同步，卸载或配置为 0 时清理定时器
+  const initialAutoSyncDoneRef = useRef(false);
   useEffect(() => {
     if (autoSyncMinutes <= 0) {
       return undefined;
+    }
+    let startupTimer: number | null = null;
+    if (!initialAutoSyncDoneRef.current) {
+      initialAutoSyncDoneRef.current = true;
+      startupTimer = window.setTimeout(() => {
+        if (!document.hidden) {
+          void handleSync(null);
+        }
+      }, 3_000);
     }
     const timer = window.setInterval(() => {
       // 低内存红线：窗口不可见（最小化 / 被遮挡 / 抽屉已收起）时跳过后台拉取，
@@ -619,6 +699,9 @@ export function MailCard({
       void handleSync(null);
     }, autoSyncMinutes * 60_000);
     return () => {
+      if (startupTimer !== null) {
+        window.clearTimeout(startupTimer);
+      }
       window.clearInterval(timer);
     };
   }, [autoSyncMinutes, handleSync]);
@@ -738,13 +821,11 @@ export function MailCard({
       setDrafts([]);
       return;
     }
-    if (settingsOpen) {
-      void reloadDrafts();
-    }
-  }, [settingsOpen, privacy.locked, reloadDrafts]);
+    void reloadDrafts();
+  }, [privacy.locked, reloadDrafts]);
 
   useEffect(() => {
-    if (!settingsOpen || privacy.locked) {
+    if (privacy.locked) {
       return undefined;
     }
     let active = true;
@@ -766,7 +847,25 @@ export function MailCard({
       active = false;
       unlisten?.();
     };
-  }, [settingsOpen, privacy.locked]);
+  }, [privacy.locked]);
+
+  const handleSelectNav = useCallback(
+    (next: MailNavSection) => {
+      setActiveNav(next);
+      setErrorTip(null);
+      if (next === "inbox" || next === "sent") {
+        activeFolderRef.current = next;
+        void reloadOverview(fetchLimit, next);
+        if (next === "sent" && !sentSyncedOnceRef.current && !privacyLockedRef.current) {
+          sentSyncedOnceRef.current = true;
+          void handleSync(null, "sent");
+        }
+      } else if (next === "drafts") {
+        void reloadDraftsRef.current();
+      }
+    },
+    [fetchLimit, handleSync, reloadOverview],
+  );
 
   /* ---------- 发送成功后的收尾 ---------- */
   const handleSent = useCallback(
@@ -866,10 +965,13 @@ export function MailCard({
 
   /* ---------- 交互回调 ---------- */
   const handleOpenDetail = useCallback(async (message: MailMessageHeader) => {
+    const folder: MailFolder =
+      message.folder ?? (activeFolderRef.current === "sent" ? "sent" : "inbox");
     setErrorTip(null);
     setDetailFullscreen(false);
     setDetailState({
       accountId: message.accountId,
+      folder,
       uid: message.uid,
       header: message,
       loading: true,
@@ -878,7 +980,10 @@ export function MailCard({
       seen: message.seen,
     });
     try {
-      const loaded = await readMailDetail(message.accountId, message.uid);
+      const loaded =
+        folder === "sent"
+          ? await readMailDetail(message.accountId, message.uid, "sent")
+          : await readMailDetail(message.accountId, message.uid);
       const normalized = normalizeDetail(loaded, message);
       setDetailState((previous) =>
         previous &&
@@ -906,7 +1011,7 @@ export function MailCard({
   }, []);
 
   const handleToggleSeen = useCallback(async () => {
-    if (!detailState) {
+    if (!detailState || detailState.folder === "sent") {
       return;
     }
     const { accountId, uid } = detailState;
@@ -966,6 +1071,80 @@ export function MailCard({
       }
     },
     [],
+  );
+
+  // 详情弹窗内「回复 / 全部回复」：预填收件人、Re: 主题与原始邮件引用后打开写信窗口
+  const handleReplyFromDetail = useCallback(
+    (replyAll: boolean) => {
+      if (!detailState) {
+        return;
+      }
+      const account = accountsById[detailState.accountId];
+      const draft = buildReplyDraft({
+        accountId: detailState.accountId,
+        selfEmail: account?.email ?? "",
+        sender: detailSender,
+        recipients: detailRecipients,
+        subject: detailSubject,
+        dateDisplay: detailDate,
+        bodyHtml: detailData?.bodyHtml ?? null,
+        bodyText: detailData?.bodyText ?? detailHeader?.snippet ?? null,
+        replyAll,
+      });
+      closeDetail();
+      setComposeDraft(draft);
+      setComposeOpen(true);
+    },
+    [
+      accountsById,
+      closeDetail,
+      detailData,
+      detailDate,
+      detailHeader,
+      detailRecipients,
+      detailSender,
+      detailState,
+      detailSubject,
+    ],
+  );
+
+  // 列表悬停快捷「回复」：尽量拉取原文引用，失败时退回摘要并直接打开写信窗口
+  const handleReplyFromRow = useCallback(
+    async (message: MailMessageHeader) => {
+      const account = accountsById[message.accountId];
+      let sender = message.sender;
+      let recipients = message.recipients;
+      let subject = message.subject;
+      let dateDisplay = message.dateDisplay;
+      let bodyHtml: string | null = null;
+      let bodyText: string | null = message.snippet || null;
+      try {
+        const loaded = await readMailDetail(message.accountId, message.uid);
+        const normalized = normalizeDetail(loaded, message);
+        sender = normalized.sender || sender;
+        recipients = normalized.recipients || recipients;
+        subject = normalized.subject || subject;
+        dateDisplay = normalized.dateDisplay || dateDisplay;
+        bodyHtml = normalized.bodyHtml;
+        bodyText = normalized.bodyText ?? bodyText;
+      } catch {
+        // 离线或正文拉取失败时不阻断快速回复，沿用邮件头与摘要
+      }
+      const draft = buildReplyDraft({
+        accountId: message.accountId,
+        selfEmail: account?.email ?? "",
+        sender,
+        recipients,
+        subject,
+        dateDisplay,
+        bodyHtml,
+        bodyText,
+        replyAll: false,
+      });
+      setComposeDraft(draft);
+      setComposeOpen(true);
+    },
+    [accountsById],
   );
 
   const toggleGroup = useCallback((accountId: string) => {
@@ -1236,10 +1415,16 @@ export function MailCard({
 
   const renderMessageItem = (message: MailMessageHeader, showAccountBadge: boolean) => {
     const account = accountsById[message.accountId];
-    const sender = splitSender(message.sender);
+    const isSentView = (message.folder ?? activeFolderRef.current) === "sent";
+    const personRaw = isSentView
+      ? message.recipients || "(未填收件人)"
+      : message.sender;
+    const person = splitSender(personRaw);
+    const displayPerson = isSentView ? `收件人：${person.name}` : person.name;
+    const showUnreadMark = !isSentView && !message.seen;
     return (
       <div
-        key={`${message.accountId}-${message.uid}`}
+        key={`${message.accountId}-${message.folder ?? "inbox"}-${message.uid}`}
         data-testid={`mail-item-${message.accountId}-${message.uid}`}
         role="button"
         tabIndex={0}
@@ -1252,7 +1437,7 @@ export function MailCard({
         }}
         className="group relative w-full cursor-pointer rounded-xl px-2 py-2 text-left td-surface-item hover:brightness-105 border td-border-soft transition"
       >
-        {!message.seen && (
+        {showUnreadMark && (
           <span
             aria-hidden="true"
             className="absolute left-0 top-2 bottom-2 w-[2px] rounded-full"
@@ -1260,15 +1445,15 @@ export function MailCard({
           />
         )}
         <div className="flex items-start gap-2 pl-1.5">
-          <ContactAvatar name={sender.name} email={sender.email} size={26} />
-          <div className="min-w-0 flex-1 pr-10 group-hover:pr-12">
+          <ContactAvatar name={person.name} email={person.email} size={26} />
+          <div className={`min-w-0 flex-1 ${isSentView ? "pr-6 group-hover:pr-8" : "pr-10 group-hover:pr-12"}`}>
             <div className="flex items-baseline justify-between gap-2">
               <span
                 className={`truncate text-[12.5px] ${
-                  message.seen ? "font-medium" : "font-semibold"
+                  showUnreadMark ? "font-semibold" : "font-medium"
                 } text-[var(--td-text-primary)]`}
               >
-                {sender.name}
+                {displayPerson}
               </span>
               <span className="shrink-0 text-[10px] text-[var(--td-text-muted)]">
                 {message.dateDisplay}
@@ -1276,9 +1461,9 @@ export function MailCard({
             </div>
             <div
               className={`mt-0.5 truncate text-[12px] ${
-                message.seen
-                  ? "text-[var(--td-text-muted)]"
-                  : "font-semibold text-[var(--td-text-primary)]"
+                showUnreadMark
+                  ? "font-semibold text-[var(--td-text-primary)]"
+                  : "text-[var(--td-text-muted)]"
               }`}
             >
               {message.subject || "(无主题)"}
@@ -1300,42 +1485,60 @@ export function MailCard({
           </div>
         </div>
 
-        {/* 悬停操作：标已读 / 网页端回复；桌面态不占位，避免列表跳动 */}
-        <div className="absolute right-1 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-lg px-0.5 py-0.5 group-hover:flex"
+        {/* 悬停操作：收件箱提供「标已读 / 回复 / 网页打开」，已发送提供「网页打开」；桌面态不占位，避免列表跳动 */}
+        <div
+          className="absolute right-1 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-lg px-0.5 py-0.5 group-hover:flex"
           style={{ backgroundColor: "var(--td-card-bg)" }}
         >
+          {!isSentView && (
+            <>
+              <button
+                type="button"
+                data-testid={`mail-row-seen-${message.accountId}-${message.uid}`}
+                title={message.seen ? "标为未读" : "标为已读"}
+                aria-label={message.seen ? "标为未读" : "标为已读"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void handleToggleSeenRow(message);
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+              >
+                {message.seen ? <Mail size={12} /> : <MailOpen size={12} />}
+              </button>
+              <button
+                type="button"
+                data-testid={`mail-row-reply-${message.accountId}-${message.uid}`}
+                title="回复"
+                aria-label="回复"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void handleReplyFromRow(message);
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+              >
+                <Reply size={12} />
+              </button>
+            </>
+          )}
           <button
             type="button"
-            data-testid={`mail-row-seen-${message.accountId}-${message.uid}`}
-            title={message.seen ? "标为未读" : "标为已读"}
-            aria-label={message.seen ? "标为未读" : "标为已读"}
-            onClick={(event) => {
-              event.stopPropagation();
-              void handleToggleSeenRow(message);
-            }}
-            className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
-          >
-            {message.seen ? <Mail size={12} /> : <MailOpen size={12} />}
-          </button>
-          <button
-            type="button"
-            data-testid={`mail-row-reply-${message.accountId}-${message.uid}`}
-            title="在网页端回复"
-            aria-label="在网页端回复"
+            data-testid={`mail-row-webmail-${message.accountId}-${message.uid}`}
+            title="在网页端打开"
+            aria-label="在网页端打开"
             onClick={(event) => {
               event.stopPropagation();
               void handleOpenWebmail(account);
             }}
             className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
           >
-            <Reply size={12} />
+            <ExternalLink size={12} />
           </button>
         </div>
       </div>
     );
   };
 
-  const renderAccountTabs = () => (
+  const renderAccountTabs = (showUnreadCount: boolean) => (
     <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
       <button
         type="button"
@@ -1362,7 +1565,7 @@ export function MailCard({
             />
             <span className="max-w-[72px] truncate align-middle">{account.label}</span>
             <AccountProtocolBadge account={account} />
-            {account.unreadCount > 0 && (
+            {showUnreadCount && account.unreadCount > 0 && (
               <span
                 data-testid={`mail-account-unread-${account.id}`}
                 className="text-[10px] font-semibold"
@@ -1384,7 +1587,7 @@ export function MailCard({
         const accountMessages = messagesByAccount[account.id] ?? [];
         return (
           <div key={account.id} data-testid={`mail-group-${account.id}`}>
-            <div className="flex items-center gap-1 border-b td-border-soft pb-1">
+            <div className="flex items-center gap-1 px-0.5 py-0.5">
               <button
                 type="button"
                 onClick={() => toggleGroup(account.id)}
@@ -1408,7 +1611,7 @@ export function MailCard({
                   {PROVIDER_PRESETS[account.provider]?.label ?? account.provider}
                 </span>
                 <AccountProtocolBadge account={account} showLabel />
-                {account.unreadCount > 0 && (
+                {activeNav !== "sent" && account.unreadCount > 0 && (
                   <span
                     data-testid={`mail-group-unread-${account.id}`}
                     className="shrink-0 text-[10px] font-semibold"
@@ -1475,17 +1678,358 @@ export function MailCard({
   };
 
 
+  const filteredCardContacts = useMemo(
+    () =>
+      contactSearchQuery.trim()
+        ? searchContacts(contacts, contactSearchQuery, 40)
+        : [...contacts]
+            .sort((left, right) => {
+              const leftRecent = left.source === "history" ? 1 : 0;
+              const rightRecent = right.source === "history" ? 1 : 0;
+              if (rightRecent !== leftRecent) {
+                return rightRecent - leftRecent;
+              }
+              return (left.displayName || left.email).localeCompare(
+                right.displayName || right.email,
+                "zh-Hans-CN",
+              );
+            })
+            .slice(0, 40),
+    [contacts, contactSearchQuery],
+  );
+
+  const renderBusinessNav = () => {
+    const navItems: Array<{
+      id: MailNavSection;
+      label: string;
+      icon: ReactNode;
+      count?: number;
+    }> = [
+      {
+        id: "inbox",
+        label: "收件箱",
+        icon: <Inbox size={11} />,
+        count: overview.totalUnread > 0 ? overview.totalUnread : undefined,
+      },
+      {
+        id: "sent",
+        label: "已发送",
+        icon: <Send size={11} />,
+      },
+      {
+        id: "drafts",
+        label: "草稿",
+        icon: <FileText size={11} />,
+        count: drafts.length > 0 ? drafts.length : undefined,
+      },
+      {
+        id: "contacts",
+        label: "通讯录",
+        icon: <Users size={11} />,
+      },
+    ];
+
+    return (
+      <div
+        data-testid="mail-business-nav"
+        className="flex items-center justify-between gap-1.5"
+      >
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="mail-compose-open"
+            title="写邮件"
+            onClick={() => {
+              setComposeDraft(null);
+              setSendTip(null);
+              setComposeOpen(true);
+            }}
+            className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-white shadow-sm shrink-0 hover:brightness-110 transition"
+            style={{ backgroundColor: "var(--td-accent)" }}
+          >
+            <PenLine size={11} />
+            <span>写邮件</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mail-refresh"
+            title={activeNav === "sent" ? "同步已发送" : "收件（同步最新邮件）"}
+            aria-label={activeNav === "sent" ? "同步已发送" : "收件"}
+            disabled={syncBusy}
+            onClick={() => void handleSync(null)}
+            className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium td-surface-hover border td-border-subtle text-[var(--td-text-primary)] shrink-0 hover:brightness-105 disabled:opacity-60 transition"
+          >
+            <RefreshCw size={11} className={syncBusy ? "animate-spin" : ""} />
+            <span>{activeNav === "sent" ? "同步" : "收件"}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-0.5 overflow-x-auto whitespace-nowrap">
+          {navItems.map((item) => {
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`mail-nav-${item.id}`}
+                onClick={() => handleSelectNav(item.id)}
+                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition shrink-0 ${
+                  active
+                    ? "font-semibold"
+                    : "text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+                }`}
+                style={
+                  active
+                    ? {
+                        backgroundColor:
+                          "color-mix(in srgb, var(--td-accent) 14%, transparent)",
+                        color: "var(--td-accent)",
+                      }
+                    : undefined
+                }
+              >
+                {item.icon}
+                <span>{item.label}</span>
+                {item.count !== undefined && (
+                  <span
+                    className="rounded-full px-1 text-[10px] font-semibold leading-tight"
+                    style={{
+                      backgroundColor: "color-mix(in srgb, var(--td-accent) 14%, transparent)",
+                      color: "var(--td-accent)",
+                    }}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderDraftsView = () => {
+    if (drafts.length === 0) {
+      return (
+        <div
+          data-testid="mail-drafts-empty"
+          className="rounded-xl px-3 py-6 border border-dashed td-border-soft td-surface-item text-center space-y-2"
+        >
+          <div className="text-[11px] text-[var(--td-text-muted)]">暂无本地草稿</div>
+          <button
+            type="button"
+            onClick={() => {
+              setComposeDraft(null);
+              setSendTip(null);
+              setComposeOpen(true);
+            }}
+            className={PRIMARY_BUTTON_CLASS}
+          >
+            新建邮件
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div data-testid="mail-drafts-panel" className="space-y-1.5">
+        {drafts.map((item) => {
+          const account = accountsById[item.accountId];
+          const recipientSummary = item.toAddrs.join(", ") || "未填收件人";
+          return (
+            <div
+              key={item.id}
+              data-testid={`mail-draft-open-${item.id}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setComposeDraft(item);
+                setSendTip(null);
+                setComposeOpen(true);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setComposeDraft(item);
+                  setSendTip(null);
+                  setComposeOpen(true);
+                }
+              }}
+              className="group relative flex items-start justify-between gap-2 rounded-xl px-2.5 py-2 cursor-pointer td-surface-item border td-border-soft hover:brightness-105 transition"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {account && (
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: account.colorHex }}
+                    />
+                  )}
+                  <span className="truncate text-[12px] font-semibold text-[var(--td-text-primary)]">
+                    {item.subject || "(无主题)"}
+                  </span>
+                </div>
+                <div className="truncate text-[11px] text-[var(--td-text-muted)]">
+                  收件人：{recipientSummary}
+                </div>
+                {item.bodyText && (
+                  <div className="truncate text-[10px] text-[var(--td-text-muted)]">
+                    {item.bodyText}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid={`mail-draft-delete-${item.id}`}
+                title="删除草稿"
+                aria-label="删除草稿"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void deleteMailDraft(item.id)
+                    .then(() =>
+                      setDrafts((previous) => previous.filter((draftItem) => draftItem.id !== item.id)),
+                    )
+                    .catch(() => undefined);
+                }}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-danger)]"
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderContactsView = () => {
+    const targetAccountId = contactsAccountId ?? overview.accounts[0]?.id ?? "";
+    return (
+      <div data-testid="mail-contacts-view" className="space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              size={12}
+              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--td-text-muted)]"
+            />
+            <input
+              type="text"
+              data-testid="mail-contacts-search"
+              value={contactSearchQuery}
+              onChange={(event) => setContactSearchQuery(event.target.value)}
+              placeholder="搜索姓名、邮箱或部门..."
+              className={`${INPUT_CLASS} pl-6`}
+            />
+          </div>
+          {overview.accounts.length > 1 && (
+            <select
+              aria-label="切换通讯录账号"
+              value={targetAccountId}
+              onChange={(event) => setSelectedAccountId(event.target.value)}
+              className="rounded-lg px-2 py-1 text-[11px] border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none max-w-[110px]"
+            >
+              {overview.accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsTab("contacts");
+              setFormError(null);
+              setFormTip(null);
+              setSettingsOpen(true);
+            }}
+            className={`${SMALL_BUTTON_CLASS} shrink-0`}
+          >
+            同步配置
+          </button>
+        </div>
+
+        {filteredCardContacts.length === 0 ? (
+          <div className="rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-center text-[11px] text-[var(--td-text-muted)]">
+            {contacts.length === 0
+              ? "暂无缓存联系人，可点击右侧「同步配置」拉取企业通讯录"
+              : "未找到匹配的联系人"}
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {filteredCardContacts.map((contact) => (
+              <button
+                key={contact.id}
+                type="button"
+                data-testid={`mail-contact-quick-compose-${contact.email}`}
+                onClick={() => {
+                  setComposeDraft({
+                    id: "",
+                    accountId: targetAccountId,
+                    toAddrs: [contact.email],
+                    ccAddrs: [],
+                    bccAddrs: [],
+                    subject: "",
+                    bodyHtml: "",
+                    bodyText: "",
+                    createdAt: 0,
+                    updatedAt: 0,
+                  });
+                  setSendTip(null);
+                  setComposeOpen(true);
+                }}
+                className="w-full flex items-center gap-2 rounded-xl px-2 py-1.5 text-left td-surface-item border td-border-soft hover:brightness-105 transition"
+              >
+                <ContactAvatar
+                  name={contact.displayName || contact.email}
+                  email={contact.email}
+                  size={24}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate text-[12px] font-medium text-[var(--td-text-primary)]">
+                      {contact.displayName || contact.email}
+                    </span>
+                    {contact.department && (
+                      <span className="shrink-0 text-[10px] text-[var(--td-text-muted)] truncate max-w-[100px]">
+                        {contact.department}
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[10px] text-[var(--td-text-muted)]">
+                    {contact.email}
+                  </div>
+                </div>
+                <PenLine size={11} className="shrink-0 text-[var(--td-accent)]" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderContent = () => {
-    // 私密门禁优先于保险箱锁定：锁定期间正文组件不挂载
+    // 私密门禁优先于保险箱锁定：锁定期间正文组件不挂载，但保留未读计数提示引导解锁
     if (privacy.locked) {
+      const unreadHint =
+        overview.totalUnread > 0
+          ? `当前有 ${overview.totalUnread} 封未读邮件，解锁后查看详情。`
+          : autoSyncMinutes > 0
+            ? `为保护隐私，内容已隐藏；系统每 ${autoSyncMinutes} 分钟自动检查未读。`
+            : "为保护隐私，内容已隐藏；解锁后可手动收件。";
       return (
         <PrivacyLockOverlay
           title="邮箱"
+          hint={unreadHint}
           busy={privacy.busy}
-          error={privacy.error}
+          error={privacy.error ?? errorTip ?? undefined}
           needPassword={privacy.needPassword}
-        onUnlock={() => void privacy.unlock()}
-        onUnlockWithPassword={(pw) => privacy.unlock(pw)}
+          onUnlock={() => void privacy.unlock()}
+          onUnlockWithPassword={(pw) => privacy.unlock(pw)}
         />
       );
     }
@@ -1493,9 +2037,23 @@ export function MailCard({
       return (
         <div
           data-testid="mail-locked"
-          className="rounded-xl px-2.5 py-3 border td-border-soft td-surface-item space-y-1"
+          className="rounded-xl px-2.5 py-3 border td-border-soft td-surface-item space-y-2"
         >
-          <div className="text-xs font-semibold">🔒 邮箱已锁定</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold">🔒 邮箱已锁定</div>
+            <button
+              type="button"
+              data-testid="mail-refresh"
+              title="重试收件同步"
+              aria-label="重试收件同步"
+              disabled={syncBusy}
+              onClick={() => void handleSync(null)}
+              className={`${SMALL_BUTTON_CLASS} inline-flex items-center gap-1`}
+            >
+              <RefreshCw size={11} className={syncBusy ? "animate-spin" : ""} />
+              <span>重试收件</span>
+            </button>
+          </div>
           <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
             {overview.lockedReason || "请先在保险箱解锁后再同步邮件"}
           </p>
@@ -1527,22 +2085,33 @@ export function MailCard({
 
     return (
       <div className="space-y-1.5">
-        {renderAccountTabs()}
-        {overview.messages.length === 0 ? (
-          <button
-            type="button"
-            data-testid="mail-empty-sync"
-            onClick={() => void handleSync(null)}
-            className="w-full rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-[11px] text-[var(--td-text-muted)] hover:brightness-105 transition"
-          >
-            暂无缓存邮件，点击刷新同步
-          </button>
-        ) : activeAccountId ? (
-          renderSingleAccountList()
-        ) : mailConfig.allAccountsLayout === "mixed" ? (
-          renderMixedList()
+        {renderBusinessNav()}
+        {activeNav === "drafts" ? (
+          renderDraftsView()
+        ) : activeNav === "contacts" ? (
+          renderContactsView()
         ) : (
-          renderGroupedList()
+          <>
+            {renderAccountTabs(activeNav === "inbox")}
+            {overview.messages.length === 0 ? (
+              <button
+                type="button"
+                data-testid="mail-empty-sync"
+                onClick={() => void handleSync(null)}
+                className="w-full rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-[11px] text-[var(--td-text-muted)] hover:brightness-105 transition"
+              >
+                {activeNav === "sent"
+                  ? "暂无已发送邮件，点击同步服务端已发送"
+                  : "暂无缓存邮件，点击刷新同步"}
+              </button>
+            ) : activeAccountId ? (
+              renderSingleAccountList()
+            ) : mailConfig.allAccountsLayout === "mixed" ? (
+              renderMixedList()
+            ) : (
+              renderGroupedList()
+            )}
+          </>
         )}
       </div>
     );
@@ -1574,36 +2143,6 @@ export function MailCard({
                 {overview.totalUnread}
               </span>
             )}
-            <button
-              type="button"
-              data-testid="mail-refresh"
-              title="同步邮件"
-              aria-label="同步邮件"
-              disabled={syncBusy}
-              onClick={(event) => {
-                event.stopPropagation();
-                void handleSync(null);
-              }}
-              className={HEADER_BUTTON_CLASS}
-            >
-              <RefreshCw size={13} className={syncBusy ? "animate-spin" : ""} />
-            </button>
-            <button
-              type="button"
-              data-testid="mail-compose-open"
-              title="写邮件"
-              aria-label="写邮件"
-              onClick={(event) => {
-                event.stopPropagation();
-                setComposeDraft(null);
-                setSendTip(null);
-                setComposeOpen(true);
-              }}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white shadow-sm"
-              style={{ backgroundColor: "var(--td-accent)" }}
-            >
-              <PenLine size={13} />
-            </button>
             <button
               type="button"
               data-testid="mail-config"
@@ -1768,45 +2307,6 @@ export function MailCard({
               </div>
             ) : (
               <div className="space-y-2">
-                {drafts.length > 0 && (
-                  <div className="space-y-1 rounded-xl border td-border-soft p-2">
-                    <div className="text-[11px] font-semibold">
-                      本地草稿（{drafts.length}）
-                    </div>
-                    {drafts.slice(0, 6).map((draft) => (
-                      <div key={draft.id} className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid={`mail-draft-open-${draft.id}`}
-                          onClick={() => {
-                            setComposeDraft(draft);
-                            setComposeOpen(true);
-                            setSettingsOpen(false);
-                          }}
-                          className="min-w-0 flex-1 truncate text-left text-[11px] hover:text-[var(--td-accent)]"
-                        >
-                          {draft.subject || "(无主题)"}
-                          <span className="ml-1 text-[10px] text-[var(--td-text-muted)]">
-                            {draft.toAddrs.join(", ") || "未填收件人"}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`mail-draft-delete-${draft.id}`}
-                          onClick={() => {
-                            void deleteMailDraft(draft.id)
-                              .then(() => setDrafts((previous) => previous.filter((item) => item.id !== draft.id)))
-                              .catch(() => undefined);
-                          }}
-                          className="text-[10px] text-[var(--td-text-muted)] hover:text-[var(--td-danger)]"
-                        >
-                          删除
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
                 {(formError || formTip) && (
                   <div className="space-y-1">
                     {formError && (
@@ -2417,22 +2917,60 @@ export function MailCard({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="mail-seen-toggle"
-                disabled={seenBusy}
-                onClick={() => void handleToggleSeen()}
-                className={SMALL_BUTTON_CLASS}
-              >
-                {detailSeen ? "标未读" : "标已读"}
-              </button>
+              {detailState.folder !== "sent" && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="mail-reply"
+                    onClick={() => handleReplyFromDetail(false)}
+                    className={`${PRIMARY_BUTTON_CLASS} inline-flex items-center gap-1`}
+                  >
+                    <Reply size={12} />
+                    回复
+                  </button>
+                  {(() => {
+                    const selfLower = (detailAccount?.email ?? "").trim().toLowerCase();
+                    const senderLowerSet = new Set(
+                      extractEmailAddresses(detailSender).map((addr) => addr.toLowerCase()),
+                    );
+                    const extraCount = extractEmailAddresses(detailRecipients).filter((addr) => {
+                      const key = addr.toLowerCase();
+                      return key !== selfLower && !senderLowerSet.has(key);
+                    }).length;
+                    if (extraCount === 0) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        type="button"
+                        data-testid="mail-reply-all"
+                        onClick={() => handleReplyFromDetail(true)}
+                        className={`${SMALL_BUTTON_CLASS} inline-flex items-center gap-1`}
+                      >
+                        <ReplyAll size={12} />
+                        全部回复
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    data-testid="mail-seen-toggle"
+                    disabled={seenBusy}
+                    onClick={() => void handleToggleSeen()}
+                    className={SMALL_BUTTON_CLASS}
+                  >
+                    {detailSeen ? "标未读" : "标已读"}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 data-testid="mail-webmail-open"
                 onClick={() => void handleOpenWebmail(detailAccount)}
-                className={PRIMARY_BUTTON_CLASS}
+                className={`${SMALL_BUTTON_CLASS} inline-flex items-center gap-1`}
               >
-                在网页端回复
+                <ExternalLink size={12} />
+                在网页端打开
               </button>
             </div>
 

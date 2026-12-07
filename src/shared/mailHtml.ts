@@ -3,6 +3,8 @@
 // 编辑器（TipTap）输出的是语义标签，邮件客户端（尤其 Outlook 桌面版）只认内联样式，
 // 因此发送前统一走这里；同时做一次 fail-closed 清洗（脚本、事件属性、危险协议一律剔除）。
 
+import type { MailDraft } from "./ipc";
+
 /** 允许保留的正文标签 */
 const ALLOWED_TAGS = new Set([
   "P",
@@ -230,4 +232,117 @@ export function extractInlineImages(html: string): {
     element.setAttribute("src", `cid:${contentId}`);
   });
   return { html: root.innerHTML, images };
+}
+
+/** 从发件人/收件人字段中提取去重后的邮箱地址（保留首次出现的大小写） */
+export function extractEmailAddresses(raw: string): string[] {
+  if (!raw.trim()) {
+    return [];
+  }
+  const matches = raw.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const addr of matches) {
+    const key = addr.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(addr);
+    }
+  }
+  return result;
+}
+
+/** 构造不重复叠加 `Re:` 前缀的回复主题 */
+export function buildReplySubject(subject: string): string {
+  const trimmed = subject.trim();
+  if (!trimmed) {
+    return "Re: (无主题)";
+  }
+  if (/^(re|回复)\s*[:：]/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `Re: ${trimmed}`;
+}
+
+function escapeQuoteHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** 根据原邮件信息生成回复/全部回复草稿（带顶部输入空行与原始邮件引用） */
+export function buildReplyDraft(params: {
+  accountId: string;
+  selfEmail: string;
+  sender: string;
+  recipients: string;
+  subject: string;
+  dateDisplay: string;
+  bodyHtml?: string | null;
+  bodyText?: string | null;
+  replyAll?: boolean;
+}): MailDraft {
+  const selfLower = params.selfEmail.trim().toLowerCase();
+  const senderAddrs = extractEmailAddresses(params.sender);
+  const recipientAddrs = extractEmailAddresses(params.recipients);
+
+  let toAddrs = senderAddrs.filter((addr) => addr.toLowerCase() !== selfLower);
+  if (toAddrs.length === 0) {
+    toAddrs = recipientAddrs.filter((addr) => addr.toLowerCase() !== selfLower);
+  }
+  if (toAddrs.length === 0) {
+    toAddrs = senderAddrs;
+  }
+
+  const toLowerSet = new Set(toAddrs.map((addr) => addr.toLowerCase()));
+  const ccAddrs = params.replyAll
+    ? recipientAddrs.filter((addr) => {
+        const key = addr.toLowerCase();
+        return key !== selfLower && !toLowerSet.has(key);
+      })
+    : [];
+
+  const replySubject = buildReplySubject(params.subject);
+  const plainSource = (
+    params.bodyText?.trim() ||
+    htmlToPlainText(params.bodyHtml ?? "")
+  ).slice(0, 6000);
+
+  const metaHtml = [
+    `发件人：${escapeQuoteHtml(params.sender || "（未知）")}`,
+    params.dateDisplay ? `时间：${escapeQuoteHtml(params.dateDisplay)}` : "",
+    params.recipients ? `收件人：${escapeQuoteHtml(params.recipients)}` : "",
+    `主题：${escapeQuoteHtml(params.subject || "（无主题）")}`,
+  ]
+    .filter(Boolean)
+    .join("<br>");
+
+  const quotedBodyHtml = plainSource
+    ? plainSource
+        .split(/\r?\n/)
+        .map((line) => `<p>${escapeQuoteHtml(line) || "<br>"}</p>`)
+        .join("")
+    : "<p></p>";
+
+  const bodyHtml = `<p></p><blockquote><p><strong>-------- 原始邮件 --------</strong></p><p>${metaHtml}</p>${quotedBodyHtml}</blockquote>`;
+  const bodyText = `\n\n-------- 原始邮件 --------\n发件人：${params.sender}\n${
+    params.dateDisplay ? `时间：${params.dateDisplay}\n` : ""
+  }${params.recipients ? `收件人：${params.recipients}\n` : ""}主题：${
+    params.subject
+  }\n\n${plainSource}`;
+
+  return {
+    id: "",
+    accountId: params.accountId,
+    toAddrs,
+    ccAddrs,
+    bccAddrs: [],
+    subject: replySubject,
+    bodyHtml,
+    bodyText,
+    createdAt: 0,
+    updatedAt: 0,
+  };
 }

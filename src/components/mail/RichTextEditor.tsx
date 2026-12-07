@@ -44,6 +44,8 @@ interface Props {
   disabled?: boolean;
   /** 占位文案 */
   placeholder?: string;
+  /** 是否处于全屏编辑态（扩大正文最小高度） */
+  fullscreen?: boolean;
   /** 测试标识 */
   testId?: string;
 }
@@ -88,6 +90,7 @@ export function RichTextEditor({
   onChange,
   disabled = false,
   placeholder = "写点什么…",
+  fullscreen = false,
   testId,
 }: Props) {
   // 选区变化不触发 React 重渲染，这里手动刷新工具条的激活态
@@ -111,6 +114,11 @@ export function RichTextEditor({
     ],
     content: initialHtml,
     editable: !disabled,
+    editorProps: {
+      attributes: {
+        class: `outline-none focus:outline-none ${fullscreen ? "min-h-[360px]" : "min-h-[220px]"}`,
+      },
+    },
     onUpdate: ({ editor: instance }) => {
       onChange(instance.getHTML(), instance.getText());
     },
@@ -171,7 +179,7 @@ export function RichTextEditor({
 
   return (
     <div
-      className="rounded-xl border td-border-soft td-input-surface"
+      className="flex flex-1 flex-col rounded-xl border td-border-soft td-input-surface transition-colors focus-within:border-[var(--td-accent)]"
       data-testid={testId ?? "mail-compose-editor"}
       onPaste={(event) => {
         const files = Array.from(event.clipboardData.files).filter((file) =>
@@ -334,7 +342,16 @@ export function RichTextEditor({
         </div>
       )}
 
-      <div className="mail-editor px-3 py-2 text-[12.5px] leading-[1.7] text-[var(--td-text-primary)]">
+      <div
+        className={`mail-editor flex-1 cursor-text px-3 py-2.5 text-[13px] leading-[1.7] text-[var(--td-text-primary)] ${
+          fullscreen ? "mail-editor-fullscreen" : ""
+        }`}
+        onClick={() => {
+          if (!disabled && editor && !editor.isFocused) {
+            editor.commands.focus();
+          }
+        }}
+      >
         <EditorContent editor={editor} />
       </div>
     </div>

@@ -44,7 +44,10 @@ impl NotesStore {
         }
         let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
         conn.execute_batch(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, tags, body);
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, tags, body);
              CREATE TABLE IF NOT EXISTS notes_meta (id TEXT PRIMARY KEY, title TEXT, tags TEXT, preview TEXT, file_name TEXT);",
         )
         .map_err(|e| e.to_string())?;

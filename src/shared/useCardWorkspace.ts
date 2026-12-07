@@ -311,6 +311,7 @@ export function useCardWorkspace({
   const hasInitialCardsRef = useRef(initialCards !== undefined);
   const hasInitialSettingsRef = useRef(initialSettings !== undefined);
   const hasInitialPluginsRef = useRef(initialPlugins !== undefined);
+  const lastResumeRefreshAtRef = useRef<number>(0);
 
   const refreshWorkspace = useCallback(async () => {
     const loadHistorySafe =
@@ -409,10 +410,17 @@ export function useCardWorkspace({
       onAfterInitialLoadRef.current?.();
     })();
 
+    const RESUME_REFRESH_COOLDOWN_MS = 15_000;
     const handleResumeRefresh = () => {
-      if (active && isTauriRuntime() && !document.hidden) {
-        void refreshWorkspace();
+      if (!active || !isTauriRuntime() || document.hidden) {
+        return;
       }
+      const now = Date.now();
+      if (now - lastResumeRefreshAtRef.current < RESUME_REFRESH_COOLDOWN_MS) {
+        return;
+      }
+      lastResumeRefreshAtRef.current = now;
+      void refreshWorkspace();
     };
     window.addEventListener("focus", handleResumeRefresh);
     document.addEventListener("visibilitychange", handleResumeRefresh);
@@ -446,12 +454,13 @@ export function useCardWorkspace({
       }),
       listenDrawerShown(() => {
         if (active) {
+          lastResumeRefreshAtRef.current = Date.now();
           void refreshWorkspace();
         }
       }),
-      listenEvent("dual-mode:foreground-changed", () => {
-        if (active && isTauriRuntime()) {
-          void refreshWorkspace();
+      listenEvent("dual-mode:foreground-changed", (isDesktop) => {
+        if (isDesktop !== false) {
+          handleResumeRefresh();
         }
       }),
       listenHotkeyNewCard(() => {
@@ -609,11 +618,8 @@ export function useCardWorkspace({
       cardsRef.current = next;
       setCards(next);
       void saveCards(next);
-      if (
-        oldCard &&
-        (Boolean(oldCard.hidden) !== Boolean(nextCard.hidden) ||
-          Boolean(oldCard.collapsed) !== Boolean(nextCard.collapsed))
-      ) {
+      // 折叠/展开只持久化卡片自身状态，不触发「桌面布局记录」备份与提示
+      if (oldCard && Boolean(oldCard.hidden) !== Boolean(nextCard.hidden)) {
         commitHistorySnapshot(prev, next, "card_change");
       }
     },

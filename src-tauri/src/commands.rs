@@ -24,6 +24,7 @@ use crate::plugins::loader::LoadedPlugin;
 use crate::storage::atomic_json::atomic_write_with_snapshots;
 use crate::storage::clipboard_db::ClipboardDb;
 use crate::storage::clipboard_db::ClipboardEntry;
+use crate::storage::mail_db::normalize_mail_folder;
 use crate::storage::mail_db::ContactRow;
 use crate::storage::mail_db::MailAccountRow;
 use crate::storage::mail_db::MailAccountSummary;
@@ -600,16 +601,24 @@ pub struct GmailOAuthResult {
     pub authorized: bool,
 }
 
-/// 读取本地邮箱总览快照（纯 SQLite 查询，不触发任何网络请求）
-fn build_mail_overview(state: &AppState, limit: u32) -> Result<MailOverviewResponse, String> {
+/// 读取本地指定文件夹（`inbox` / `sent`）的邮箱总览快照（私密锁定时仅回传未读汇总与账号状态，严禁下发正文头元数据）
+fn build_mail_overview_in_folder(
+    state: &AppState,
+    limit: u32,
+    folder: Option<&str>,
+) -> Result<MailOverviewResponse, String> {
     let limit_per_account = presets::normalize_fetch_limit(limit) as usize;
-    let snapshot = {
+    let folder = normalize_mail_folder(folder);
+    let mut snapshot = {
         let db = state
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.query_overview(limit_per_account)?
+        db.query_overview_in_folder(limit_per_account, folder)?
     };
+    if mail_privacy_locked(state) {
+        snapshot.messages.clear();
+    }
     Ok(MailOverviewResponse::from_snapshot(
         snapshot,
         state.mail_locked_reason(),
@@ -761,6 +770,57 @@ fn mail_body_needs_refresh(detail: &MailMessageDetail) -> bool {
         (None, None) => true,
         (_, Some(html)) => html.contains("cid:"),
         _ => false,
+    }
+}
+
+/// 将刚发出的邮件构造为本地「已发送」缓存输入项（后续同步服务端时会按 Message-ID 去重替换）
+fn build_local_sent_input(
+    account: &MailAccountRow,
+    message_id: &str,
+    request: &SendMailRequest,
+    accepted_recipients: &[String],
+    now: i64,
+) -> MailMessageInput {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in message_id.as_bytes() {
+        hash ^= *byte as u32;
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let synthetic_uid = hash | 0x8000_0000;
+    let sender = if account.label.trim().is_empty() {
+        account.email.clone()
+    } else {
+        format!("{} <{}>", account.label.trim(), account.email.trim())
+    };
+    let recipients = if !request.to.is_empty() {
+        request.to.join(", ")
+    } else {
+        accepted_recipients.join(", ")
+    };
+    let snippet: String = request
+        .body_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect();
+    let date_display = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    MailMessageInput {
+        uid: synthetic_uid,
+        remote_id: "__local_sent__".to_string(),
+        message_id: Some(message_id.to_string()),
+        subject: if request.subject.trim().is_empty() {
+            "(无主题)".to_string()
+        } else {
+            request.subject.trim().to_string()
+        },
+        sender,
+        recipients,
+        snippet,
+        date_ts: now,
+        date_display,
+        seen: true,
     }
 }
 
@@ -1228,17 +1288,23 @@ pub async fn start_gmail_oauth(
 }
 
 /// 并发同步指定账号（或全部启用账号）邮件，单账号失败仅记录 `lastError`
+/// （隐私锁锁定期间仍允许后台同步收件箱以刷新未读提醒，仅保险箱未解密时拒止）
 #[tauri::command]
 pub async fn sync_mail_accounts(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: Option<String>,
     limit: u32,
+    folder: Option<String>,
 ) -> Result<MailOverviewResponse, String> {
     let limit = presets::normalize_fetch_limit(limit);
-    if mail_privacy_locked(&state) {
-        return Err("邮件已锁定，请先解锁后再同步".to_string());
-    }
+    let privacy_locked = mail_privacy_locked(&state);
+    // 隐私锁期间后台同步仅拉取收件箱，避免额外拉取「已发送」带宽；返回值也会由 build_mail_overview_in_folder 脱敏清空消息列表
+    let target_folder = if privacy_locked {
+        "inbox"
+    } else {
+        normalize_mail_folder(folder.as_deref())
+    };
     if let Some(reason) = state.mail_locked_reason() {
         return Err(format!("保险箱已锁定，请先解锁后再同步邮箱: {reason}"));
     }
@@ -1262,7 +1328,7 @@ pub async fn sync_mail_accounts(
         }
     };
     if accounts.is_empty() {
-        return build_mail_overview(&state, limit);
+        return build_mail_overview_in_folder(&state, limit, Some(target_folder));
     }
 
     // 凭据读取失败的账号单独记录错误，不阻断其它账号同步
@@ -1288,6 +1354,7 @@ pub async fn sync_mail_accounts(
             .acquire_owned()
             .await
             .map_err(|err| format!("邮箱同步并发控制失败: {err}"))?;
+        let folder_for_job = target_folder.to_string();
         tasks.spawn(async move {
             let _permit = permit;
             tokio::task::spawn_blocking(move || {
@@ -1298,13 +1365,25 @@ pub async fn sync_mail_accounts(
                                 resolve_ews_auth(&account, &credentials).map(|auth| (target, auth))
                             })
                             .and_then(|(target, auth)| {
-                                ews_client::fetch_recent(&target, &auth, limit)
+                                ews_client::fetch_recent_in_folder(
+                                    &target,
+                                    &auth,
+                                    &folder_for_job,
+                                    limit,
+                                )
                             })
                             .map(|records| records.iter().map(ews_to_message_input).collect())
                     } else {
                         let target = build_imap_target(&account);
                         resolve_imap_auth(&account, &credentials)
-                            .and_then(|auth| imap_client::fetch_recent(&target, &auth, limit))
+                            .and_then(|auth| {
+                                imap_client::fetch_recent_in_folder(
+                                    &target,
+                                    &auth,
+                                    &folder_for_job,
+                                    limit,
+                                )
+                            })
                             .map(|messages| messages.iter().map(to_message_input).collect())
                     };
                 (account, outcome)
@@ -1323,7 +1402,7 @@ pub async fn sync_mail_accounts(
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
         match outcome {
             Ok(inputs) => {
-                db.upsert_messages(&account.id, &inputs, limit as usize)?;
+                db.upsert_messages_in_folder(&account.id, target_folder, &inputs, limit as usize)?;
                 db.record_sync_result(&account.id, Some(current_unix_seconds()), None)?;
             }
             Err(err) => {
@@ -1338,7 +1417,7 @@ pub async fn sync_mail_accounts(
     }
 
     let _ = app.emit("state:mail-updated", ());
-    build_mail_overview(&state, limit)
+    build_mail_overview_in_folder(&state, limit, Some(target_folder))
 }
 
 /// 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头）
@@ -1346,26 +1425,29 @@ pub async fn sync_mail_accounts(
 pub fn query_mail_overview(
     state: State<'_, AppState>,
     limit_per_account: u32,
+    folder: Option<String>,
 ) -> Result<MailOverviewResponse, String> {
-    build_mail_overview(&state, limit_per_account)
+    build_mail_overview_in_folder(&state, limit_per_account, folder.as_deref())
 }
 
-/// 读取邮件正文详情（缓存命中直接返回，未命中按需连 IMAP 抓取并回写缓存）
+/// 读取邮件正文详情（缓存命中直接返回，未命中按需连 IMAP / EWS 抓取并回写缓存）
 #[tauri::command]
 pub async fn read_mail_detail(
     state: State<'_, AppState>,
     account_id: String,
     uid: u32,
+    folder: Option<String>,
 ) -> Result<MailMessageDetail, String> {
     if mail_privacy_locked(&state) {
         return Err("邮件已锁定，请先解锁后再查看正文".to_string());
     }
+    let folder = normalize_mail_folder(folder.as_deref()).to_string();
     let cached = {
         let db = state
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.read_detail(&account_id, uid)?
+        db.read_detail_in_folder(&account_id, &folder, uid)?
     };
     let detail = cached.ok_or_else(|| "本地缓存中未找到该邮件，请先同步邮箱".to_string())?;
     // 正文缓存命中即返回；但旧版本缓存里的 cid: 内嵌图片引用无法渲染，
@@ -1382,11 +1464,12 @@ pub async fn read_mail_detail(
         let account = db
             .get_account(&account_id)?
             .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
-        let remote_id = db.read_remote_id(&account_id, uid)?;
+        let remote_id = db.read_remote_id_in_folder(&account_id, &folder, uid)?;
         (account, remote_id)
     };
     let credentials = state.read_mail_credentials(&account_id)?;
     let provider = account.provider.clone();
+    let folder_for_fetch = folder.clone();
     let body = tokio::task::spawn_blocking(move || {
         if is_exchange_account(&account) {
             let item_id = remote_id
@@ -1397,7 +1480,7 @@ pub async fn read_mail_detail(
         } else {
             let target = build_imap_target(&account);
             let auth = resolve_imap_auth(&account, &credentials)?;
-            imap_client::fetch_body(&target, &auth, uid)
+            imap_client::fetch_body_in_folder(&target, &auth, &folder_for_fetch, uid)
                 .map_err(|err| presets::with_provider_hint(&provider, &err))
         }
     })
@@ -1409,7 +1492,13 @@ pub async fn read_mail_detail(
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.save_body_cache(&account_id, uid, body.text.as_deref(), body.html.as_deref())?;
+        db.save_body_cache_in_folder(
+            &account_id,
+            &folder,
+            uid,
+            body.text.as_deref(),
+            body.html.as_deref(),
+        )?;
     }
 
     let refreshed = {
@@ -1417,12 +1506,12 @@ pub async fn read_mail_detail(
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.read_detail(&account_id, uid)?
+        db.read_detail_in_folder(&account_id, &folder, uid)?
     };
     refreshed.ok_or_else(|| "本地缓存中未找到该邮件，请先同步邮箱".to_string())
 }
 
-/// 标已读 / 标未读（双向同步 IMAP `\Seen` 与本地缓存）
+/// 标已读 / 标未读（双向同步 IMAP `\Seen` / EWS 与本地缓存）
 #[tauri::command]
 pub async fn set_mail_seen(
     app: AppHandle,
@@ -1430,10 +1519,12 @@ pub async fn set_mail_seen(
     account_id: String,
     uid: u32,
     seen: bool,
+    folder: Option<String>,
 ) -> Result<(), String> {
     if mail_privacy_locked(&state) {
         return Err("邮件已锁定，请先解锁后再标记已读".to_string());
     }
+    let folder = normalize_mail_folder(folder.as_deref()).to_string();
     let (account, remote_id) = {
         let db = state
             .mail_db
@@ -1442,11 +1533,12 @@ pub async fn set_mail_seen(
         let account = db
             .get_account(&account_id)?
             .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
-        let remote_id = db.read_remote_id(&account_id, uid)?;
+        let remote_id = db.read_remote_id_in_folder(&account_id, &folder, uid)?;
         (account, remote_id)
     };
     let credentials = state.read_mail_credentials(&account_id)?;
     let provider = account.provider.clone();
+    let folder_for_seen = folder.clone();
 
     tokio::task::spawn_blocking(move || {
         if is_exchange_account(&account) {
@@ -1458,7 +1550,7 @@ pub async fn set_mail_seen(
         } else {
             let target = build_imap_target(&account);
             let auth = resolve_imap_auth(&account, &credentials)?;
-            imap_client::store_seen(&target, &auth, uid, seen)
+            imap_client::store_seen_in_folder(&target, &auth, &folder_for_seen, uid, seen)
                 .map_err(|err| presets::with_provider_hint(&provider, &err))
         }
     })
@@ -1470,7 +1562,7 @@ pub async fn set_mail_seen(
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.update_seen(&account_id, uid, seen)?;
+        db.update_seen_in_folder(&account_id, &folder, uid, seen)?;
     }
     let _ = app.emit("state:mail-updated", ());
     Ok(())
@@ -1986,13 +2078,26 @@ pub async fn send_mail(
             (report.accepted, report.rejected, saved, folder, warn)
         };
 
-    // 最近联系人：只为真正被服务器接受的收件人计数
+    // 最近联系人 + 本地即时已发送归档 + 清理草稿
     let now = current_unix_seconds();
+    let local_sent_input =
+        build_local_sent_input(&account, &message_id, &request, &accepted_recipients, now);
+    let body_text_cache =
+        (!request.body_text.trim().is_empty()).then_some(request.body_text.as_str());
+    let body_html_cache =
+        (!request.body_html.trim().is_empty()).then_some(request.body_html.as_str());
     {
         let db = state
             .mail_db
             .lock()
             .map_err(|_| MailCommandError::new("config", "邮箱数据库锁已损坏"))?;
+        let _ = db.insert_local_sent_message(
+            &account.id,
+            &local_sent_input,
+            body_text_cache,
+            body_html_cache,
+            50,
+        );
         for address in &accepted_recipients {
             let _ = db.touch_contact(&account.id, address, "", now);
         }
@@ -2422,16 +2527,23 @@ pub fn export_backup_json(content: String, state: State<'_, AppState>) -> Result
 
 /// 打开数据根目录（不存在时先创建），返回实际路径供界面提示
 #[tauri::command]
-pub fn open_data_dir(state: State<'_, AppState>) -> Result<String, String> {
-    let dir = state.paths.root.clone();
-    std::fs::create_dir_all(&dir).map_err(|err| format!("创建数据目录失败: {err}"))?;
-    open_folder_or_terminal(dir.to_string_lossy().to_string(), false)?;
-    Ok(dir.to_string_lossy().to_string())
+pub async fn open_data_dir(app: AppHandle) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let dir = state.paths.root.clone();
+        std::fs::create_dir_all(&dir).map_err(|err| format!("创建数据目录失败: {err}"))?;
+        shell_ops::open_folder_or_terminal(&dir.to_string_lossy(), false)?;
+        Ok(dir.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("打开数据目录任务异常: {e}"))?
 }
 
 #[tauri::command]
-pub fn open_external_url(url: String) -> Result<(), String> {
-    shell_ops::open_url(&url)
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || shell_ops::open_url(&url))
+        .await
+        .map_err(|e| format!("打开外部链接任务异常: {e}"))?
 }
 
 /// 根据实际工作区逻辑分辨率（vp_w x vp_h）生成 5 张非等高 14px 错落紧凑 Bento 默认引导卡片
@@ -2948,45 +3060,49 @@ pub fn privacy_lock(
     Ok(snapshot)
 }
 
-/// 通过 Windows Hello 解锁私密领域（设备不可用时返回 hello_unavailable 前缀，由前端降级）
+/// 通过 Windows Hello 解锁私密领域（异步放到阻塞线程池，避免 WinRT 验证对话框卡死主消息循环）
 #[tauri::command]
-pub fn privacy_unlock_with_hello(
+pub async fn privacy_unlock_with_hello(
     app: AppHandle,
     domain: String,
-    state: State<'_, AppState>,
 ) -> Result<PrivacySnapshot, String> {
-    use crate::win32::hello::{
-        availability, request_verification, HelloAvailability, HelloOutcome,
-    };
+    tokio::task::spawn_blocking(move || {
+        use crate::win32::hello::{
+            availability, request_verification, HelloAvailability, HelloOutcome,
+        };
 
-    let target = PrivacyDomain::parse(&domain)?;
-    // 设置里关掉 Hello 后，前端应直接走主密码
-    let hello_enabled = load_settings_from_paths(&state.paths)
-        .map(|settings| settings.privacy.hello_enabled)
-        .unwrap_or(true);
-    if !hello_enabled {
-        return Err("hello_unavailable:DisabledByUser".to_string());
-    }
-    let available = availability();
-    if available != HelloAvailability::Available {
-        return Err(format!("hello_unavailable:{available:?}"));
-    }
-    match request_verification("解锁 Deck Pane 私密内容") {
-        Ok(HelloOutcome::Verified) => {
-            let snapshot = {
-                let mut guard = state
-                    .privacy
-                    .lock()
-                    .map_err(|_| "隐私状态锁已损坏".to_string())?;
-                guard.unlock(target, now_secs());
-                guard.snapshot(now_secs())
-            };
-            broadcast_privacy(&app, &state);
-            Ok(snapshot)
+        let state = app.state::<AppState>();
+        let target = PrivacyDomain::parse(&domain)?;
+        // 设置里关掉 Hello 后，前端应直接走主密码
+        let hello_enabled = load_settings_from_paths(&state.paths)
+            .map(|settings| settings.privacy.hello_enabled)
+            .unwrap_or(true);
+        if !hello_enabled {
+            return Err("hello_unavailable:DisabledByUser".to_string());
         }
-        Ok(outcome) => Err(format!("hello_denied:{outcome:?}")),
-        Err(err) => Err(format!("hello_error:{err}")),
-    }
+        let available = availability();
+        if available != HelloAvailability::Available {
+            return Err(format!("hello_unavailable:{available:?}"));
+        }
+        match request_verification("解锁 Deck Pane 私密内容") {
+            Ok(HelloOutcome::Verified) => {
+                let snapshot = {
+                    let mut guard = state
+                        .privacy
+                        .lock()
+                        .map_err(|_| "隐私状态锁已损坏".to_string())?;
+                    guard.unlock(target, now_secs());
+                    guard.snapshot(now_secs())
+                };
+                broadcast_privacy(&app, &state);
+                Ok(snapshot)
+            }
+            Ok(outcome) => Err(format!("hello_denied:{outcome:?}")),
+            Err(err) => Err(format!("hello_error:{err}")),
+        }
+    })
+    .await
+    .map_err(|e| format!("Windows Hello 解锁线程异常: {e}"))?
 }
 /// 立即锁定全部私密领域
 #[tauri::command]
@@ -3341,21 +3457,27 @@ pub fn copy_vault_secret_and_schedule_clear(
     copy_vault_secret_internal(&id, &state)
 }
 
-/// 启动自研工具或脚本
+/// 启动自研工具或脚本（异步执行，避免 ShellExecuteW / 杀毒扫描阻塞主消息循环）
 #[tauri::command]
-pub fn launch_tool(
+pub async fn launch_tool(
     path: String,
     args: Option<String>,
     working_dir: Option<String>,
     silent: bool,
 ) -> Result<(), String> {
-    shell_ops::launch_program(&path, args.as_deref(), working_dir.as_deref(), silent)
+    tokio::task::spawn_blocking(move || {
+        shell_ops::launch_program(&path, args.as_deref(), working_dir.as_deref(), silent)
+    })
+    .await
+    .map_err(|e| format!("启动工具线程异常: {e}"))?
 }
 
-/// 打开指定路径所在的系统文件夹或终端
+/// 打开指定路径所在的系统文件夹或终端（异步脱离 UI 线程）
 #[tauri::command]
-pub fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
-    shell_ops::open_folder_or_terminal(&path, open_terminal)
+pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || shell_ops::open_folder_or_terminal(&path, open_terminal))
+        .await
+        .map_err(|e| format!("打开路径线程异常: {e}"))?
 }
 
 /// 抓取网页链接标题与 Favicon 元数据
@@ -3364,16 +3486,26 @@ pub async fn fetch_url_metadata(url: String) -> Result<UrlMetadata, String> {
     shell_ops::fetch_url_metadata(&url).await
 }
 
-/// 切换系统桌面图标隐藏/显示状态
+/// 切换系统桌面图标隐藏/显示状态（跨进程通信 Explorer 可能耗时，异步脱离 UI 主线程）
 #[tauri::command]
-pub fn set_desktop_icons_hidden(hidden: bool, state: State<'_, AppState>) -> Result<(), String> {
-    shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, hidden)
+pub async fn set_desktop_icons_hidden(app: AppHandle, hidden: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, hidden)
+    })
+    .await
+    .map_err(|e| format!("切换桌面图标状态线程异常: {e}"))?
 }
 
 /// 检查并还原上次异常退出遗留的系统桌面图标隐藏状态
 #[tauri::command]
-pub fn restore_desktop_icons_if_dirty(state: State<'_, AppState>) -> Result<bool, String> {
-    shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file)
+pub async fn restore_desktop_icons_if_dirty(app: AppHandle) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file)
+    })
+    .await
+    .map_err(|e| format!("恢复桌面图标状态线程异常: {e}"))?
 }
 
 /// 更新桌面态画布的可点击命中矩形集合
@@ -3498,81 +3630,95 @@ pub fn insert_clipboard_entry(
     Ok(true)
 }
 
-/// 按需同步一次系统剪贴板文本至历史库（自动跳过含防监听隔离标记的保险箱密码，无后台轮询开销）
+/// 按需同步一次系统剪贴板文本至历史库（异步读取剪贴板锁与 SQLite，避免阻塞主消息循环）
 #[tauri::command]
-pub fn sync_system_clipboard(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    let Some(text) = shell_ops::read_clipboard_text_if_safe()? else {
-        return Ok(false);
-    };
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(false);
-    }
-    let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        "link"
-    } else {
-        "text"
-    };
-
-    {
-        let guard = state
-            .clipboard
-            .lock()
-            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
-        if let Some((latest_kind, latest_content)) = guard.latest_content()? {
-            if latest_kind == kind && latest_content == text {
-                return Ok(false);
-            }
+pub async fn sync_system_clipboard(app: AppHandle) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let Some(text) = shell_ops::read_clipboard_text_if_safe()? else {
+            return Ok(false);
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
         }
+        let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            "link"
+        } else {
+            "text"
+        };
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let id = format!("clip-{nanos}");
-        guard.insert_entry(&id, kind, &text, None, false)?;
-    }
-    let _ = app.emit("state:clipboard-updated", ());
-    Ok(true)
-}
+        {
+            let guard = state
+                .clipboard
+                .lock()
+                .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+            if let Some((latest_kind, latest_content)) = guard.latest_content()? {
+                if latest_kind == kind && latest_content == text {
+                    return Ok(false);
+                }
+            }
 
-/// 将普通文本写回系统剪贴板（用于剪贴板历史卡片一键复用）
-#[tauri::command]
-pub fn write_system_clipboard(text: String) -> Result<(), String> {
-    shell_ops::write_clipboard_text(&text)
-}
-
-/// 按需采样当前 CPU 与内存占用（仅在插件可见并主动调用时采样，后台隐藏态 0% CPU 占用）
-#[tauri::command]
-pub fn get_system_stats(state: State<'_, AppState>) -> Result<SystemStats, String> {
-    let mut sys = state
-        .sys_monitor
-        .lock()
-        .map_err(|_| "系统监控锁已损坏".to_string())?;
-    sys.refresh_cpu_usage();
-    sys.refresh_memory();
-
-    let cpu_percent = (sys.global_cpu_usage() * 10.0).round() / 10.0;
-    let total_memory_mb = sys.total_memory() / (1024 * 1024);
-    let used_memory_mb = sys.used_memory() / (1024 * 1024);
-    let memory_percent = if total_memory_mb > 0 {
-        ((used_memory_mb as f32 / total_memory_mb as f32) * 1000.0).round() / 10.0
-    } else {
-        0.0
-    };
-
-    Ok(SystemStats {
-        cpu_percent,
-        used_memory_mb,
-        total_memory_mb,
-        memory_percent,
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let id = format!("clip-{nanos}");
+            guard.insert_entry(&id, kind, &text, None, false)?;
+        }
+        let _ = app.emit("state:clipboard-updated", ());
+        Ok(true)
     })
+    .await
+    .map_err(|e| format!("同步剪贴板线程异常: {e}"))?
 }
 
-/// 扫描用户桌面与公共桌面的快捷方式与文件元数据
+/// 将普通文本写回系统剪贴板（异步获取剪贴板，避免重试等待阻塞 UI）
 #[tauri::command]
-pub fn list_desktop_shortcuts() -> Vec<DesktopShortcut> {
-    shell_ops::list_desktop_shortcuts()
+pub async fn write_system_clipboard(text: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || shell_ops::write_clipboard_text(&text))
+        .await
+        .map_err(|e| format!("写入剪贴板线程异常: {e}"))?
+}
+
+/// 按需采样当前 CPU 与内存占用（异步采样避免定期锁与系统查询抖动 UI 主线程）
+#[tauri::command]
+pub async fn get_system_stats(app: AppHandle) -> Result<SystemStats, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut sys = state
+            .sys_monitor
+            .lock()
+            .map_err(|_| "系统监控锁已损坏".to_string())?;
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+
+        let cpu_percent = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+        let total_memory_mb = sys.total_memory() / (1024 * 1024);
+        let used_memory_mb = sys.used_memory() / (1024 * 1024);
+        let memory_percent = if total_memory_mb > 0 {
+            ((used_memory_mb as f32 / total_memory_mb as f32) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+
+        Ok(SystemStats {
+            cpu_percent,
+            used_memory_mb,
+            total_memory_mb,
+            memory_percent,
+        })
+    })
+    .await
+    .map_err(|e| format!("采样系统状态线程异常: {e}"))?
+}
+
+/// 扫描用户桌面与公共桌面的快捷方式与文件元数据（异步提取图标，防止 SHGetFileInfoW 阻塞桌面）
+#[tauri::command]
+pub async fn list_desktop_shortcuts() -> Result<Vec<DesktopShortcut>, String> {
+    tokio::task::spawn_blocking(shell_ops::list_desktop_shortcuts)
+        .await
+        .map_err(|e| format!("扫描桌面快捷方式线程异常: {e}"))
 }
 
 /// 外部拖拽路径分类元数据（区分目录、可执行工具脚本与普通文件）
@@ -3629,14 +3775,18 @@ pub fn classify_dropped_paths(paths: Vec<String>) -> Vec<DroppedPathItem> {
         .collect()
 }
 
-/// 执行快捷 CLI 命令（silent=true 时静默执行并返回末尾 20 行输出；silent=false 时打开终端运行）
+/// 执行快捷 CLI 命令（异步丢入阻塞线程池，silent=true 时等待输出不再卡死桌面 UI）
 #[tauri::command]
-pub fn run_quick_command(
+pub async fn run_quick_command(
     command: String,
     working_dir: Option<String>,
     silent: bool,
 ) -> Result<QuickCommandResult, String> {
-    shell_ops::run_quick_command(&command, working_dir.as_deref(), silent)
+    tokio::task::spawn_blocking(move || {
+        shell_ops::run_quick_command(&command, working_dir.as_deref(), silent)
+    })
+    .await
+    .map_err(|e| format!("快捷命令执行线程异常: {e}"))?
 }
 
 /// 读取已加载插件的入口 HTML 内容供沙箱 iframe srcDoc 使用（内置路径穿越校验）
@@ -4317,5 +4467,80 @@ mod tests {
         let auth = resolve_ews_auth(&acc, &creds).unwrap();
         assert_eq!(auth.login, "CORP\\103955");
         assert_eq!(auth.auth_type, "ntlm");
+    }
+
+    #[test]
+    fn mail_overview_redacts_messages_while_keeping_unread_counts_when_privacy_locked() {
+        let (root, paths) = temp_paths("mail_privacy_redacted_overview");
+        let db = MailDb::open(&paths.db_file).unwrap();
+        let acc = MailAccountRow {
+            id: "acc-1".to_string(),
+            provider: "enterprise".to_string(),
+            protocol: "exchange".to_string(),
+            label: "运达".to_string(),
+            email: "user@example.com".to_string(),
+            username: "user@example.com".to_string(),
+            imap_host: "mail.example.com".to_string(),
+            imap_port: 443,
+            tls_mode: "ssl".to_string(),
+            auth_type: "ntlm".to_string(),
+            webmail_url: "https://mail.example.com".to_string(),
+            color: "#2563eb".to_string(),
+            enabled: true,
+            last_sync_at: None,
+            last_error: None,
+            sort_order: 0,
+        };
+        db.upsert_account(&acc).unwrap();
+        db.upsert_messages_in_folder(
+            "acc-1",
+            "inbox",
+            &[MailMessageInput {
+                uid: 101,
+                remote_id: "ews-101".to_string(),
+                message_id: Some("<101@example.com>".to_string()),
+                subject: "机密邮件主题".to_string(),
+                sender: "boss@example.com".to_string(),
+                recipients: "user@example.com".to_string(),
+                snippet: "机密正文摘要".to_string(),
+                date_ts: 1_700_000_000,
+                date_display: "2026-12-07 10:00".to_string(),
+                seen: false,
+            }],
+            25,
+        )
+        .unwrap();
+
+        let state = AppState::new(
+            paths.clone(),
+            root.join("bootstrap.json"),
+            NotesStore::open(&paths.notes_dir, &paths.db_file).unwrap(),
+            ClipboardDb::open(&paths.db_file).unwrap(),
+            db,
+            VaultSession {
+                store: Some(VaultStore::new(paths.vault_file.clone())),
+                locked_reason: None,
+            },
+            HitRegionTracker::default(),
+            Vec::new(),
+        );
+
+        // 隐私锁定时保留总未读数与账号角标计数，但绝不下发主题/发件人/摘要明细
+        let locked_overview = build_mail_overview_in_folder(&state, 25, Some("inbox")).unwrap();
+        assert_eq!(locked_overview.total_unread, 1);
+        assert_eq!(locked_overview.accounts[0].unread_count, 1);
+        assert!(locked_overview.messages.is_empty());
+
+        // 解锁后完整返回邮件列表头
+        {
+            let mut guard = state.privacy.lock().unwrap();
+            guard.unlock(PrivacyDomain::Mail, now_secs());
+        }
+        let unlocked_overview = build_mail_overview_in_folder(&state, 25, Some("inbox")).unwrap();
+        assert_eq!(unlocked_overview.total_unread, 1);
+        assert_eq!(unlocked_overview.messages.len(), 1);
+        assert_eq!(unlocked_overview.messages[0].subject, "机密邮件主题");
+
+        fs::remove_dir_all(&root).ok();
     }
 }

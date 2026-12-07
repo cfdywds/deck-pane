@@ -509,6 +509,64 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     }
   });
 
+  it("折叠与展开卡片仅持久化 collapsed，不会触发布局记录备份或提示条", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    ipcMocks.loadSettings.mockResolvedValue({
+      themeId: "light-frosted",
+      dockEdge: "right",
+      hoverDebounceMs: 120,
+      hideDelayMs: 300,
+      fullscreenQuiet: true,
+      layoutLocked: false,
+      autostart: false,
+      cardOpacity: 1,
+      privacy: { autoLockMinutes: 5, lockOnBlur: true, helloEnabled: true },
+      orbPosition: { xPct: 0.9, yPct: 0.8 },
+      hotkeys: {
+        toggleDrawer: "Alt+\\",
+        newCard: "Ctrl+Alt+N",
+        quickNote: "Ctrl+Alt+Q",
+        globalSearch: "Ctrl+Alt+F",
+      },
+      enabledPlugins: ["builtin.themes"],
+    });
+    ipcMocks.listPlugins.mockResolvedValue([]);
+    ipcMocks.loadCards.mockResolvedValue([
+      {
+        id: "card-fold-test",
+        kind: "container",
+        title: "折叠测试卡",
+        items: [],
+        hidden: false,
+        collapsed: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.1, yPct: 0.1, width: 320, height: 240 },
+        drawerOrder: 0,
+      },
+    ]);
+
+    render(<DesktopApp />);
+    await screen.findByText("折叠测试卡");
+    ipcMocks.saveCards.mockClear();
+    ipcMocks.saveLayoutHistory.mockClear();
+
+    fireEvent.click(screen.getByTestId("card-collapse-toggle-card-fold-test"));
+    await waitFor(() => {
+      expect(ipcMocks.saveCards).toHaveBeenCalled();
+    });
+    const savedCollapsed = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+    expect(savedCollapsed.find((c) => c.id === "card-fold-test")?.collapsed).toBe(true);
+    expect(ipcMocks.saveLayoutHistory).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("layout-history-toast")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("card-collapse-toggle-card-fold-test"));
+    await waitFor(() => {
+      expect(ipcMocks.saveCards).toHaveBeenCalledTimes(2);
+    });
+    expect(ipcMocks.saveLayoutHistory).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("layout-history-toast")).not.toBeInTheDocument();
+  });
+
   it("点击重叠卡片中位于下层的卡片时，该卡片会置顶浮于最上层且仍低于悬浮球", async () => {
     window.localStorage.removeItem("td_card_z_order");
     const { DesktopApp } = await import("../windows/DesktopApp");
@@ -1166,20 +1224,46 @@ describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", (
     expect(todoText).toHaveStyle({ textDecorationLine: "line-through" });
   });
 
-  it("桌面快捷整理卡隐藏调整尺寸预设按钮但保留拖拽调整尺寸手柄", () => {
+  it("所有卡片菜单均不再显示调整尺寸预设按钮但保留拖拽调整尺寸手柄", () => {
     const onUpdateLayout = vi.fn();
-    const organizerCard: CardInstance = {
-      ...sampleNoteCard,
-      id: "starter-organizer",
-      kind: "plugin",
-      pluginTypeId: "desktop-organizer",
-      title: "桌面快捷整理",
-      desktopLayout: { xPct: 0.01, yPct: 0.02, width: 640, height: 480 },
-    };
+    const cards: CardInstance[] = [
+      sampleNoteCard,
+      {
+        ...sampleNoteCard,
+        id: "starter-organizer",
+        kind: "plugin",
+        pluginTypeId: "desktop-organizer",
+        title: "桌面快捷整理",
+        desktopLayout: { xPct: 0.01, yPct: 0.02, width: 640, height: 480 },
+      },
+    ];
+
+    for (const targetCard of cards) {
+      const { unmount } = render(
+        <CardShell
+          card={targetCard}
+          layoutLocked={false}
+          onUpdateCard={vi.fn()}
+          onUpdateLayout={onUpdateLayout}
+          onDeleteCard={vi.fn()}
+        >
+          <div>卡片内容</div>
+        </CardShell>,
+      );
+
+      fireEvent.click(screen.getByTitle("卡片选项"));
+      expect(screen.getByText("重命名")).toBeInTheDocument();
+      expect(screen.queryByText("调整尺寸")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "紧凑" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "标准" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "宽幅" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "大屏" })).not.toBeInTheDocument();
+      unmount();
+    }
 
     render(
       <CardShell
-        card={organizerCard}
+        card={cards[1]}
         layoutLocked={false}
         onUpdateCard={vi.fn()}
         onUpdateLayout={onUpdateLayout}
@@ -1188,12 +1272,6 @@ describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", (
         <div>桌面快捷内容</div>
       </CardShell>,
     );
-
-    fireEvent.click(screen.getByTitle("卡片选项"));
-    expect(screen.getByText("重命名")).toBeInTheDocument();
-    expect(screen.queryByText("调整尺寸")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "紧凑" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "大屏" })).not.toBeInTheDocument();
 
     const resizeHandle = screen.getByTitle("拖拽调整卡片尺寸");
     fireEvent.mouseDown(resizeHandle, { clientX: 640, clientY: 480 });

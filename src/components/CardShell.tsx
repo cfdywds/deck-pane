@@ -19,13 +19,6 @@ interface Props {
   children: ReactNode;
 }
 
-const SIZE_PRESETS = [
-  { label: "紧凑", width: 256, height: 224 },
-  { label: "标准", width: 304, height: 320 },
-  { label: "宽幅", width: 384, height: 352 },
-  { label: "大屏", width: 448, height: 416 },
-];
-
 const MIN_CARD_WIDTH = 224;
 /** 桌面最多允许 4 页横向空间，卡片可被拖到后续页（翻页只做视图平移） */
 const MAX_DESKTOP_PAGES = 4;
@@ -381,37 +374,6 @@ export function CardShell({
                 >
                   重命名
                 </button>
-
-                {!isDrawer && card.pluginTypeId !== "desktop-organizer" && (
-                  <>
-                    <div className="px-2.5 py-1 text-[10px] text-[var(--td-text-muted)]">
-                      调整尺寸
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 px-1.5 pb-1">
-                      {SIZE_PRESETS.map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => {
-                            onUpdateLayout(
-                              card.id,
-                              {
-                                ...card.desktopLayout,
-                                width: preset.width,
-                                height: preset.height,
-                              },
-                              true,
-                            );
-                            setMenuOpen(false);
-                          }}
-                          className="px-2 py-1 rounded-md text-[10px] td-surface-hover hover:td-surface-hover"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
 
                 <button
                   type="button"

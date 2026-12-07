@@ -190,12 +190,18 @@ pub fn test_connection(target: &EwsTarget, auth: &EwsAuth) -> Result<String, Str
     ))
 }
 
-/// 拉取收件箱最近 `limit` 封邮件头（FindItem + 批量 GetItem）
-pub fn fetch_recent(
+/// 拉取指定文件夹（`inbox` / `sent`）最近 `limit` 封邮件头（FindItem + 批量 GetItem）
+pub fn fetch_recent_in_folder(
     target: &EwsTarget,
     auth: &EwsAuth,
+    folder: &str,
     limit: u32,
 ) -> Result<Vec<EwsMessageRecord>, String> {
+    let distinguished = if folder.trim().eq_ignore_ascii_case("sent") {
+        "sentitems"
+    } else {
+        "inbox"
+    };
     let capped = limit.clamp(1, 100);
     let find_body = format!(
         r#"<m:FindItem Traversal="Shallow">
@@ -204,12 +210,19 @@ pub fn fetch_recent(
   <m:SortOrder>
     <t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder>
   </m:SortOrder>
-  <m:ParentFolderIds><t:DistinguishedFolderId Id="inbox"/></m:ParentFolderIds>
+  <m:ParentFolderIds><t:DistinguishedFolderId Id="{distinguished}"/></m:ParentFolderIds>
 </m:FindItem>"#
     );
     let find_doc = execute_soap(target, auth, &find_body)?;
     let find_msg = first_response_message(&find_doc, "FindItemResponseMessage")?;
-    ensure_ews_success(find_msg, "检索 Exchange 收件箱失败")?;
+    ensure_ews_success(
+        find_msg,
+        if distinguished == "sentitems" {
+            "检索 Exchange 已发送失败"
+        } else {
+            "检索 Exchange 收件箱失败"
+        },
+    )?;
 
     let item_ids: Vec<String> = find_msg
         .descendants("ItemId")
@@ -246,6 +259,15 @@ pub fn fetch_recent(
     );
     let get_doc = execute_soap(target, auth, &get_body)?;
     Ok(parse_message_headers(&get_doc))
+}
+
+/// 拉取收件箱最近 `limit` 封邮件头（FindItem + 批量 GetItem）
+pub fn fetch_recent(
+    target: &EwsTarget,
+    auth: &EwsAuth,
+    limit: u32,
+) -> Result<Vec<EwsMessageRecord>, String> {
+    fetch_recent_in_folder(target, auth, "inbox", limit)
 }
 
 /// 按 EWS ItemId 拉取邮件正文详情（HTML + 内嵌 `cid:` 图片内联）

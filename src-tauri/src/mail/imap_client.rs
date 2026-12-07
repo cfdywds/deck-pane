@@ -394,32 +394,83 @@ pub fn test_connection(target: &ImapTarget, auth: &ImapAuth) -> Result<String, S
     })
 }
 
+/// 拉取指定文件夹（`inbox` / `sent`）最近 `limit` 封邮件头元数据（按时间倒序）
+pub fn fetch_recent_in_folder(
+    target: &ImapTarget,
+    auth: &ImapAuth,
+    folder: &str,
+    limit: u32,
+) -> Result<Vec<FetchedMessage>, String> {
+    let want_sent = folder.trim().eq_ignore_ascii_case("sent");
+    run_with_auth(target, auth, &|session| {
+        let mailbox = if want_sent {
+            resolve_sent_folder(session)?
+        } else {
+            "INBOX".to_string()
+        };
+        fetch_recent_in_session(session, &mailbox, limit as usize)
+    })
+}
+
 /// 拉取收件箱最近 `limit` 封邮件头元数据（按时间倒序）
 pub fn fetch_recent(
     target: &ImapTarget,
     auth: &ImapAuth,
     limit: u32,
 ) -> Result<Vec<FetchedMessage>, String> {
+    fetch_recent_in_folder(target, auth, "inbox", limit)
+}
+
+/// 按文件夹与 UID 拉取单封邮件正文（纯文本与 HTML）
+pub fn fetch_body_in_folder(
+    target: &ImapTarget,
+    auth: &ImapAuth,
+    folder: &str,
+    uid: u32,
+) -> Result<FetchedBody, String> {
+    let want_sent = folder.trim().eq_ignore_ascii_case("sent");
     run_with_auth(target, auth, &|session| {
-        fetch_recent_in_session(session, limit as usize)
+        let mailbox = if want_sent {
+            resolve_sent_folder(session)?
+        } else {
+            "INBOX".to_string()
+        };
+        fetch_body_in_session(session, &mailbox, uid)
     })
 }
 
-/// 按 UID 拉取单封邮件正文（纯文本与 HTML）
+/// 按 UID 拉取收件箱单封邮件正文（纯文本与 HTML）
 pub fn fetch_body(target: &ImapTarget, auth: &ImapAuth, uid: u32) -> Result<FetchedBody, String> {
-    run_with_auth(target, auth, &|session| fetch_body_in_session(session, uid))
+    fetch_body_in_folder(target, auth, "inbox", uid)
 }
 
-/// 同步单封邮件的 `\Seen` 标记到 IMAP 服务器
+/// 同步指定文件夹单封邮件的 `\Seen` 标记到 IMAP 服务器
+pub fn store_seen_in_folder(
+    target: &ImapTarget,
+    auth: &ImapAuth,
+    folder: &str,
+    uid: u32,
+    seen: bool,
+) -> Result<(), String> {
+    let want_sent = folder.trim().eq_ignore_ascii_case("sent");
+    run_with_auth(target, auth, &|session| {
+        let mailbox = if want_sent {
+            resolve_sent_folder(session)?
+        } else {
+            "INBOX".to_string()
+        };
+        store_seen_in_session(session, &mailbox, uid, seen)
+    })
+}
+
+/// 同步收件箱单封邮件的 `\Seen` 标记到 IMAP 服务器
 pub fn store_seen(
     target: &ImapTarget,
     auth: &ImapAuth,
     uid: u32,
     seen: bool,
 ) -> Result<(), String> {
-    run_with_auth(target, auth, &|session| {
-        store_seen_in_session(session, uid, seen)
-    })
+    store_seen_in_folder(target, auth, "inbox", uid, seen)
 }
 
 /// 把已发出的原始邮件追加到服务器「已发送」文件夹，返回实际使用的文件夹名
@@ -455,18 +506,19 @@ fn is_sent_folder_name(name: &str) -> bool {
     lowered.contains("sent") || name.contains("已发送")
 }
 
-/// 在已登录会话中按 UID 倒序拉取最近若干封邮件（分批拉取控制内存）
+/// 在已登录会话的指定文件夹中按 UID 倒序拉取最近若干封邮件（分批拉取控制内存）
 fn fetch_recent_in_session(
     session: &mut MailSession,
+    mailbox: &str,
     limit: usize,
 ) -> Result<Vec<FetchedMessage>, String> {
     session
-        .select("INBOX")
-        .map_err(|err| format!("打开收件箱失败: {err}"))?;
+        .select(mailbox)
+        .map_err(|err| format!("打开邮箱文件夹（{mailbox}）失败: {err}"))?;
 
     let mut uids: Vec<u32> = session
         .uid_search("ALL")
-        .map_err(|err| format!("查询收件箱邮件 UID 失败: {err}"))?
+        .map_err(|err| format!("查询文件夹（{mailbox}）邮件 UID 失败: {err}"))?
         .into_iter()
         .collect();
     if uids.is_empty() {
@@ -507,11 +559,15 @@ fn fetch_recent_in_session(
     Ok(messages)
 }
 
-/// 在已登录会话中按 UID 拉取正文
-fn fetch_body_in_session(session: &mut MailSession, uid: u32) -> Result<FetchedBody, String> {
+/// 在已登录会话的指定文件夹中按 UID 拉取正文
+fn fetch_body_in_session(
+    session: &mut MailSession,
+    mailbox: &str,
+    uid: u32,
+) -> Result<FetchedBody, String> {
     session
-        .select("INBOX")
-        .map_err(|err| format!("打开收件箱失败: {err}"))?;
+        .select(mailbox)
+        .map_err(|err| format!("打开邮箱文件夹（{mailbox}）失败: {err}"))?;
     let fetches = session
         .uid_fetch(uid.to_string().as_str(), "(UID BODY.PEEK[])")
         .map_err(|err| format!("拉取邮件正文失败: {err}"))?;
@@ -522,11 +578,16 @@ fn fetch_body_in_session(session: &mut MailSession, uid: u32) -> Result<FetchedB
     Ok(parse_body(raw))
 }
 
-/// 在已登录会话中设置或清除 `\Seen` 标记
-fn store_seen_in_session(session: &mut MailSession, uid: u32, seen: bool) -> Result<(), String> {
+/// 在已登录会话的指定文件夹中设置或清除 `\Seen` 标记
+fn store_seen_in_session(
+    session: &mut MailSession,
+    mailbox: &str,
+    uid: u32,
+    seen: bool,
+) -> Result<(), String> {
     session
-        .select("INBOX")
-        .map_err(|err| format!("打开收件箱失败: {err}"))?;
+        .select(mailbox)
+        .map_err(|err| format!("打开邮箱文件夹（{mailbox}）失败: {err}"))?;
     let query = if seen {
         "+FLAGS (\\Seen)"
     } else {

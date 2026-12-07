@@ -23,8 +23,10 @@ import type { CardInstance } from "../shared/types";
 
 /* 仅打桩需要观察的 IPC 函数，其余常量与类型保持真实实现 */
 const ipcMocks = vi.hoisted(() => ({
-  queryMailOverview: vi.fn(),
-  syncMailAccounts: vi.fn(),
+  queryMailOverview: vi.fn<(limit?: number, folder?: string) => Promise<MailOverview>>(),
+  syncMailAccounts: vi.fn<
+    (accountId?: string | null, limit?: number, folder?: string) => Promise<MailOverview>
+  >(),
   readMailDetail: vi.fn(),
   setMailSeen: vi.fn(),
   openExternalUrl: vi.fn(),
@@ -32,6 +34,10 @@ const ipcMocks = vi.hoisted(() => ({
   deleteMailAccount: vi.fn(),
   testMailConnection: vi.fn(),
   startGmailOAuth: vi.fn(),
+  listMailDrafts: vi.fn(),
+  deleteMailDraft: vi.fn(),
+  queryContacts: vi.fn(),
+  privacyStatus: vi.fn(),
   listenMailUpdated: vi.fn(),
   listenDrawerShown: vi.fn(),
 }));
@@ -206,11 +212,19 @@ beforeEach(() => {
   ipcMocks.deleteMailAccount.mockResolvedValue(undefined);
   ipcMocks.testMailConnection.mockResolvedValue("IMAP 连接正常");
   ipcMocks.startGmailOAuth.mockResolvedValue({ email: "", authorized: false });
+  ipcMocks.listMailDrafts.mockResolvedValue([]);
+  ipcMocks.deleteMailDraft.mockResolvedValue(true);
+  ipcMocks.queryContacts.mockResolvedValue([]);
+  ipcMocks.privacyStatus.mockResolvedValue({
+    vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  });
   ipcMocks.listenMailUpdated.mockResolvedValue(() => {});
   ipcMocks.listenDrawerShown.mockResolvedValue(() => {});
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -333,7 +347,7 @@ describe("邮箱卡片分组与混排模式", () => {
   });
 });
 
-describe("邮箱卡片详情、已读同步与网页端回复", () => {
+describe("邮箱卡片详情、已读同步、回复与网页端打开", () => {
   it("点击邮件打开详情，点击标已读以 (accountId, uid, true) 调用 setMailSeen", async () => {
     renderMailCard();
 
@@ -359,13 +373,15 @@ describe("邮箱卡片详情、已读同步与网页端回复", () => {
     });
   });
 
-  it("详情内「在网页端回复」以该账号 webmailUrl 调用 openExternalUrl 且不关闭弹窗", async () => {
+  it("详情内「在网页端打开」以该账号 webmailUrl 调用 openExternalUrl 且不关闭弹窗", async () => {
     renderMailCard();
 
     fireEvent.click(await screen.findByTestId("mail-item-acc-ent-201"));
     await screen.findByTestId("mail-detail");
 
-    fireEvent.click(await screen.findByTestId("mail-webmail-open"));
+    const webmailBtn = await screen.findByTestId("mail-webmail-open");
+    expect(webmailBtn).toHaveTextContent("在网页端打开");
+    fireEvent.click(webmailBtn);
 
     await waitFor(() => {
       expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
@@ -373,6 +389,64 @@ describe("邮箱卡片详情、已读同步与网页端回复", () => {
       );
     });
     expect(screen.getByTestId("mail-detail")).toBeInTheDocument();
+  });
+
+  it("详情内「回复」与「全部回复」自动预填收件人、抄送、Re 主题并打开写信弹窗", async () => {
+    ipcMocks.readMailDetail.mockResolvedValue({
+      accountId: "acc-ent",
+      uid: 201,
+      messageId: "<m-201@example.com>",
+      subject: "项目结算通知",
+      sender: "财务 <finance@yunda-tec.com>",
+      recipients:
+        "ops@yunda-tec.com, 同事 <colleague@yunda-tec.com>, finance@yunda-tec.com",
+      dateTs: 1700000300,
+      dateDisplay: "12-02 11:00",
+      seen: false,
+      bodyText: "请核对附表明细。",
+      bodyHtml: null,
+    });
+    renderMailCard();
+
+    fireEvent.click(await screen.findByTestId("mail-item-acc-ent-201"));
+    await screen.findByTestId("mail-detail");
+
+    expect(await screen.findByTestId("mail-reply")).toHaveTextContent("回复");
+    expect(screen.getByTestId("mail-reply-all")).toHaveTextContent("全部回复");
+
+    fireEvent.click(screen.getByTestId("mail-reply-all"));
+
+    const compose = await screen.findByTestId("mail-compose");
+    expect(within(compose).getByText("finance@yunda-tec.com")).toBeInTheDocument();
+    expect(within(compose).getByText("colleague@yunda-tec.com")).toBeInTheDocument();
+    expect(
+      (screen.getByTestId("mail-compose-subject") as HTMLInputElement).value,
+    ).toBe("Re: 项目结算通知");
+  });
+
+  it("列表悬停「回复」直接打开写信窗口，「网页打开」调用外部浏览器", async () => {
+    ipcMocks.readMailDetail.mockResolvedValue(
+      buildDetail(QQ_UNREAD, {
+        sender: "Alice <alice@example.com>",
+        recipients: "me@qq.com",
+        bodyText: "列表快捷回复原文",
+      }),
+    );
+    renderMailCard();
+
+    const rowReply = await screen.findByTestId("mail-row-reply-acc-qq-101");
+    const rowWebmail = screen.getByTestId("mail-row-webmail-acc-qq-101");
+    expect(rowReply).toHaveAttribute("aria-label", "回复");
+    expect(rowWebmail).toHaveAttribute("aria-label", "在网页端打开");
+
+    fireEvent.click(rowWebmail);
+    await waitFor(() => {
+      expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith("https://mail.qq.com");
+    });
+
+    fireEvent.click(rowReply);
+    const compose = await screen.findByTestId("mail-compose");
+    expect(within(compose).getByText("alice@example.com")).toBeInTheDocument();
   });
 
   it("详情正文优先展示纯文本正文", async () => {
@@ -1038,6 +1112,171 @@ describe("CardContent 与卡片画廊接入", () => {
       imapPort: 443,
       tlsMode: "ssl_no_host",
       authType: "ntlm",
+    });
+  });
+
+  it("方案 A 导航条将写邮件归入邮件业务区并支持收件箱/已发送/草稿/通讯录切换", async () => {
+    const sentHeader: MailMessageHeader = {
+      accountId: "acc-qq",
+      folder: "sent",
+      uid: 501,
+      subject: "项目周报已发送",
+      sender: "me@qq.com",
+      recipients: "leader@qq.com",
+      snippet: "本周进度如下",
+      dateTs: 1700000500,
+      dateDisplay: "12-07 14:00",
+      seen: true,
+    };
+    ipcMocks.queryMailOverview.mockImplementation(
+      async (_limit?: number, folder?: string) =>
+        folder === "sent"
+          ? {
+              accounts: [{ ...QQ_ACCOUNT }],
+              messages: [sentHeader],
+              totalUnread: QQ_ACCOUNT.unreadCount,
+              locked: false,
+              lockedReason: null,
+            }
+          : buildOverview(),
+    );
+    ipcMocks.syncMailAccounts.mockImplementation(
+      async (_accId?: string | null, _limit?: number, folder?: string) =>
+        folder === "sent"
+          ? {
+              accounts: [{ ...QQ_ACCOUNT }],
+              messages: [sentHeader],
+              totalUnread: QQ_ACCOUNT.unreadCount,
+              locked: false,
+              lockedReason: null,
+            }
+          : buildOverview(),
+    );
+    ipcMocks.listMailDrafts.mockResolvedValue([
+      {
+        id: "draft-1",
+        accountId: "acc-qq",
+        toAddrs: ["alice@qq.com"],
+        ccAddrs: [],
+        bccAddrs: [],
+        subject: "草稿主题示例",
+        bodyHtml: "<p>待补充</p>",
+        bodyText: "待补充",
+        createdAt: 1700000100,
+        updatedAt: 1700000200,
+      },
+    ]);
+    ipcMocks.queryContacts.mockResolvedValue([
+      {
+        id: "acc-qq:alice@qq.com",
+        accountId: "acc-qq",
+        email: "alice@qq.com",
+        displayName: "张爱丽",
+        department: "研发部",
+        title: "",
+        phone: "",
+        mobile: "",
+        office: "",
+        source: "ldap",
+        usn: null,
+        hitCount: 0,
+        updatedAt: 100,
+      },
+    ]);
+
+    renderMailCard();
+    await screen.findByTestId("mail-item-acc-qq-101");
+
+    // 写邮件与收件按钮均位于邮件业务导航区（不再放在卡片标题栏右上角）
+    const businessNav = screen.getByTestId("mail-business-nav");
+    const composeBtn = screen.getByTestId("mail-compose-open");
+    const receiveBtn = screen.getByTestId("mail-refresh");
+    expect(within(businessNav).getByTestId("mail-compose-open")).toBe(composeBtn);
+    expect(within(businessNav).getByTestId("mail-refresh")).toBe(receiveBtn);
+    expect(receiveBtn).toHaveTextContent("收件");
+    expect(within(businessNav).getByTestId("mail-nav-inbox")).toBeInTheDocument();
+    expect(within(businessNav).getByTestId("mail-nav-sent")).toBeInTheDocument();
+    expect(within(businessNav).getByTestId("mail-nav-drafts")).toBeInTheDocument();
+    expect(within(businessNav).getByTestId("mail-nav-contacts")).toBeInTheDocument();
+
+    // 切换「已发送」按需查询并触发一次 sent 服务端同步，列表显示收件人
+    fireEvent.click(screen.getByTestId("mail-nav-sent"));
+    await waitFor(() => {
+      expect(ipcMocks.queryMailOverview).toHaveBeenCalledWith(25, "sent");
+      expect(ipcMocks.syncMailAccounts).toHaveBeenCalledWith(null, 25, "sent");
+    });
+    expect(await screen.findByText("项目周报已发送")).toBeInTheDocument();
+    expect(screen.getByText(/收件人：leader@qq\.com/)).toBeInTheDocument();
+
+    // 切换「草稿」可直接续写或删除
+    fireEvent.click(screen.getByTestId("mail-nav-drafts"));
+    expect(await screen.findByTestId("mail-draft-open-draft-1")).toBeInTheDocument();
+    expect(screen.getByText("草稿主题示例")).toBeInTheDocument();
+
+    // 切换「通讯录」点击联系人可直接进入写邮件并预填收件人
+    fireEvent.click(screen.getByTestId("mail-nav-contacts"));
+    const contactBtn = await screen.findByTestId("mail-contact-quick-compose-alice@qq.com");
+    fireEvent.click(contactBtn);
+    const composeDialog = await screen.findByTestId("mail-compose");
+    expect(composeDialog).toBeInTheDocument();
+    expect(composeDialog).toHaveTextContent("张爱丽");
+  });
+
+  it("隐私锁锁定期间启动 3 秒及定时间隔自动后台检查未读数，并在遮罩更新未读提示而不泄露明细", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    ipcMocks.privacyStatus.mockResolvedValue({
+      vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      mail: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+    });
+    ipcMocks.queryMailOverview.mockResolvedValue({
+      accounts: [{ ...QQ_ACCOUNT, unreadCount: 0 }],
+      messages: [],
+      totalUnread: 0,
+      locked: false,
+      lockedReason: null,
+    });
+    ipcMocks.syncMailAccounts
+      .mockResolvedValueOnce({
+        accounts: [{ ...QQ_ACCOUNT, unreadCount: 2 }],
+        messages: [QQ_UNREAD],
+        totalUnread: 2,
+        locked: false,
+        lockedReason: null,
+      })
+      .mockResolvedValueOnce({
+        accounts: [{ ...QQ_ACCOUNT, unreadCount: 4 }],
+        messages: [QQ_UNREAD],
+        totalUnread: 4,
+        locked: false,
+        lockedReason: null,
+      });
+
+    renderMailCard();
+
+    expect(await screen.findByTestId("privacy-lock-overlay")).toBeInTheDocument();
+    expect(screen.queryByTestId("mail-refresh")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("为保护隐私，内容已隐藏；系统每 5 分钟自动检查未读。"),
+    ).toBeInTheDocument();
+
+    // 启动约 3 秒后自动首次后台检查新邮件，且绝不泄露正文明细
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    await waitFor(() => {
+      expect(ipcMocks.syncMailAccounts).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("mail-unread-badge")).toHaveTextContent("2");
+    });
+    expect(screen.getByText("当前有 2 封未读邮件，解锁后查看详情。")).toBeInTheDocument();
+    expect(screen.queryByText("QQ 未读邮件")).not.toBeInTheDocument();
+
+    // 到达下一个 5 分钟周期后再次自动同步未读数
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    });
+    await waitFor(() => {
+      expect(ipcMocks.syncMailAccounts).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("mail-unread-badge")).toHaveTextContent("4");
     });
   });
 });

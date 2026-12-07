@@ -9,7 +9,14 @@ import {
   normalizeRecipientInput,
   searchContacts,
 } from "../shared/mailContacts";
-import { extractInlineImages, htmlToPlainText, toEmailHtml } from "../shared/mailHtml";
+import {
+  buildReplyDraft,
+  buildReplySubject,
+  extractEmailAddresses,
+  extractInlineImages,
+  htmlToPlainText,
+  toEmailHtml,
+} from "../shared/mailHtml";
 import { BUILTIN_FALLBACK_THEMES } from "../shared/themeEngine";
 
 /** 构造联系人 */
@@ -210,5 +217,43 @@ describe("邮件 UI 源码守卫", () => {
       expect(source, `${file} 不应再出现字符图标 ⟳⚙▸`).not.toMatch(/[⟳⚙▸↗]/);
       expect(source, `${file} 不应出现 backdrop-blur`).not.toMatch(/backdrop-blur/);
     }
+  });
+});
+
+describe("邮件回复草稿构造", () => {
+  it("提取去重邮箱地址并避免重复 Re: 前缀", () => {
+    expect(
+      extractEmailAddresses(
+        "财务中心 <cwb@example.com>, 张三 <zhangsan@example.com>, CWB@example.com",
+      ),
+    ).toEqual(["cwb@example.com", "zhangsan@example.com"]);
+    expect(buildReplySubject("财务决算通知")).toBe("Re: 财务决算通知");
+    expect(buildReplySubject("Re: 财务决算通知")).toBe("Re: 财务决算通知");
+    expect(buildReplySubject("回复：财务决算通知")).toBe("回复：财务决算通知");
+  });
+
+  it("回复与全部回复正确分配收件人、抄送并排除自身邮箱", () => {
+    const base = {
+      accountId: "acc-ent",
+      selfEmail: "me@example.com",
+      sender: "财务中心 <cwb@example.com>",
+      recipients:
+        "Me <me@example.com>, A01 <a01@example.com>, 财务中心 <cwb@example.com>",
+      subject: "关于决算的通知",
+      dateDisplay: "12-07 10:00",
+      bodyText: "第一行正文",
+    };
+
+    const single = buildReplyDraft({ ...base, replyAll: false });
+    expect(single.id).toBe("");
+    expect(single.toAddrs).toEqual(["cwb@example.com"]);
+    expect(single.ccAddrs).toEqual([]);
+    expect(single.subject).toBe("Re: 关于决算的通知");
+    expect(single.bodyHtml).toContain("原始邮件");
+    expect(single.bodyHtml).toContain("第一行正文");
+
+    const all = buildReplyDraft({ ...base, replyAll: true });
+    expect(all.toAddrs).toEqual(["cwb@example.com"]);
+    expect(all.ccAddrs).toEqual(["a01@example.com"]);
   });
 });

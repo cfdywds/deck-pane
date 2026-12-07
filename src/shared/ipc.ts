@@ -170,9 +170,13 @@ export interface MailAccountSummary {
   lastError: string | null;
 }
 
+/** 邮箱文件夹类型（收件箱 / 已发送） */
+export type MailFolder = "inbox" | "sent";
+
 /** 邮件头元数据（不含正文，正文按需懒加载） */
 export interface MailMessageHeader {
   accountId: string;
+  folder?: MailFolder;
   uid: number;
   subject: string;
   sender: string;
@@ -750,10 +754,13 @@ export function startGmailOAuth(
 export function syncMailAccounts(
   accountId?: string | null,
   limit: number = DEFAULT_MAIL_FETCH_LIMIT,
+  folder?: MailFolder,
 ): Promise<MailOverview> {
   return safeInvoke(
     "sync_mail_accounts",
-    { accountId: accountId ?? null, limit },
+    folder
+      ? { accountId: accountId ?? null, limit, folder }
+      : { accountId: accountId ?? null, limit },
     () => emptyMailOverview(),
   );
 }
@@ -855,39 +862,50 @@ export function listenReminderDue(
 /** 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头） */
 export function queryMailOverview(
   limitPerAccount: number = DEFAULT_MAIL_FETCH_LIMIT,
+  folder?: MailFolder,
 ): Promise<MailOverview> {
   return safeInvoke(
     "query_mail_overview",
-    { limitPerAccount },
+    folder ? { limitPerAccount, folder } : { limitPerAccount },
     () => emptyMailOverview(),
   );
 }
 
-/** 读取邮件正文详情（缓存命中直接返回，未命中按需连 IMAP 抓取） */
+/** 读取邮件正文详情（缓存命中直接返回，未命中按需连 IMAP / EWS 抓取） */
 export function readMailDetail(
   accountId: string,
   uid: number,
+  folder?: MailFolder,
 ): Promise<MailMessageDetail> {
-  return safeInvoke("read_mail_detail", { accountId, uid }, () => ({
-    accountId,
-    uid,
-    subject: "",
-    sender: "",
-    recipients: "",
-    dateDisplay: "",
-    seen: false,
-    bodyText: null,
-    bodyHtml: null,
-  }));
+  return safeInvoke(
+    "read_mail_detail",
+    folder ? { accountId, uid, folder } : { accountId, uid },
+    () => ({
+      accountId,
+      uid,
+      subject: "",
+      sender: "",
+      recipients: "",
+      dateDisplay: "",
+      seen: false,
+      bodyText: null,
+      bodyHtml: null,
+    }),
+  );
 }
 
-/** 标已读 / 标未读（双向同步 IMAP \Seen 与本地缓存） */
+/** 标已读 / 标未读（双向同步 IMAP \Seen / EWS 与本地缓存） */
 export function setMailSeen(
   accountId: string,
   uid: number,
   seen: boolean,
+  folder?: MailFolder,
 ): Promise<void> {
-  return safeInvoke("set_mail_seen", { accountId, uid, seen }, () => undefined);
+  return safeInvoke(
+    "set_mail_seen",
+    folder ? { accountId, uid, seen, folder } : { accountId, uid, seen },
+    () => undefined,
+  );
 }
 
 /** 使用系统默认浏览器打开外部 http/https 链接 */

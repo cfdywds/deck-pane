@@ -58,7 +58,7 @@ export function AccountProtocolBadge({ account, showLabel = false }: Props) {
       <span
         data-testid={`mail-protocol-badge-${info.kind}`}
         title={info.title}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium td-surface-item border td-border-soft"
+        className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium td-surface-hover border td-border-subtle"
         style={{ color: colorVar }}
       >
         <Icon size={10} strokeWidth={2} aria-hidden="true" />

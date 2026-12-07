@@ -56,6 +56,11 @@
   border-color: var(--td-card-border);
 }
 
+/* 卡内柔和细边框（基于中性前景色微透明混合，避免高白边框在玻璃卡内反差过强） */
+@utility td-border-subtle {
+  border-color: rgb(var(--td-scrim-rgb) / 0.12);
+}
+
 /* 弹窗底色：固定高 alpha，不随全局透明度变浅 */
 @utility td-modal-surface {
   background-color: rgb(var(--td-card-rgb) / var(--td-modal-alpha));
@@ -187,4 +192,60 @@
 .td-danger-badge {
   background-color: var(--td-danger);
   color: #fff;
+}
+
+/* 写信富文本编辑区：去掉 Chromium 默认黑色聚焦外框，提供充足正文编辑高度 */
+.mail-editor .ProseMirror {
+  outline: none;
+  min-height: 220px;
+}
+
+.mail-editor .ProseMirror:focus {
+  outline: none;
+}
+
+.mail-editor.mail-editor-fullscreen .ProseMirror {
+  min-height: 360px;
+}
+
+.mail-editor .ProseMirror p {
+  margin: 0 0 8px;
+}
+
+.mail-editor .ProseMirror h2,
+.mail-editor .ProseMirror h3 {
+  margin: 12px 0 6px;
+  font-weight: 600;
+}
+
+.mail-editor .ProseMirror ul {
+  list-style: disc;
+  padding-left: 20px;
+  margin: 0 0 8px;
+}
+
+.mail-editor .ProseMirror ol {
+  list-style: decimal;
+  padding-left: 20px;
+  margin: 0 0 8px;
+}
+
+.mail-editor .ProseMirror blockquote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--td-card-border);
+  color: var(--td-text-muted);
+}
+
+.mail-editor .ProseMirror a {
+  color: var(--td-accent);
+  text-decoration: underline;
+}
+
+.mail-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--td-text-muted);
+  pointer-events: none;
 }
