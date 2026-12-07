@@ -284,7 +284,7 @@ fn ensure_shell_owner_bound(
 fn ensure_desktop_above_shell(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SetWindowPos, ShowWindow,
-        GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
     };
 
@@ -302,17 +302,27 @@ fn ensure_desktop_above_shell(hwnd: windows::Win32::Foundation::HWND) {
                     return;
                 }
             }
-            let insert_after = match prev {
-                Some(p) if !p.0.is_null() => {
-                    let prev_ex = GetWindowLongPtrW(p, GWL_EXSTYLE) as u32;
-                    if (prev_ex & WS_EX_TOPMOST.0) != 0 {
-                        HWND_TOP
-                    } else {
-                        p
+
+            // 沿 GW_HWNDPREV 向上跳过 Topmost / 不可见窗口与自身，找到紧邻桌面上方的普通窗口；
+            // 找不到时一律使用 HWND_BOTTOM（绝不传 HWND_TOP，防止把透明画布抬到 Sublime Text 等普通应用上方）
+            let mut cursor = prev;
+            let mut insert_after = HWND_BOTTOM;
+            let mut steps = 0usize;
+            while let Some(candidate) = cursor {
+                if candidate.0.is_null() || steps >= 128 {
+                    break;
+                }
+                steps += 1;
+                if !hwnd_eq(candidate, hwnd) && IsWindowVisible(candidate).as_bool() {
+                    let ex = GetWindowLongPtrW(candidate, GWL_EXSTYLE) as u32;
+                    if (ex & WS_EX_TOPMOST.0) == 0 {
+                        insert_after = candidate;
+                        break;
                     }
                 }
-                _ => HWND_TOP,
-            };
+                cursor = GetWindow(candidate, GW_HWNDPREV).ok();
+            }
+
             let _ = SetWindowPos(
                 hwnd,
                 insert_after,
@@ -544,19 +554,113 @@ fn is_window_click_through(hwnd_raw: isize) -> bool {
     }
 }
 
-/// 检查屏幕坐标点是否直接裸露于自身桌面画布或 Windows 桌面壳层之上（未被应用窗口/右键菜单遮挡）
+/// 检查屏幕坐标点是否直接裸露于桌面之上（通过 EnumWindows 精确排除所有可见普通应用窗口覆盖，彻底避免 WindowFromPoint 命中自身造成非穿透死锁）
 #[cfg(windows)]
 fn is_point_on_exposed_desktop(hwnd_raw: isize, px: i32, py: i32) -> bool {
     use crate::win32::foreground_hook::is_hwnd_desktop_surface;
     use crate::win32::foreground_hook::is_popup_menu_foreground;
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowRect, IsIconic,
+        IsWindowVisible, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+    };
 
     if is_popup_menu_foreground() {
         return false;
     }
-    let hit = unsafe { WindowFromPoint(POINT { x: px, y: py }) };
-    is_hwnd_desktop_surface(hit, hwnd_raw)
+
+    struct OcclusionQuery {
+        own_desktop_hwnd: isize,
+        px: i32,
+        py: i32,
+        covered: bool,
+    }
+
+    unsafe extern "system" fn check_occlusion_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let query = &mut *(lparam.0 as *mut OcclusionQuery);
+        if hwnd.0 as isize == query.own_desktop_hwnd {
+            return BOOL(1);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        // 跳过桌面壳层（Progman/WorkerW/SHELLDLL_DefView/SysListView32）
+        if is_hwnd_desktop_surface(hwnd, query.own_desktop_hwnd) {
+            return BOOL(1);
+        }
+        // 跳过已被 Windows DWM 隐身（如其他虚拟桌面或挂起 UWP 窗口）的窗口
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return BOOL(1);
+        }
+        // 跳过纯鼠标穿透辅助覆盖层与全透明占位窗口
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+            return BOOL(1);
+        }
+        if (ex_style & WS_EX_LAYERED.0) != 0 {
+            let mut alpha: u8 = 255;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            if GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+                && (flags.0 & LWA_ALPHA.0) != 0
+                && alpha == 0
+            {
+                return BOOL(1);
+            }
+        }
+
+        // 优先使用 DWM 真实可见边界（剔除 Win10/11 不可见阴影边），失败回退 GetWindowRect
+        let mut rect = RECT::default();
+        let got_rect = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            || GetWindowRect(hwnd, &mut rect).is_ok();
+        if !got_rect || rect.right <= rect.left || rect.bottom <= rect.top {
+            return BOOL(1);
+        }
+
+        if query.px >= rect.left
+            && query.px < rect.right
+            && query.py >= rect.top
+            && query.py < rect.bottom
+        {
+            query.covered = true;
+            return BOOL(0);
+        }
+
+        BOOL(1)
+    }
+
+    let mut query = OcclusionQuery {
+        own_desktop_hwnd: hwnd_raw,
+        px,
+        py,
+        covered: false,
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(check_occlusion_proc),
+            LPARAM(&mut query as *mut OcclusionQuery as isize),
+        );
+    }
+    !query.covered
 }
 
 /// 无锁共享的光标最新坐标槽（仅由低级鼠标钩子写入，后台同步线程消费）
@@ -731,14 +835,15 @@ pub fn start_hit_test_hook(
                     active = true;
                 }
                 let in_hit_rect = worker_tracker.contains_point(px, py);
-                let exposed_on_desktop = if in_hit_rect && !active {
+                // 无论桌面层是否刚获得焦点，均需核验光标点是否真正裸露在桌面表面（防止拦截上层普通窗口的点击/最小化操作）
+                let exposed_on_desktop = if in_hit_rect {
                     is_point_on_exposed_desktop(hwnd_raw, px, py)
                 } else {
                     false
                 };
                 let desired = resolve_click_through_with_exposure(
                     &worker_tracker,
-                    active,
+                    active && exposed_on_desktop,
                     exposed_on_desktop,
                     px,
                     py,
