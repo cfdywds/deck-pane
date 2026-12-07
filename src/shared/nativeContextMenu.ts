@@ -1,0 +1,285 @@
+// Windows 原生鼠标右键菜单前端桥接、主题化右键菜单总线与非输入区默认菜单抑制守卫
+import { showNativeContextMenu } from "./ipc";
+import type { ContextMenuAction, NativeContextMenuResult } from "./ipc";
+import type { CardItem } from "./types";
+
+/** 允许放行原生文本编辑右键菜单的 input 类型黑名单（非文本输入控件不放行） */
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+/** 支持「以管理员身份运行」的可执行/脚本扩展名（与后端保持一致） */
+const RUN_AS_ADMIN_EXTS = new Set(["exe", "bat", "cmd", "ps1", "msi", "lnk"]);
+
+export interface CustomContextMenuAction {
+  id: string;
+  label: string;
+  shortcut?: string;
+  icon?: "open" | "copy" | "link" | "remove" | "shield" | "terminal";
+  danger?: boolean;
+  primary?: boolean;
+  onSelect: () => void | Promise<void>;
+  feedbackText?: string;
+}
+
+export type DeckContextMenuRequest =
+  | {
+      kind: "local-path";
+      path: string;
+      x: number;
+      y: number;
+      isDir: boolean;
+      title?: string;
+      iconDataUrl?: string | null;
+      shiftKey?: boolean;
+      onRemove?: () => void;
+      onExecuted?: (action?: ContextMenuAction | "moreOptions") => void;
+      onError?: (err: unknown) => void;
+    }
+  | {
+      kind: "custom";
+      title: string;
+      subtitle?: string;
+      badge?: string;
+      iconKind?: "url" | "vault" | "note";
+      x: number;
+      y: number;
+      actions: CustomContextMenuAction[];
+    };
+
+type ContextMenuHostListener = (req: DeckContextMenuRequest | null) => void;
+
+let openMenuDepth = 0;
+let deckMenuOpen = false;
+const hostListeners = new Set<ContextMenuHostListener>();
+
+function syncMenuOpenAttr() {
+  if (!document.documentElement) {
+    return;
+  }
+  if (openMenuDepth > 0 || deckMenuOpen) {
+    document.documentElement.dataset.nativeContextMenuOpen = "true";
+  } else {
+    delete document.documentElement.dataset.nativeContextMenuOpen;
+  }
+}
+
+/**
+ * 同步当前主题化右键菜单是否处于打开状态（供抽屉防失焦自动隐藏检查）
+ */
+export function setDeckContextMenuOpenState(open: boolean): void {
+  deckMenuOpen = open;
+  syncMenuOpenAttr();
+}
+
+/**
+ * 注册主题化右键菜单宿主监听（DesktopApp / DrawerApp 各自挂载后生效）
+ */
+export function registerContextMenuHost(
+  listener: ContextMenuHostListener,
+): () => void {
+  hostListeners.add(listener);
+  return () => {
+    hostListeners.delete(listener);
+    if (hostListeners.size === 0) {
+      setDeckContextMenuOpenState(false);
+    }
+  };
+}
+
+/**
+ * 主动关闭当前已打开的主题化右键菜单
+ */
+export function closeDeckContextMenu(): void {
+  setDeckContextMenuOpenState(false);
+  for (const listener of hostListeners) {
+    listener(null);
+  }
+}
+
+/**
+ * 判断本地路径是否支持「以管理员身份运行」菜单项
+ */
+export function supportsRunAsAdminPath(path: string, isDir: boolean): boolean {
+  if (isDir) {
+    return false;
+  }
+  const clean = path.trim().replace(/[\\/]+$/, "");
+  const dotIdx = clean.lastIndexOf(".");
+  const sepIdx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+  if (dotIdx <= sepIdx || dotIdx < 0) {
+    return false;
+  }
+  const ext = clean.slice(dotIdx + 1).toLowerCase();
+  return RUN_AS_ADMIN_EXTS.has(ext);
+}
+
+/**
+ * 解析路径的文件名、父级目录和扩展名信息用于右键菜单头部展示
+ */
+export function parseContextPathMeta(path: string): {
+  fileName: string;
+  parentDir: string;
+  extension: string;
+} {
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) {
+    return { fileName: path, parentDir: "", extension: "" };
+  }
+  // 盘符根目录（如 C:）保留反斜杠
+  if (/^[a-zA-Z]:$/.test(trimmed)) {
+    return { fileName: `${trimmed}\\`, parentDir: "本地磁盘", extension: "" };
+  }
+  const lastSep = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  const fileName = lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed;
+  const parentRaw = lastSep >= 0 ? trimmed.slice(0, lastSep) : "";
+  const parentDir = /^[a-zA-Z]:$/.test(parentRaw) ? `${parentRaw}\\` : parentRaw;
+  const dotIdx = fileName.lastIndexOf(".");
+  const extension = dotIdx > 0 ? fileName.slice(dotIdx + 1).toUpperCase() : "";
+  return { fileName, parentDir, extension };
+}
+
+/**
+ * 判断当前是否正有原生 Shell 右键菜单或主题化右键菜单处于打开状态（供抽屉防失焦自动隐藏检查）
+ */
+export function isNativeContextMenuOpen(): boolean {
+  return (
+    openMenuDepth > 0 ||
+    deckMenuOpen ||
+    document.documentElement?.dataset.nativeContextMenuOpen === "true"
+  );
+}
+
+/**
+ * 判断右键触发目标是否位于文本可编辑控件内或存在选中文本（此类场景保留系统原生文本编辑菜单）
+ */
+export function isEditableOrSelectedContext(target: EventTarget | null): boolean {
+  if (target instanceof HTMLElement) {
+    const editableAncestor = target.closest(
+      'textarea, input, [contenteditable=""], [contenteditable="true"]',
+    );
+    if (editableAncestor instanceof HTMLTextAreaElement) {
+      return true;
+    }
+    if (editableAncestor instanceof HTMLInputElement) {
+      const inputType = (editableAncestor.type || "text").toLowerCase();
+      if (!NON_TEXT_INPUT_TYPES.has(inputType)) {
+        return true;
+      }
+    }
+    if (
+      editableAncestor instanceof HTMLElement &&
+      editableAncestor.isContentEditable
+    ) {
+      return true;
+    }
+  }
+
+  const selection = window.getSelection?.();
+  return Boolean(selection && selection.toString().trim().length > 0);
+}
+
+/**
+ * 提取卡片条目对应的本地文件或目录路径（网址/随笔/保险箱条目返回 null）
+ */
+export function resolveCardItemLocalPath(item: CardItem): string | null {
+  if (item.type === "tool") {
+    const path = item.toolConfig?.path ?? item.targetPath ?? "";
+    return path.trim() ? path.trim() : null;
+  }
+  if (item.type === "folder" || item.type === "file") {
+    const path = item.targetPath ?? "";
+    return path.trim() ? path.trim() : null;
+  }
+  return null;
+}
+
+/**
+ * 在当前光标位置弹出指定本地文件/目录的 Windows 原生 Shell 右键菜单，并维护抽屉防隐藏标记
+ */
+export async function openNativeShellContextMenu(
+  path: string,
+  options?: { extended?: boolean },
+): Promise<NativeContextMenuResult> {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return { invoked: false };
+  }
+
+  openMenuDepth += 1;
+  syncMenuOpenAttr();
+  try {
+    return await showNativeContextMenu(trimmed, options?.extended ?? false);
+  } finally {
+    openMenuDepth = Math.max(0, openMenuDepth - 1);
+    syncMenuOpenAttr();
+  }
+}
+
+/**
+ * 打开 Deck Pane 主题化右键菜单；Shift+右键或未挂载宿主时自动回退至 Windows 原生 Shell 菜单
+ */
+export function openDeckContextMenu(req: DeckContextMenuRequest): void {
+  if (req.kind === "local-path" && req.shiftKey) {
+    closeDeckContextMenu();
+    void openNativeShellContextMenu(req.path, { extended: true })
+      .then((res) => {
+        if (res.invoked) {
+          req.onExecuted?.("moreOptions");
+        }
+      })
+      .catch((err) => {
+        req.onError?.(err);
+      });
+    return;
+  }
+
+  const listeners = Array.from(hostListeners);
+  if (listeners.length > 0) {
+    setDeckContextMenuOpenState(true);
+    const activeListener = listeners[listeners.length - 1];
+    activeListener(req);
+    return;
+  }
+
+  if (req.kind === "local-path") {
+    void openNativeShellContextMenu(req.path, { extended: false })
+      .then((res) => {
+        if (res.invoked) {
+          req.onExecuted?.("open");
+        }
+      })
+      .catch((err) => {
+        req.onError?.(err);
+      });
+  }
+}
+
+/**
+ * 注册全局右键守卫：放行输入框与选中文本的原生编辑菜单，抑制其余区域的 WebView2 网页默认菜单
+ */
+export function installNativeContextMenuGuard(): () => void {
+  const handleContextMenu = (event: MouseEvent) => {
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (isEditableOrSelectedContext(event.target)) {
+      return;
+    }
+    event.preventDefault();
+  };
+
+  window.addEventListener("contextmenu", handleContextMenu);
+  return () => {
+    window.removeEventListener("contextmenu", handleContextMenu);
+  };
+}
