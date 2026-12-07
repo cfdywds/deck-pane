@@ -90,6 +90,14 @@ export interface OrbPosition {
   yPct: number;
 }
 
+/** 桌面快捷整理磁贴尺寸配置（分别控制磁贴流与方格墙的基准宽度像素） */
+export interface OrganizerTileSize {
+  /** 磁贴流（flow）单块最小宽度像素（120 ~ 240，默认 176） */
+  flow: number;
+  /** 方格墙（grid）单块最小宽度像素（76 ~ 160，默认 108） */
+  grid: number;
+}
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
@@ -98,8 +106,12 @@ export interface DockSettings {
   fullscreenQuiet: boolean;
   layoutLocked: boolean;
   autostart: boolean;
+  /** 是否允许单击打开应用、文件与快捷方式（默认 false，即双击打开） */
+  singleClickOpen: boolean;
   /** 卡片全局透明度（0.35 ~ 1，1 = 主题默认观感） */
   cardOpacity: number;
+  /** 桌面快捷整理「磁贴流」与「方格墙」尺寸设置 */
+  organizerTileSize?: OrganizerTileSize;
   /** 私密门禁设置（会话级，不落凭据） */
   privacy: PrivacySettings;
   customDataDir?: string;
