@@ -408,8 +408,9 @@ pub fn run() {
                     })
                     .unwrap_or(false);
                 let icon_flag_file_for_worker = icon_flag_file.clone();
-                // 同一个后台线程里「先自愈、再按需隐藏」，保证顺序且不阻塞主线程
+                // 同一个后台线程里「先自愈、再按需隐藏」，顺带预热原生右键菜单 STA 线程消除首次弹出延迟
                 std::thread::spawn(move || {
+                    crate::win32::context_menu::warmup_context_menu_worker();
                     let _ = shell_ops::restore_desktop_icons_if_dirty(&icon_flag_file_for_worker);
                     if should_hide_icons {
                         let _ =
@@ -590,6 +591,8 @@ pub fn run() {
             commands::copy_vault_secret_and_schedule_clear,
             commands::launch_tool,
             commands::open_folder_or_terminal,
+            commands::show_native_context_menu,
+            commands::execute_context_menu_action,
             commands::fetch_url_metadata,
             commands::privacy_status,
             commands::privacy_touch,
