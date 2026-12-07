@@ -9,5 +9,20 @@
     "修复 NTLMv2 客户端 Blob 缺失 Reserved2 4 字节导致的 SMTP 5.7.3 与 Exchange 401 认证拒收问题，补齐 IIS EPA TLS 通道绑定、MIC 与 AD 域/UPN 自动回退",
     "修复桌面第 2 页及以上新建卡片左栏闪烁/重叠以及拖拽锁定在中间列只能上下移动的问题"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v0.1.4-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "ada254e2737cdb5228b414c1729d162aa8b70c261d3a2ba1da457a36d0155876",
+      "size": 7813949,
+      "sizeText": "7.45 MiB"
+    },
+    {
+      "name": "DeckPane-v0.1.4-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "db2093947c67f4397ded8dc98757a97af5e9a31fb153c52bc65b71a1857fde8c",
+      "size": 6098114,
+      "sizeText": "5.82 MiB"
+    }
+  ]
 }
