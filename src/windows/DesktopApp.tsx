@@ -8,6 +8,8 @@ import { CardContent } from "../components/CardContent";
 
 import { CardGalleryModal } from "../components/CardGalleryModal";
 
+import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
+
 import { FloatingOrb } from "../components/FloatingOrb";
 
 import { PageDots } from "../components/PageDots";
@@ -38,6 +40,10 @@ import type { HitRect } from "../shared/ipc";
 import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 
 import { useCardWorkspace } from "../shared/useCardWorkspace";
+
+import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
+
+import { installTileSelectionGuard } from "../shared/tileSelection";
 
 import { useNativeFileDrop } from "../shared/useNativeFileDrop";
 
@@ -109,7 +115,7 @@ export function DesktopApp() {
     const raw = Number(window.localStorage.getItem("td_desktop_pages") ?? 1);
     return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
   });
-  const [leftPaneWidth] = useState<number>(() => {
+  const [leftPaneWidth, setLeftPaneWidth] = useState<number>(() => {
     const raw = Number(window.localStorage.getItem("td_desktop_left_width") ?? 0);
     return Number.isFinite(raw) && raw > 200 ? raw : 0;
   });
@@ -130,6 +136,11 @@ export function DesktopApp() {
     return () => window.removeEventListener("resize", syncViewportWidth);
 
   }, []);
+
+  // 抑制非输入区 WebView2 默认浏览器菜单，保持与 Windows 原生桌面一致
+  useEffect(() => installNativeContextMenuGuard(), []);
+  // 点击卡片外/空白区或按 Esc 清除磁贴/条目单选态（空闲态零开销）
+  useEffect(() => installTileSelectionGuard(), []);
 
 
 
@@ -206,6 +217,8 @@ export function DesktopApp() {
     handleCreateCard,
 
     handleCycleTheme,
+
+    handleUpdateOrganizerTileSize,
 
   } = useCardWorkspace({
 
@@ -521,8 +534,12 @@ export function DesktopApp() {
   const inferredPaneLeft = organizerCard
     ? organizerCard.desktopLayout.xPct * viewportWidth + organizerCard.desktopLayout.width
     : 0;
-  // 分界线拖动过的宽度优先；未拖动时沿用整理卡宽度
-  const paneLeftPx = leftPaneWidth > 0 ? leftPaneWidth : inferredPaneLeft;
+  // 分界线拖动过的合理宽度优先；若历史缓存异常越界（如超出屏幕 60% 或远超整理卡右缘）则自动回退整理卡宽度
+  const maxValidLeftPane = Math.max(inferredPaneLeft + 64, viewportWidth * 0.6);
+  const paneLeftPx =
+    leftPaneWidth > 0 && leftPaneWidth <= maxValidLeftPane
+      ? leftPaneWidth
+      : inferredPaneLeft;
 
   const pageWidthPx = Math.max(320, viewportWidth - paneLeftPx);
 
@@ -1078,6 +1095,12 @@ export function DesktopApp() {
 
       layoutLocked={settings.layoutLocked}
 
+      singleClickOpen={Boolean(settings.singleClickOpen)}
+
+      organizerTileSize={settings.organizerTileSize}
+
+      onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
+
       onUpdateCard={handleUpdateCard}
 
       onPatchCard={handlePatchCard}
@@ -1392,7 +1415,10 @@ export function DesktopApp() {
 
         onCycleTheme={handleCycleTheme}
 
-        onAlignDesktop={handleApplyRecommendedLayout}
+        onAlignDesktop={() => {
+          setLeftPaneWidth(0);
+          handleApplyRecommendedLayout();
+        }}
 
         onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
 
@@ -1425,11 +1451,9 @@ export function DesktopApp() {
         }}
 
         onApplyRecommendedLayout={() => {
-
+          setLeftPaneWidth(0);
           handleApplyRecommendedLayout();
-
           setGalleryOpen(false);
-
         }}
 
         onCreateCard={handleCreateCardOnPage}
@@ -1437,6 +1461,8 @@ export function DesktopApp() {
         onClose={() => setGalleryOpen(false)}
 
       />
+
+      <DeckContextMenuHost />
 
     </main>
 

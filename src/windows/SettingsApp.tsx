@@ -1,6 +1,7 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
+import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
 import { exportBackupJson, openDataDir } from "../shared/ipc";
 import { getAdjacentEdges } from "../shared/ipc";
 import { listPlugins } from "../shared/ipc";
@@ -23,6 +24,16 @@ import { toggleDrawer } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
 import { applyThemeTokens } from "../shared/themeEngine";
+import {
+  DEFAULT_ORGANIZER_TILE_SIZE,
+  ORGANIZER_FLOW_PRESETS,
+  ORGANIZER_FLOW_SIZE_RANGE,
+  ORGANIZER_GRID_PRESETS,
+  ORGANIZER_GRID_SIZE_RANGE,
+  clampOrganizerTileSize,
+  resolveFlowTileMetrics,
+  resolveGridTileMetrics,
+} from "../shared/metroTileStyle";
 import { privacySetOptions, privacySetTimeout } from "../shared/ipc";
 import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
@@ -224,6 +235,8 @@ export function SettingsApp({
   const settingsRef = useRef<DockSettings>(settings);
   settingsRef.current = settings;
   const resolvedAdjacentEdges = adjacentEdges ?? fetchedAdjacentEdges;
+
+  useEffect(() => installNativeContextMenuGuard(), []);
 
   useEffect(() => {
     let active = true;
@@ -484,6 +497,9 @@ export function SettingsApp({
         const merged: DockSettings = {
           ...DEFAULT_DOCK_SETTINGS,
           ...parsed.settings,
+          organizerTileSize: clampOrganizerTileSize(
+            parsed.settings.organizerTileSize,
+          ),
           hotkeys: {
             ...DEFAULT_DOCK_SETTINGS.hotkeys,
             ...(parsed.settings.hotkeys ?? {}),
@@ -623,6 +639,27 @@ export function SettingsApp({
                     void updateAndSaveSettings({
                       ...settings,
                       fullscreenQuiet: e.target.checked,
+                    })
+                  }
+                  className="td-switch"
+                />
+              </label>
+
+              <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
+                <div>
+                  <div className="font-medium">单击打开应用与文件</div>
+                  <div className="text-[11px] text-slate-500">
+                    默认双击打开应用、文件与快捷方式；开启后单击条目即可直接打开
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="single-click-open-toggle"
+                  checked={Boolean(settings.singleClickOpen)}
+                  onChange={(e) =>
+                    void updateAndSaveSettings({
+                      ...settings,
+                      singleClickOpen: e.target.checked,
                     })
                   }
                   className="td-switch"
@@ -995,6 +1032,192 @@ export function SettingsApp({
                     <p className="text-[10px] text-slate-500">
                       100% 为完全不透明（实心），切换主题时自动同步为该主题默认透明度；低于 55% 时自动加文字阴影保证可读。
                     </p>
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+              {(() => {
+                const tileSize = clampOrganizerTileSize(
+                  settings.organizerTileSize,
+                );
+                const flowMetrics = resolveFlowTileMetrics(tileSize.flow);
+                const gridMetrics = resolveGridTileMetrics(tileSize.grid);
+                const isDefaultSize =
+                  tileSize.flow === DEFAULT_ORGANIZER_TILE_SIZE.flow &&
+                  tileSize.grid === DEFAULT_ORGANIZER_TILE_SIZE.grid;
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-800">
+                          桌面快捷整理 · 磁贴大小
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          分别调整「磁贴流」与「方格墙」的单块尺寸，图标与标题将同步缩放
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isDefaultSize}
+                        data-testid="organizer-tile-size-reset"
+                        onClick={() =>
+                          void updateAndSaveSettings(
+                            {
+                              ...settings,
+                              organizerTileSize: {
+                                ...DEFAULT_ORGANIZER_TILE_SIZE,
+                              },
+                            },
+                            "已恢复桌面整理默认磁贴大小",
+                          )
+                        }
+                        className="px-2 py-1 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-[10px] font-medium disabled:opacity-45 shrink-0"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-800">
+                            磁贴流（横向）
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 font-mono text-[10px] font-semibold text-blue-700">
+                            {flowMetrics.minWidth} × {flowMetrics.height} px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="磁贴流大小"
+                          data-testid="flow-tile-size-slider"
+                          min={ORGANIZER_FLOW_SIZE_RANGE.min}
+                          max={ORGANIZER_FLOW_SIZE_RANGE.max}
+                          step={ORGANIZER_FLOW_SIZE_RANGE.step}
+                          value={tileSize.flow}
+                          onChange={(e) =>
+                            void updateAndSaveSettings({
+                              ...settings,
+                              organizerTileSize: {
+                                ...tileSize,
+                                flow: Number(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-blue-600"
+                        />
+                        <div className="flex items-center gap-1">
+                          {ORGANIZER_FLOW_PRESETS.map((preset) => (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              data-testid={`flow-tile-preset-${preset.value}`}
+                              onClick={() =>
+                                void updateAndSaveSettings({
+                                  ...settings,
+                                  organizerTileSize: {
+                                    ...tileSize,
+                                    flow: preset.value,
+                                  },
+                                })
+                              }
+                              className={`flex-1 py-1 rounded-lg text-[10px] font-medium border transition ${
+                                tileSize.flow === preset.value
+                                  ? "bg-blue-600 text-white border-blue-600"
+                                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="pt-1 flex items-center justify-center">
+                          <div
+                            style={{
+                              width: `${Math.round(flowMetrics.minWidth * 0.72)}px`,
+                              height: `${Math.round(flowMetrics.height * 0.72)}px`,
+                            }}
+                            className="rounded-xl bg-white border border-slate-200 text-slate-800 px-2 flex items-center gap-1.5 shadow-xs transition-all"
+                          >
+                            <span className="w-5 h-5 rounded-lg bg-blue-500/12 border border-blue-500/20 shrink-0" />
+                            <span className="text-[10px] font-semibold truncate">
+                              示例磁贴
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-800">
+                            方格墙（矩阵）
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 font-mono text-[10px] font-semibold text-blue-700">
+                            {gridMetrics.minWidth} × {gridMetrics.height} px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="方格墙大小"
+                          data-testid="grid-tile-size-slider"
+                          min={ORGANIZER_GRID_SIZE_RANGE.min}
+                          max={ORGANIZER_GRID_SIZE_RANGE.max}
+                          step={ORGANIZER_GRID_SIZE_RANGE.step}
+                          value={tileSize.grid}
+                          onChange={(e) =>
+                            void updateAndSaveSettings({
+                              ...settings,
+                              organizerTileSize: {
+                                ...tileSize,
+                                grid: Number(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-blue-600"
+                        />
+                        <div className="flex items-center gap-1">
+                          {ORGANIZER_GRID_PRESETS.map((preset) => (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              data-testid={`grid-tile-preset-${preset.value}`}
+                              onClick={() =>
+                                void updateAndSaveSettings({
+                                  ...settings,
+                                  organizerTileSize: {
+                                    ...tileSize,
+                                    grid: preset.value,
+                                  },
+                                })
+                              }
+                              className={`flex-1 py-1 rounded-lg text-[10px] font-medium border transition ${
+                                tileSize.grid === preset.value
+                                  ? "bg-blue-600 text-white border-blue-600"
+                                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="pt-1 flex items-center justify-center">
+                          <div
+                            style={{
+                              width: `${Math.round(gridMetrics.minWidth * 0.64)}px`,
+                              height: `${Math.round(gridMetrics.height * 0.64)}px`,
+                            }}
+                            className="rounded-xl bg-white border border-slate-200 text-slate-800 p-1.5 flex flex-col justify-between shadow-xs transition-all"
+                          >
+                            <span className="w-5 h-5 rounded-lg bg-blue-500/12 border border-blue-500/20" />
+                            <span className="text-[9px] font-semibold truncate">
+                              示例方格
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
                   </>
                 );
               })()}

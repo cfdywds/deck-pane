@@ -1,7 +1,10 @@
-// 文件夹镜像卡片：绑定本地目录路径并提供打开目录与打开终端快捷操作
+// 文件夹镜像卡片：绑定本地目录路径并提供 Metro 主磁贴与高密度条目视图
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { launchTool } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
+import { METRO_TONE_RGB } from "../shared/metroTileStyle";
+import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import type { CardInstance } from "../shared/types";
 import type { CardItem } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
@@ -9,10 +12,12 @@ import { NATIVE_FILE_DROP_EVENT } from "../shared/useNativeFileDrop";
 import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { CardShell } from "./CardShell";
 import { EntryRow } from "./EntryRow";
+import { MetroTileIcon } from "./MetroTileIcon";
 
 interface Props {
   card: CardInstance;
   layoutLocked: boolean;
+  singleClickOpen?: boolean;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -27,6 +32,7 @@ interface Props {
 export function FolderMirrorCard({
   card,
   layoutLocked,
+  singleClickOpen = false,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -150,11 +156,40 @@ export function FolderMirrorCard({
             </div>
           </div>
         ) : (
-          <div className="rounded-xl p-2.5 td-surface-item border td-border-soft space-y-2">
-            <div className="flex items-start gap-2">
-              <span className="text-amber-500 text-sm shrink-0">📁</span>
+          <div
+            style={{ "--tile-rgb": METRO_TONE_RGB.folder } as CSSProperties}
+            onContextMenu={(e) => {
+              if (!card.mirrorFolderPath) {
+                return;
+              }
+              e.preventDefault();
+              e.stopPropagation();
+              openDeckContextMenu({
+                kind: "local-path",
+                path: card.mirrorFolderPath,
+                x: e.clientX,
+                y: e.clientY,
+                isDir: true,
+                title: card.title,
+                shiftKey: e.shiftKey,
+              });
+            }}
+            className="td-metro-entry td-metro-tile-folder p-2 space-y-2"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <span className="w-7 h-7 td-metro-entry-icon td-metro-entry-icon-folder flex items-center justify-center shrink-0">
+                <MetroTileIcon kind="folder" size={15} />
+              </span>
               <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium break-all text-[var(--td-text-primary)]">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--td-text-muted)]">
+                    镜像目录
+                  </span>
+                  <span className="px-1 py-[1px] text-[9px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge">
+                    DIR
+                  </span>
+                </div>
+                <div className="text-[11px] font-semibold break-all leading-snug text-[var(--td-text-primary)] mt-0.5">
                   {card.mirrorFolderPath}
                 </div>
               </div>
@@ -167,7 +202,7 @@ export function FolderMirrorCard({
                   card.mirrorFolderPath &&
                   openFolderOrTerminal(card.mirrorFolderPath, false)
                 }
-                className="px-2 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[11px] font-medium text-[var(--td-text-primary)]"
+                className="td-metro-mirror-btn px-2 py-1 text-[11px] font-semibold"
               >
                 打开文件夹
               </button>
@@ -177,7 +212,7 @@ export function FolderMirrorCard({
                   card.mirrorFolderPath &&
                   openFolderOrTerminal(card.mirrorFolderPath, true)
                 }
-                className="px-2 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[11px] font-mono text-[var(--td-text-primary)]"
+                className="td-metro-mirror-btn px-2 py-1 text-[11px] font-mono font-semibold"
               >
                 &gt;_ 在终端打开
               </button>
@@ -186,11 +221,12 @@ export function FolderMirrorCard({
         )}
 
         {card.items.length > 0 && (
-          <div className="space-y-1.5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-1.5">
             {card.items.map((item) => (
               <EntryRow
                 key={item.id}
                 item={item}
+                singleClickOpen={singleClickOpen}
                 onLaunch={handleLaunch}
                 onOpenTerminal={(p) => openFolderOrTerminal(p, true)}
                 onCopyVault={() => {}}
