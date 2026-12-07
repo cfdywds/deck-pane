@@ -47,22 +47,34 @@ export function desktopRectsOverlap(
   return intersects(toPixelRect(a, vp), toPixelRect(b, vp), gap);
 }
 
-/** 从屏幕右侧向左侧扫描不重叠的桌面空位（按 16px 栅格步进，避免跳过窄栏空隙） */
+export interface SlotBounds {
+  minX?: number;
+  maxRight?: number;
+}
+
+/** 从指定区间右侧向左侧扫描不重叠的桌面空位（按 16px 栅格步进，避免跳过窄栏空隙） */
 export function findEmptyDesktopSlot(
   existingCards: CardInstance[],
   desiredSize: { width: number; height: number },
   vp: ViewportSize,
+  bounds?: SlotBounds,
 ): DesktopRect {
   const occupied = existingCards
     .filter((c) => !c.hidden)
     .map((c) => toPixelRect(c.desktopLayout, vp));
 
   const margin = 24;
-  const maxX = Math.max(margin, vp.width - desiredSize.width - margin);
+  const minX =
+    bounds?.minX !== undefined
+      ? Math.max(margin, Math.ceil(bounds.minX / GRID_STEP) * GRID_STEP)
+      : margin;
+  const maxRight =
+    bounds?.maxRight !== undefined ? bounds.maxRight : vp.width;
+  const maxX = Math.max(minX, maxRight - desiredSize.width - margin);
   const maxY = Math.max(margin, vp.height - desiredSize.height - margin);
-  const alignedMaxX = Math.max(margin, Math.floor(maxX / GRID_STEP) * GRID_STEP);
+  const alignedMaxX = Math.max(minX, Math.floor(maxX / GRID_STEP) * GRID_STEP);
 
-  for (let x = alignedMaxX; x >= margin; x -= GRID_STEP) {
+  for (let x = alignedMaxX; x >= minX; x -= GRID_STEP) {
     for (let y = margin; y <= maxY; y += GRID_STEP * 2) {
       const candidate: PixelRect = {
         x,
@@ -81,9 +93,9 @@ export function findEmptyDesktopSlot(
     }
   }
 
-  // 兜底返回左上角边距位置
+  // 兜底返回扫描区左上角（如当前页右栏起点），不落入左栏固定区
   return {
-    xPct: Number((margin / vp.width).toFixed(4)),
+    xPct: Number((minX / vp.width).toFixed(4)),
     yPct: Number((margin / vp.height).toFixed(4)),
     width: desiredSize.width,
     height: desiredSize.height,

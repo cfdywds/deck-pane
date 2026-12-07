@@ -250,7 +250,7 @@ describe("邮箱卡片账号切换与未读聚合", () => {
     expect(screen.getByTestId("mail-account-unread-acc-ent")).toHaveTextContent("1");
   });
 
-  it("未读邮件加粗显示并带未读圆点，已读邮件不加粗", async () => {
+  it("未读邮件主题加粗并带未读侧条，已读邮件不加粗", async () => {
     renderMailCard();
 
     const unreadItem = await screen.findByTestId("mail-item-acc-qq-101");
@@ -261,8 +261,9 @@ describe("邮箱卡片账号切换与未读聚合", () => {
     expect(within(readItem).getByText("QQ 已读邮件").className).not.toContain(
       "font-semibold",
     );
-    expect(within(readItem).getByText("Bob").className).toContain(
-      "font-normal",
+    // 已读行的发件人使用中等字重（新视觉方向 A 的层级）
+    expect(within(readItem).getByText("Bob").className).not.toContain(
+      "font-semibold",
     );
   });
 });
@@ -727,7 +728,10 @@ describe("邮箱账户管理", () => {
     ).toBeInTheDocument();
     expect(ipcMocks.upsertMailAccount).not.toHaveBeenCalled();
 
-    // 填写自定义企业 IMAP 主机后正常提交，留空 Webmail 自动推断为 https://mail.acme.com
+  // 填写自定义企业 IMAP 主机与域\账号登录名后正常提交，留空 Webmail 自动推断为 https://mail.acme.com
+    fireEvent.change(screen.getByTestId("mail-username-input"), {
+      target: { value: "ACME\\alice" },
+    });
     fireEvent.change(screen.getByTestId("mail-imap-host"), {
       target: { value: "imap.acme.com" },
     });
@@ -739,6 +743,7 @@ describe("邮箱账户管理", () => {
     expect(ipcMocks.upsertMailAccount.mock.calls[0][0]).toMatchObject({
       provider: "enterprise",
       email: "alice@acme.com",
+      username: "ACME\\alice",
       imapHost: "imap.acme.com",
       webmailUrl: "https://mail.acme.com",
     });
@@ -804,7 +809,16 @@ describe("邮箱账户管理", () => {
     fireEvent.click(testButton);
 
     await waitFor(() => {
-      expect(ipcMocks.testMailConnection).toHaveBeenCalledWith("acc-qq", null);
+      expect(ipcMocks.testMailConnection).toHaveBeenCalledWith(
+        "acc-qq",
+        expect.objectContaining({
+          provider: "qq",
+          protocol: "imap",
+          email: "me@qq.com",
+          imapHost: "imap.qq.com",
+          secret: null,
+        }),
+      );
     });
     expect(await screen.findByText(/连接正常/)).toBeInTheDocument();
   });
@@ -950,5 +964,80 @@ describe("CardContent 与卡片画廊接入", () => {
         unique: true,
       }),
     );
+  });
+
+  it("企业邮箱支持切换 Exchange (EWS) 协议、填写域账号并显示不同协议区分图标", async () => {
+    const gmailOAuthAccount: MailAccountSummary = {
+      ...QQ_ACCOUNT,
+      id: "acc-gmail",
+      provider: "gmail",
+      protocol: "imap",
+      authType: "oauth2",
+      label: "Gmail",
+      email: "me@gmail.com",
+    };
+    const exchangeAccount: MailAccountSummary = {
+      ...ENTERPRISE_ACCOUNT,
+      id: "acc-ews",
+      provider: "enterprise",
+      protocol: "exchange",
+      authType: "ntlm",
+      label: "公司 Exchange",
+      email: "user@example.com",
+      username: "CORP\\103955",
+      imapHost: "m2.example.com",
+      imapPort: 443,
+    };
+    ipcMocks.queryMailOverview.mockResolvedValue({
+      accounts: [{ ...QQ_ACCOUNT }, gmailOAuthAccount, exchangeAccount],
+      messages: [],
+      totalUnread: 0,
+      locked: false,
+      lockedReason: null,
+    });
+
+    renderMailCard();
+    await screen.findByTestId("mail-account-tab-acc-ews");
+    // 顶部页签能直观区分 IMAP / OAuth2 / Exchange 三类协议图标
+    expect(screen.getByTestId("mail-protocol-icon-imap")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-protocol-icon-oauth2")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-protocol-icon-exchange")).toBeInTheDocument();
+
+    // 打开设置并新建企业 Exchange 账号
+    fireEvent.click(screen.getByTestId("mail-config"));
+    expect(screen.getByTestId("mail-protocol-badge-exchange")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("mail-provider-select"), {
+      target: { value: "enterprise" },
+    });
+    fireEvent.click(screen.getByTestId("mail-protocol-exchange"));
+    fireEvent.change(screen.getByTestId("mail-email-input"), {
+      target: { value: "alice@corp.example" },
+    });
+    fireEvent.change(screen.getByTestId("mail-secret-input"), {
+      target: { value: "fake-exchange-pw" },
+    });
+    fireEvent.change(screen.getByTestId("mail-username-input"), {
+      target: { value: "CORP\\alice" },
+    });
+    fireEvent.change(screen.getByTestId("mail-imap-host"), {
+      target: { value: "m2.corp.example" },
+    });
+    fireEvent.click(screen.getByTestId("mail-ews-ignore-hostname"));
+    fireEvent.click(screen.getByTestId("mail-account-submit"));
+
+    await waitFor(() => {
+      expect(ipcMocks.upsertMailAccount).toHaveBeenCalled();
+    });
+    expect(ipcMocks.upsertMailAccount.mock.calls[0][0]).toMatchObject({
+      provider: "enterprise",
+      protocol: "exchange",
+      email: "alice@corp.example",
+      username: "CORP\\alice",
+      imapHost: "m2.corp.example",
+      imapPort: 443,
+      tlsMode: "ssl_no_host",
+      authType: "ntlm",
+    });
   });
 });

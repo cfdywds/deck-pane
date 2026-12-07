@@ -635,6 +635,7 @@ pub fn run() {
             commands::delete_mail_draft,
             commands::test_ldap_connection,
             commands::sync_contacts,
+            commands::resolve_exchange_contacts,
             commands::query_contacts,
             commands::open_external_url,
             commands::export_backup_json,

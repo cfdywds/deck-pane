@@ -1,4 +1,6 @@
 // Tauri IPC 命令集合与应用共享状态管理
+use crate::mail::ews_client;
+use crate::mail::ews_client::{EwsAuth, EwsContact, EwsMessageRecord, EwsTarget};
 use crate::mail::imap_client;
 use crate::mail::imap_client::FetchedMessage;
 use crate::mail::imap_client::ImapAuth;
@@ -6,6 +8,7 @@ use crate::mail::imap_client::ImapTarget;
 use crate::mail::ldap_client;
 use crate::mail::mime;
 use crate::mail::mime::Attachment as MailAttachment;
+use crate::mail::mime::InlineImage;
 use crate::mail::mime::OutgoingMessage;
 use crate::mail::ntlm::NtlmIdentity;
 use crate::mail::oauth_gmail;
@@ -515,6 +518,8 @@ pub fn read_mail_credentials_from_vault(
 #[serde(rename_all = "camelCase")]
 pub struct MailConnectionDraft {
     pub provider: String,
+    #[serde(default)]
+    pub protocol: Option<String>,
     pub email: String,
     #[serde(default)]
     pub username: Option<String>,
@@ -536,6 +541,8 @@ pub struct MailAccountInput {
     #[serde(default)]
     pub id: Option<String>,
     pub provider: String,
+    #[serde(default)]
+    pub protocol: Option<String>,
     pub label: String,
     pub email: String,
     #[serde(default)]
@@ -653,10 +660,59 @@ fn resolve_imap_auth(
     }
 }
 
+/// 归一化协议标识（当前仅企业邮箱支持 `exchange`，其余统一为 `imap`）
+fn normalize_account_protocol(raw: Option<&str>, provider: &str) -> String {
+    if provider.eq_ignore_ascii_case("enterprise")
+        && raw.is_some_and(|value| value.trim().eq_ignore_ascii_case("exchange"))
+    {
+        "exchange".to_string()
+    } else {
+        "imap".to_string()
+    }
+}
+
+/// 判断账号是否采用 Exchange (EWS) 协议
+fn is_exchange_account(account: &MailAccountRow) -> bool {
+    account.protocol.eq_ignore_ascii_case("exchange")
+}
+
+/// 构造 Exchange (EWS) 连接目标
+fn build_ews_target(account: &MailAccountRow) -> Result<EwsTarget, String> {
+    ews_client::parse_ews_target_with_tls(&account.imap_host, account.imap_port, &account.tls_mode)
+}
+
+/// 解析 Exchange (EWS) 认证凭据（与 IMAP 共用保险箱中的同一条密码凭据）
+fn resolve_ews_auth(
+    account: &MailAccountRow,
+    credentials: &MailCredentials,
+) -> Result<EwsAuth, String> {
+    let password = credentials
+        .password
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "未保存 Exchange 账号密码，请重新填写".to_string())?;
+    let login = if account.username.trim().is_empty() {
+        account.email.clone()
+    } else {
+        account.username.clone()
+    };
+    let auth_type = if account.auth_type.eq_ignore_ascii_case("basic") {
+        "basic".to_string()
+    } else {
+        "ntlm".to_string()
+    };
+    Ok(EwsAuth {
+        login,
+        password,
+        auth_type,
+    })
+}
+
 /// 将 IMAP 拉取结果转换为可写入 SQLite 的邮件头缓存
 fn to_message_input(message: &FetchedMessage) -> MailMessageInput {
     MailMessageInput {
         uid: message.uid,
+        remote_id: String::new(),
         message_id: message.message_id.clone(),
         subject: message.subject.clone(),
         sender: message.sender.clone(),
@@ -665,6 +721,37 @@ fn to_message_input(message: &FetchedMessage) -> MailMessageInput {
         date_ts: message.date_ts,
         date_display: message.date_display.clone(),
         seen: message.seen,
+    }
+}
+
+/// 将 Exchange (EWS) 拉取记录转换为可写入 SQLite 的邮件头缓存
+fn ews_to_message_input(record: &EwsMessageRecord) -> MailMessageInput {
+    let mut input = to_message_input(&record.header);
+    input.remote_id = record.remote_id.clone();
+    input
+}
+
+/// 将 Exchange EWS 联系人转换为本地通讯录落库行
+fn ews_contact_to_row(
+    account_id: &str,
+    contact: &EwsContact,
+    source: &str,
+    now: i64,
+) -> ContactRow {
+    ContactRow {
+        id: format!("{account_id}:{}", contact.email.to_ascii_lowercase()),
+        account_id: account_id.to_string(),
+        email: contact.email.clone(),
+        display_name: contact.display_name.clone(),
+        department: contact.department.clone(),
+        title: contact.title.clone(),
+        phone: contact.phone.clone(),
+        mobile: contact.mobile.clone(),
+        office: contact.office.clone(),
+        source: source.to_string(),
+        usn: None,
+        hit_count: 0,
+        updated_at: now,
     }
 }
 
@@ -736,29 +823,60 @@ pub fn upsert_mail_account(
             format!("mail-{nanos}")
         });
 
-    let tls_mode = input
-        .tls_mode
-        .as_deref()
-        .map(TlsMode::parse)
-        .unwrap_or(preset.tls_mode);
-    let imap_host = input
-        .imap_host
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| (!preset.imap_host.is_empty()).then(|| preset.imap_host.to_string()))
-        .ok_or_else(|| "请填写企业邮箱的 IMAP 主机地址（如 mail.company.com）".to_string())?;
-    let imap_port = input
-        .imap_port
-        .filter(|port| *port > 0)
-        .unwrap_or(tls_mode.default_port());
-    let auth_type =
-        if input.auth_type.trim().eq_ignore_ascii_case("oauth2") && preset.supports_oauth {
-            "oauth2".to_string()
+    let protocol = normalize_account_protocol(input.protocol.as_deref(), preset.provider_id);
+    let (imap_host, imap_port, tls_mode, auth_type) = if protocol == "exchange" {
+        let raw_host = input
+            .imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "请填写 Exchange 服务器地址（如 mail.company.com）".to_string())?;
+        let tls_mode = if input
+            .tls_mode
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("ssl_no_host"))
+        {
+            "ssl_no_host".to_string()
         } else {
-            "password".to_string()
+            "ssl".to_string()
         };
+        let parsed = ews_client::parse_ews_target_with_tls(
+            raw_host,
+            input.imap_port.unwrap_or(ews_client::DEFAULT_EWS_PORT),
+            &tls_mode,
+        )?;
+        let auth_type = if input.auth_type.trim().eq_ignore_ascii_case("basic") {
+            "basic".to_string()
+        } else {
+            "ntlm".to_string()
+        };
+        (parsed.host, parsed.port, tls_mode, auth_type)
+    } else {
+        let tls_mode = input
+            .tls_mode
+            .as_deref()
+            .map(TlsMode::parse)
+            .unwrap_or(preset.tls_mode);
+        let imap_host = input
+            .imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| (!preset.imap_host.is_empty()).then(|| preset.imap_host.to_string()))
+            .ok_or_else(|| "请填写企业邮箱的 IMAP 主机地址（如 mail.company.com）".to_string())?;
+        let imap_port = input
+            .imap_port
+            .filter(|port| *port > 0)
+            .unwrap_or(tls_mode.default_port());
+        let auth_type =
+            if input.auth_type.trim().eq_ignore_ascii_case("oauth2") && preset.supports_oauth {
+                "oauth2".to_string()
+            } else {
+                "password".to_string()
+            };
+        (imap_host, imap_port, tls_mode.id().to_string(), auth_type)
+    };
     let webmail_url = {
         let resolved =
             presets::resolve_webmail_url(preset.provider_id, input.webmail_url.as_deref());
@@ -819,19 +937,20 @@ pub fn upsert_mail_account(
     {
         credentials.oauth_client_secret = Some(client_secret.to_string());
     }
-    if auth_type == "password" && !credentials.has_password() {
-        return Err("请填写邮箱密码或 IMAP 授权码（将加密保存至本地保险箱）".to_string());
+    if auth_type != "oauth2" && !credentials.has_password() {
+        return Err("请填写邮箱密码或授权码（将加密保存至本地保险箱）".to_string());
     }
 
     let row = MailAccountRow {
         id: account_id.clone(),
         provider: preset.provider_id.to_string(),
+        protocol,
         label: resolve_account_label(&input.label, &preset),
         email,
         username,
         imap_host,
         imap_port,
-        tls_mode: tls_mode.id().to_string(),
+        tls_mode,
         auth_type,
         webmail_url,
         color,
@@ -853,6 +972,25 @@ pub fn upsert_mail_account(
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
         db.upsert_account(&row)?;
+        if let Some(mut channel) = db.get_channel_settings(&row.id)? {
+            let old_username = existing.as_ref().map(|item| item.username.as_str());
+            let mut changed = false;
+            if channel.smtp_login.trim().is_empty()
+                || old_username.is_some_and(|old| channel.smtp_login.trim() == old)
+            {
+                channel.smtp_login = row.username.clone();
+                changed = true;
+            }
+            if channel.ldap_bind_name.trim().is_empty()
+                || old_username.is_some_and(|old| channel.ldap_bind_name.trim() == old)
+            {
+                channel.ldap_bind_name = row.username.clone();
+                changed = true;
+            }
+            if changed {
+                db.save_channel_settings(&channel)?;
+            }
+        }
         row.to_summary(db.count_unread(&row.id)?)
     };
     let _ = app.emit("state:mail-updated", ());
@@ -890,15 +1028,75 @@ pub async fn test_mail_connection(
     account_id: Option<String>,
     draft: Option<MailConnectionDraft>,
 ) -> Result<String, String> {
-    // 草稿测试：用表单中的主机 / 端口 / 授权码直连，不写数据库、不写保险箱
-    if let Some(draft) = draft.filter(|item| {
-        item.secret
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty())
-    }) {
+    // 草稿 / 编辑态表单测试：优先使用表单参数；编辑已保存账号时若未重新填密码则回退保险箱原密码
+    let editing_id = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    if let Some(draft) = draft {
         let preset = presets::preset_for(&draft.provider);
         let provider_id = preset.provider_id.to_string();
+        let protocol = normalize_account_protocol(draft.protocol.as_deref(), &provider_id);
+        let email = draft.email.trim().to_string();
+        if email.is_empty() {
+            return Err("请先填写邮箱地址再测试连接".to_string());
+        }
+        let username = draft
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| email.clone());
+        let secret = match draft
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => value.to_string(),
+            None => {
+                let id = editing_id
+                    .clone()
+                    .ok_or_else(|| "请先填写密码 / 授权码，或保存账号后再测试连接".to_string())?;
+                let saved = state.read_mail_credentials(&id)?;
+                saved
+                    .password
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| "未保存账号密码，请重新填写后再测试".to_string())?
+            }
+        };
+
+        if protocol == "exchange" {
+            let raw_host = draft
+                .imap_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "请先填写 Exchange 服务器地址（如 mail.company.com）".to_string())?;
+            let tls_mode = draft.tls_mode.as_deref().unwrap_or("ssl");
+            let target = ews_client::parse_ews_target_with_tls(
+                raw_host,
+                draft.imap_port.unwrap_or(ews_client::DEFAULT_EWS_PORT),
+                tls_mode,
+            )?;
+            let auth = EwsAuth {
+                login: username,
+                password: secret,
+                auth_type: if draft.auth_type.trim().eq_ignore_ascii_case("basic") {
+                    "basic".to_string()
+                } else {
+                    "ntlm".to_string()
+                },
+            };
+            return tokio::task::spawn_blocking(move || {
+                ews_client::test_connection(&target, &auth)
+            })
+            .await
+            .map_err(|err| format!("Exchange 连接测试线程异常: {err}"))?;
+        }
+
         let tls_mode = draft
             .tls_mode
             .as_deref()
@@ -916,18 +1114,6 @@ pub async fn test_mail_connection(
             .imap_port
             .filter(|port| *port > 0)
             .unwrap_or(tls_mode.default_port());
-        let email = draft.email.trim().to_string();
-        if email.is_empty() {
-            return Err("请先填写邮箱地址再测试连接".to_string());
-        }
-        let username = draft
-            .username
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| email.clone());
-        let secret = draft.secret.unwrap_or_default();
         let target = ImapTarget {
             provider: provider_id.clone(),
             email,
@@ -945,9 +1131,8 @@ pub async fn test_mail_connection(
     }
 
     // 已保存账号测试：读取保险箱中的加密凭据
-    let account_id = account_id
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| "请先填写密码 / 授权码，或保存账号后再测试连接".to_string())?;
+    let account_id =
+        editing_id.ok_or_else(|| "请先填写密码 / 授权码，或保存账号后再测试连接".to_string())?;
     let account = {
         let db = state
             .mail_db
@@ -957,6 +1142,16 @@ pub async fn test_mail_connection(
             .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
     };
     let credentials = state.read_mail_credentials(&account_id)?;
+
+    if is_exchange_account(&account) {
+        return tokio::task::spawn_blocking(move || {
+            let target = build_ews_target(&account)?;
+            let auth = resolve_ews_auth(&account, &credentials)?;
+            ews_client::test_connection(&target, &auth)
+        })
+        .await
+        .map_err(|err| format!("Exchange 连接测试线程异常: {err}"))?;
+    }
 
     tokio::task::spawn_blocking(move || {
         let target = build_imap_target(&account);
@@ -1096,9 +1291,22 @@ pub async fn sync_mail_accounts(
         tasks.spawn(async move {
             let _permit = permit;
             tokio::task::spawn_blocking(move || {
-                let target = build_imap_target(&account);
-                let outcome = resolve_imap_auth(&account, &credentials)
-                    .and_then(|auth| imap_client::fetch_recent(&target, &auth, limit));
+                let outcome: Result<Vec<MailMessageInput>, String> =
+                    if is_exchange_account(&account) {
+                        build_ews_target(&account)
+                            .and_then(|target| {
+                                resolve_ews_auth(&account, &credentials).map(|auth| (target, auth))
+                            })
+                            .and_then(|(target, auth)| {
+                                ews_client::fetch_recent(&target, &auth, limit)
+                            })
+                            .map(|records| records.iter().map(ews_to_message_input).collect())
+                    } else {
+                        let target = build_imap_target(&account);
+                        resolve_imap_auth(&account, &credentials)
+                            .and_then(|auth| imap_client::fetch_recent(&target, &auth, limit))
+                            .map(|messages| messages.iter().map(to_message_input).collect())
+                    };
                 (account, outcome)
             })
             .await
@@ -1114,13 +1322,16 @@ pub async fn sync_mail_accounts(
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
         match outcome {
-            Ok(messages) => {
-                let inputs: Vec<MailMessageInput> = messages.iter().map(to_message_input).collect();
+            Ok(inputs) => {
                 db.upsert_messages(&account.id, &inputs, limit as usize)?;
                 db.record_sync_result(&account.id, Some(current_unix_seconds()), None)?;
             }
             Err(err) => {
-                let hinted = presets::with_provider_hint(&account.provider, &err);
+                let hinted = if is_exchange_account(&account) {
+                    err
+                } else {
+                    presets::with_provider_hint(&account.provider, &err)
+                };
                 db.record_sync_result(&account.id, None, Some(&hinted))?;
             }
         }
@@ -1163,21 +1374,32 @@ pub async fn read_mail_detail(
         return Ok(detail);
     }
 
-    let account = {
+    let (account, remote_id) = {
         let db = state
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.get_account(&account_id)?
-            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+        let account = db
+            .get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
+        let remote_id = db.read_remote_id(&account_id, uid)?;
+        (account, remote_id)
     };
     let credentials = state.read_mail_credentials(&account_id)?;
     let provider = account.provider.clone();
     let body = tokio::task::spawn_blocking(move || {
-        let target = build_imap_target(&account);
-        let auth = resolve_imap_auth(&account, &credentials)?;
-        imap_client::fetch_body(&target, &auth, uid)
-            .map_err(|err| presets::with_provider_hint(&provider, &err))
+        if is_exchange_account(&account) {
+            let item_id = remote_id
+                .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
+            let target = build_ews_target(&account)?;
+            let auth = resolve_ews_auth(&account, &credentials)?;
+            ews_client::fetch_body(&target, &auth, &item_id)
+        } else {
+            let target = build_imap_target(&account);
+            let auth = resolve_imap_auth(&account, &credentials)?;
+            imap_client::fetch_body(&target, &auth, uid)
+                .map_err(|err| presets::with_provider_hint(&provider, &err))
+        }
     })
     .await
     .map_err(|err| format!("邮件正文拉取线程异常: {err}"))??;
@@ -1212,22 +1434,33 @@ pub async fn set_mail_seen(
     if mail_privacy_locked(&state) {
         return Err("邮件已锁定，请先解锁后再标记已读".to_string());
     }
-    let account = {
+    let (account, remote_id) = {
         let db = state
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.get_account(&account_id)?
-            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+        let account = db
+            .get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
+        let remote_id = db.read_remote_id(&account_id, uid)?;
+        (account, remote_id)
     };
     let credentials = state.read_mail_credentials(&account_id)?;
     let provider = account.provider.clone();
 
     tokio::task::spawn_blocking(move || {
-        let target = build_imap_target(&account);
-        let auth = resolve_imap_auth(&account, &credentials)?;
-        imap_client::store_seen(&target, &auth, uid, seen)
-            .map_err(|err| presets::with_provider_hint(&provider, &err))
+        if is_exchange_account(&account) {
+            let item_id = remote_id
+                .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
+            let target = build_ews_target(&account)?;
+            let auth = resolve_ews_auth(&account, &credentials)?;
+            ews_client::store_seen(&target, &auth, &item_id, seen)
+        } else {
+            let target = build_imap_target(&account);
+            let auth = resolve_imap_auth(&account, &credentials)?;
+            imap_client::store_seen(&target, &auth, uid, seen)
+                .map_err(|err| presets::with_provider_hint(&provider, &err))
+        }
     })
     .await
     .map_err(|err| format!("已读状态同步线程异常: {err}"))??;
@@ -1318,6 +1551,19 @@ pub struct SendAttachmentInput {
     pub data_base64: String,
 }
 
+/// 正文内嵌图片输入（`cid:` 引用）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendInlineImageInput {
+    /// Content-ID（前端生成，不含尖括号）
+    pub content_id: String,
+    /// MIME 类型
+    #[serde(default)]
+    pub mime: String,
+    /// base64 内容
+    pub data_base64: String,
+}
+
 /// 发件请求
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1345,6 +1591,12 @@ pub struct SendMailRequest {
     /// 附件
     #[serde(default)]
     pub attachments: Vec<SendAttachmentInput>,
+    /// 正文内嵌图片（粘贴/插入到正文的图片，走 cid 引用）
+    #[serde(default)]
+    pub inline_images: Vec<SendInlineImageInput>,
+    /// 复用同一个 Message-ID（重试幂等）；为空则由后端生成
+    #[serde(default)]
+    pub message_id: Option<String>,
     /// 发送成功后要删除的草稿
     #[serde(default)]
     pub draft_id: Option<String>,
@@ -1475,6 +1727,7 @@ pub fn get_mail_channel_settings(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<MailChannelSettings, String> {
+    ensure_mail_unlocked(&state, "读取发件与通讯录设置")?;
     let account = {
         let db = state
             .mail_db
@@ -1493,6 +1746,7 @@ pub fn save_mail_channel_settings(
     state: State<'_, AppState>,
     settings: MailChannelSettings,
 ) -> Result<MailChannelSettings, String> {
+    ensure_mail_unlocked(&state, "保存发件与通讯录设置")?;
     let account_id = settings.account_id.trim().to_string();
     if account_id.is_empty() {
         return Err("缺少账号标识".to_string());
@@ -1531,6 +1785,28 @@ pub async fn test_smtp_channel(
             .map_err(MailCommandError::from)?
             .ok_or_else(|| MailCommandError::new("config", "未找到对应的邮箱账号"))?
     };
+    let credentials = state
+        .read_mail_credentials(&account_id)
+        .map_err(MailCommandError::from)?;
+    if is_exchange_account(&account) {
+        let target = build_ews_target(&account).map_err(MailCommandError::from)?;
+        let auth = resolve_ews_auth(&account, &credentials).map_err(MailCommandError::from)?;
+        let mechanism = auth.auth_type.to_ascii_uppercase();
+        let greeting =
+            tokio::task::spawn_blocking(move || ews_client::test_connection(&target, &auth))
+                .await
+                .map_err(|err| {
+                    MailCommandError::new("config", format!("Exchange 探测线程异常：{err}"))
+                })?
+                .map_err(MailCommandError::from)?;
+        return Ok(smtp_client::SmtpProbeReport {
+            tls: "https".to_string(),
+            greeting,
+            capabilities: vec!["Exchange EWS (SendAndSaveCopy)".to_string()],
+            auth_mechanism: mechanism,
+        });
+    }
+
     let settings = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
     if settings.smtp_host.trim().is_empty() {
         return Err(MailCommandError::new(
@@ -1538,9 +1814,6 @@ pub async fn test_smtp_channel(
             "该账号尚未填写 SMTP 服务器地址",
         ));
     }
-    let credentials = state
-        .read_mail_credentials(&account_id)
-        .map_err(MailCommandError::from)?;
     let credential = build_smtp_credential(&account, &settings, &credentials)?;
     let target = build_smtp_target(&settings);
 
@@ -1550,7 +1823,7 @@ pub async fn test_smtp_channel(
         .map_err(MailCommandError::from)
 }
 
-/// 发送邮件：组装 MIME → SMTP 投递 → 写入已发送 → 记录最近联系人
+/// 发送邮件：组装 MIME → SMTP / EWS 投递 → 写入已发送 → 记录最近联系人
 #[tauri::command]
 pub async fn send_mail(
     app: AppHandle,
@@ -1572,17 +1845,22 @@ pub async fn send_mail(
             .map_err(MailCommandError::from)?
             .ok_or_else(|| MailCommandError::new("config", "未找到对应的邮箱账号"))?
     };
-    let settings = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
-    if settings.smtp_host.trim().is_empty() {
-        return Err(MailCommandError::new(
-            "config",
-            "该账号尚未配置 SMTP 发件服务器",
-        ));
-    }
     let credentials = state
         .read_mail_credentials(&request.account_id)
         .map_err(MailCommandError::from)?;
-    let credential = build_smtp_credential(&account, &settings, &credentials)?;
+    let is_exchange = is_exchange_account(&account);
+    let settings = if is_exchange {
+        None
+    } else {
+        let loaded = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
+        if loaded.smtp_host.trim().is_empty() {
+            return Err(MailCommandError::new(
+                "config",
+                "该账号尚未配置 SMTP 发件服务器",
+            ));
+        }
+        Some(loaded)
+    };
 
     let mut attachments = Vec::with_capacity(request.attachments.len());
     for item in &request.attachments {
@@ -1606,7 +1884,30 @@ pub async fn send_mail(
         .split_once('@')
         .map(|(_, domain)| domain.to_string())
         .unwrap_or_else(|| "deck-pane.local".to_string());
-    let message_id = mime::generate_message_id(&domain);
+    // 重试时沿用同一 Message-ID，避免收件人收到重复邮件
+    let message_id = request
+        .message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| mime::generate_message_id(&domain));
+
+    let mut inline_images = Vec::with_capacity(request.inline_images.len());
+    for item in &request.inline_images {
+        if item.content_id.trim().is_empty() {
+            return Err(MailCommandError::new("config", "内嵌图片缺少 Content-ID"));
+        }
+        let data = BASE64_STANDARD
+            .decode(item.data_base64.trim().as_bytes())
+            .map_err(|_| MailCommandError::new("config", "内嵌图片不是合法的 base64 数据"))?;
+        inline_images.push(InlineImage {
+            content_id: item.content_id.trim().to_string(),
+            mime: item.mime.clone(),
+            data,
+        });
+    }
+
     let message = OutgoingMessage {
         from: account.email.clone(),
         from_name: account.label.clone(),
@@ -1617,46 +1918,73 @@ pub async fn send_mail(
         body_html: request.body_html.clone(),
         body_text: request.body_text.clone(),
         attachments,
+        inline_images,
         message_id: Some(message_id.clone()),
     };
-    let raw = std::sync::Arc::new(mime::build(&message).map_err(MailCommandError::from)?);
-    let envelope = message.envelope_recipients();
-    let target = build_smtp_target(&settings);
-    let from = account.email.clone();
 
-    let send_raw = std::sync::Arc::clone(&raw);
-    let report = tokio::task::spawn_blocking(move || {
-        smtp_client::send(&target, &credential, &from, &envelope, send_raw.as_slice())
-    })
-    .await
-    .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))?
-    .map_err(MailCommandError::from)?;
+    let (accepted_recipients, rejected_recipients, saved_to_sent, sent_folder, warning) =
+        if is_exchange {
+            let target = build_ews_target(&account).map_err(MailCommandError::from)?;
+            let auth = resolve_ews_auth(&account, &credentials).map_err(MailCommandError::from)?;
+            let outgoing = message;
+            let accepted = tokio::task::spawn_blocking(move || {
+                ews_client::send_mail(&target, &auth, &outgoing)
+            })
+            .await
+            .map_err(|err| {
+                MailCommandError::new("config", format!("Exchange 发件线程异常：{err}"))
+            })?
+            .map_err(MailCommandError::from)?;
+            (
+                accepted,
+                Vec::new(),
+                true,
+                Some("已发送 (Exchange)".to_string()),
+                None,
+            )
+        } else {
+            let settings = settings.expect("非 Exchange 分支已加载通道设置");
+            let credential = build_smtp_credential(&account, &settings, &credentials)?;
+            let raw = std::sync::Arc::new(mime::build(&message).map_err(MailCommandError::from)?);
+            let envelope = message.envelope_recipients();
+            let target = build_smtp_target(&settings);
+            let from = account.email.clone();
 
-    // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
-    let (saved_to_sent, sent_folder, warning) = {
-        let account_for_append = account.clone();
-        let credentials_for_append = credentials.clone();
-        let raw_for_append = std::sync::Arc::clone(&raw);
-        match tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let target = build_imap_target(&account_for_append);
-            let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
-            imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
-        })
-        .await
-        {
-            Ok(Ok(folder)) => (true, Some(folder), None),
-            Ok(Err(err)) => (
-                false,
-                None,
-                Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
-            ),
-            Err(err) => (
-                false,
-                None,
-                Some(format!("邮件已发出，但存档线程异常：{err}")),
-            ),
-        }
-    };
+            let send_raw = std::sync::Arc::clone(&raw);
+            let report = tokio::task::spawn_blocking(move || {
+                smtp_client::send(&target, &credential, &from, &envelope, send_raw.as_slice())
+            })
+            .await
+            .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))?
+            .map_err(MailCommandError::from)?;
+
+            // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
+            let (saved, folder, warn) = {
+                let account_for_append = account.clone();
+                let credentials_for_append = credentials.clone();
+                let raw_for_append = std::sync::Arc::clone(&raw);
+                match tokio::task::spawn_blocking(move || -> Result<String, String> {
+                    let target = build_imap_target(&account_for_append);
+                    let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
+                    imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
+                })
+                .await
+                {
+                    Ok(Ok(folder)) => (true, Some(folder), None),
+                    Ok(Err(err)) => (
+                        false,
+                        None,
+                        Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
+                    ),
+                    Err(err) => (
+                        false,
+                        None,
+                        Some(format!("邮件已发出，但存档线程异常：{err}")),
+                    ),
+                }
+            };
+            (report.accepted, report.rejected, saved, folder, warn)
+        };
 
     // 最近联系人：只为真正被服务器接受的收件人计数
     let now = current_unix_seconds();
@@ -1665,7 +1993,7 @@ pub async fn send_mail(
             .mail_db
             .lock()
             .map_err(|_| MailCommandError::new("config", "邮箱数据库锁已损坏"))?;
-        for address in &report.accepted {
+        for address in &accepted_recipients {
             let _ = db.touch_contact(&account.id, address, "", now);
         }
         if let Some(draft_id) = request.draft_id.as_deref() {
@@ -1676,8 +2004,8 @@ pub async fn send_mail(
 
     Ok(SendMailOutcome {
         message_id,
-        accepted: report.accepted,
-        rejected: report.rejected,
+        accepted: accepted_recipients,
+        rejected: rejected_recipients,
         saved_to_sent,
         sent_folder,
         warning,
@@ -1719,6 +2047,7 @@ pub fn list_mail_drafts(
     state: State<'_, AppState>,
     account_id: Option<String>,
 ) -> Result<Vec<MailDraft>, String> {
+    ensure_mail_unlocked(&state, "查看草稿")?;
     let db = state
         .mail_db
         .lock()
@@ -1733,6 +2062,7 @@ pub fn save_mail_draft(
     state: State<'_, AppState>,
     draft: MailDraftInput,
 ) -> Result<MailDraft, String> {
+    ensure_mail_unlocked(&state, "保存草稿")?;
     let now = current_unix_seconds();
     let id = draft
         .id
@@ -1786,6 +2116,7 @@ pub fn delete_mail_draft(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
+    ensure_mail_unlocked(&state, "删除草稿")?;
     let removed = {
         let db = state
             .mail_db
@@ -1845,16 +2176,14 @@ pub async fn test_ldap_connection(
     }
 }
 
-/// 同步通讯录：首次全量替换，之后按 uSNChanged 增量
+/// 同步通讯录：Exchange 账号同步 EWS 个人联系人；标准账号按 LDAP 首次全量 + 之后 uSNChanged 增量
 #[tauri::command]
 pub async fn sync_contacts(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<ContactSyncSummary, String> {
-    if mail_privacy_locked(&state) {
-        return Err("邮件已锁定，请先解锁后再同步通讯录".to_string());
-    }
+    ensure_mail_unlocked(&state, "同步通讯录")?;
     let account = {
         let db = state
             .mail_db
@@ -1863,6 +2192,53 @@ pub async fn sync_contacts(
         db.get_account(&account_id)?
             .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
     };
+
+    if is_exchange_account(&account) {
+        let credentials = state.read_mail_credentials(&account_id)?;
+        let target = build_ews_target(&account)?;
+        let auth = resolve_ews_auth(&account, &credentials)?;
+        let fetched = match tokio::task::spawn_blocking(move || {
+            ews_client::fetch_personal_contacts(&target, &auth)
+        })
+        .await
+        {
+            Ok(Ok(list)) => list,
+            Ok(Err(err)) => {
+                record_ldap_error(&state, &account_id, &err);
+                return Err(err);
+            }
+            Err(err) => {
+                let msg = format!("Exchange 联系人同步线程异常: {err}");
+                record_ldap_error(&state, &account_id, &msg);
+                return Err(msg);
+            }
+        };
+        let now = current_unix_seconds();
+        let rows: Vec<ContactRow> = fetched
+            .iter()
+            .map(|contact| ews_contact_to_row(&account_id, contact, "ews", now))
+            .collect();
+        let total = {
+            let db = state
+                .mail_db
+                .lock()
+                .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+            if db.get_channel_settings(&account_id)?.is_none() {
+                db.save_channel_settings(&default_channel_settings(&account))?;
+            }
+            db.replace_contacts_by_source(&account_id, "ews", &rows)?;
+            db.record_ldap_sync(&account_id, Some(now), None)?;
+            db.count_contacts(&account_id)?
+        };
+        let _ = app.emit("state:contacts-updated", ());
+        return Ok(ContactSyncSummary {
+            total,
+            fetched: rows.len() as u32,
+            incremental: false,
+            last_sync_at: Some(now),
+        });
+    }
+
     let settings = load_channel_settings(&state, &account)?;
     if settings.ldap_host.trim().is_empty() || settings.ldap_base_dn.trim().is_empty() {
         return Err("请先在「通讯录」中填写 LDAP 主机与基准 DN".to_string());
@@ -1934,6 +2310,9 @@ pub async fn sync_contacts(
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        if db.get_channel_settings(&account_id)?.is_none() {
+            db.save_channel_settings(&default_channel_settings(&account))?;
+        }
         if since_usn.is_none() {
             db.replace_ldap_contacts(&account_id, &rows)?;
         } else {
@@ -1951,12 +2330,68 @@ pub async fn sync_contacts(
     })
 }
 
+/// 按关键词即时查询 Exchange GAL 全局地址簿（EWS ResolveNames）并缓存进本地 contacts
+#[tauri::command]
+pub async fn resolve_exchange_contacts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    query: String,
+) -> Result<Vec<ContactRow>, String> {
+    ensure_mail_unlocked(&state, "搜索企业通讯录")?;
+    let trimmed = query.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let account = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+    };
+    if !is_exchange_account(&account) {
+        return Ok(Vec::new());
+    }
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let target = build_ews_target(&account)?;
+    let auth = resolve_ews_auth(&account, &credentials)?;
+    let resolved = match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::task::spawn_blocking(move || ews_client::resolve_names(&target, &auth, &trimmed)),
+    )
+    .await
+    {
+        Ok(Ok(res)) => res?,
+        Ok(Err(err)) => return Err(format!("Exchange 通讯录解析线程异常：{err}")),
+        Err(_) => return Err("Exchange 企业通讯录查询超时（15 秒）".to_string()),
+    };
+    let now = current_unix_seconds();
+    let rows: Vec<ContactRow> = resolved
+        .iter()
+        .map(|contact| ews_contact_to_row(&account_id, contact, "ews_gal", now))
+        .collect();
+    if !rows.is_empty() {
+        {
+            let db = state
+                .mail_db
+                .lock()
+                .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+            db.upsert_contacts(&rows)?;
+        }
+        let _ = app.emit("state:contacts-updated", ());
+    }
+    Ok(rows)
+}
+
 /// 读取通讯录（前端在内存里做拼音检索）
 #[tauri::command]
 pub fn query_contacts(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<Vec<ContactRow>, String> {
+    ensure_mail_unlocked(&state, "读取通讯录")?;
     let db = state
         .mail_db
         .lock()
@@ -1972,8 +2407,6 @@ fn record_ldap_error(state: &AppState, account_id: &str, message: &str) {
         let _ = db.record_ldap_sync(account_id, None, Some(message));
     }
 }
-
-/// 使用系统默认浏览器打开外部 http/https 链接（仅允许 http/https 协议）
 
 /// 把前端生成的配置备份 JSON 落到数据目录下的 backups/ 并返回完整路径，
 /// 这样界面可以明确告诉用户文件在哪，而不是让它消失在浏览器下载目录里。
@@ -2433,13 +2866,21 @@ pub fn toggle_drawer_window(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 邮箱私密门禁：锁定期间拒绝读正文、同步与已读回写（fail-closed）
+/// 邮箱私密门禁：锁定期间拒绝读正文、同步、草稿、通讯录与通道配置（fail-closed）
 fn mail_privacy_locked(state: &AppState) -> bool {
     state
         .privacy
         .lock()
         .map(|guard| guard.is_locked(PrivacyDomain::Mail, now_secs()))
         .unwrap_or(true)
+}
+
+/// 统一的邮箱私密门禁守卫：锁定时返回明确中文拒止提示
+fn ensure_mail_unlocked(state: &AppState, action: &str) -> Result<(), String> {
+    if mail_privacy_locked(state) {
+        return Err(format!("邮件已锁定，请先解锁后再{action}"));
+    }
+    Ok(())
 }
 /// 当前时间戳（Unix 秒），用于私密门禁的惰性过期判定
 fn now_secs() -> i64 {
@@ -3547,6 +3988,7 @@ mod tests {
         let account = MailAccountRow {
             id: "mail-acc-a".to_string(),
             provider: "qq".to_string(),
+            protocol: "imap".to_string(),
             label: "QQ 个人".to_string(),
             email: "acc-a@example.com".to_string(),
             username: "acc-a@example.com".to_string(),
@@ -3725,5 +4167,155 @@ mod tests {
         assert_eq!(sanitize_settings_tab(Some("../evil")), None);
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    /// 构造用于发件通道测试的账号行
+    fn smtp_account(auth_type: &str) -> MailAccountRow {
+        MailAccountRow {
+            id: "acc-1".to_string(),
+            provider: "enterprise".to_string(),
+            protocol: "imap".to_string(),
+            label: "企业邮箱".to_string(),
+            email: "me@example.com".to_string(),
+            username: "me@example.com".to_string(),
+            imap_host: "mail.example.com".to_string(),
+            imap_port: 993,
+            tls_mode: "ssl".to_string(),
+            auth_type: auth_type.to_string(),
+            webmail_url: String::new(),
+            color: "#0f766e".to_string(),
+            enabled: true,
+            last_sync_at: None,
+            last_error: None,
+            sort_order: 0,
+        }
+    }
+
+    #[test]
+    fn smtp_channel_derives_target_and_credential_from_settings() {
+        let account = smtp_account("password");
+        let credentials = MailCredentials {
+            password: Some("placeholder-secret".to_string()),
+            ..Default::default()
+        };
+        let settings = MailChannelSettings {
+            account_id: "acc-1".to_string(),
+            smtp_host: "smtp.example.com".to_string(),
+            smtp_port: 587,
+            smtp_tls_mode: "starttls".to_string(),
+            smtp_auth: "plain".to_string(),
+            ..Default::default()
+        };
+
+        let target = build_smtp_target(&settings);
+        assert_eq!(target.host, "smtp.example.com");
+        assert_eq!(target.port, 587);
+        assert_eq!(target.tls_mode, TlsMode::StartTls);
+
+        // 登录名为空时回退账号 username
+        match build_smtp_credential(&account, &settings, &credentials).unwrap() {
+            SmtpCredential::Plain { username, .. } => assert_eq!(username, "me@example.com"),
+            SmtpCredential::Ntlm(_) => panic!("plain 设置不应产出 NTLM 凭据"),
+        }
+
+        // 企业邮箱常用 `域\账号` 登录名，应走 NTLM
+        let ntlm_settings = MailChannelSettings {
+            smtp_auth: "ntlm".to_string(),
+            smtp_login: "CORP\\svc-mail".to_string(),
+            ..settings.clone()
+        };
+        assert!(matches!(
+            build_smtp_credential(&account, &ntlm_settings, &credentials).unwrap(),
+            SmtpCredential::Ntlm(_)
+        ));
+    }
+
+    #[test]
+    fn smtp_channel_rejects_missing_password_and_oauth_accounts() {
+        let account = smtp_account("password");
+        let settings = MailChannelSettings {
+            account_id: "acc-1".to_string(),
+            smtp_host: "smtp.example.com".to_string(),
+            smtp_port: 587,
+            smtp_tls_mode: "starttls".to_string(),
+            smtp_auth: "plain".to_string(),
+            ..Default::default()
+        };
+        // 缺密码：认证类错误，提示重新填写
+        let err =
+            build_smtp_credential(&account, &settings, &MailCredentials::default()).unwrap_err();
+        assert_eq!(err.kind, "auth");
+        // OAuth2 账号暂不支持 SMTP 发件
+        let oauth_account = smtp_account("oauth2");
+        let err = build_smtp_credential(
+            &oauth_account,
+            &settings,
+            &MailCredentials {
+                password: Some("placeholder-secret".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, "config");
+        assert!(err.message.contains("OAuth2"));
+    }
+
+    #[test]
+    fn mail_privacy_guard_blocks_drafts_and_contacts_when_locked() {
+        let (root, paths) = temp_paths("mail_privacy_guard");
+        let state = AppState::new(
+            paths.clone(),
+            root.join("bootstrap.json"),
+            NotesStore::open(&paths.notes_dir, &paths.db_file).unwrap(),
+            ClipboardDb::open(&paths.db_file).unwrap(),
+            MailDb::open(&paths.db_file).unwrap(),
+            VaultSession::open(&paths.vault_file, None),
+            HitRegionTracker::default(),
+            Vec::new(),
+        );
+        // PrivacySession 默认从锁定态开始
+        let err = ensure_mail_unlocked(&state, "读取通讯录").unwrap_err();
+        assert!(err.contains("邮件已锁定"));
+        assert!(err.contains("读取通讯录"));
+
+        {
+            let mut guard = state.privacy.lock().unwrap();
+            guard.unlock(PrivacyDomain::Mail, now_secs());
+        }
+        assert!(ensure_mail_unlocked(&state, "读取通讯录").is_ok());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn exchange_protocol_helpers_normalize_and_resolve_credentials() {
+        assert_eq!(
+            normalize_account_protocol(Some("exchange"), "enterprise"),
+            "exchange"
+        );
+        // 非企业服务商不会误启用 exchange 协议
+        assert_eq!(normalize_account_protocol(Some("exchange"), "qq"), "imap");
+        assert_eq!(normalize_account_protocol(None, "enterprise"), "imap");
+
+        let mut acc = smtp_account("ntlm");
+        acc.protocol = "exchange".to_string();
+        acc.imap_host = "https://mail.example.com/EWS/Exchange.asmx".to_string();
+        acc.imap_port = 443;
+        acc.tls_mode = "ssl_no_host".to_string();
+        acc.username = "CORP\\103955".to_string();
+        assert!(is_exchange_account(&acc));
+
+        let target = build_ews_target(&acc).unwrap();
+        assert_eq!(target.host, "mail.example.com");
+        assert_eq!(target.port, 443);
+        assert!(target.accept_invalid_hostnames);
+
+        let creds = MailCredentials {
+            password: Some("fake-exchange-pw".to_string()),
+            ..Default::default()
+        };
+        let auth = resolve_ews_auth(&acc, &creds).unwrap();
+        assert_eq!(auth.login, "CORP\\103955");
+        assert_eq!(auth.auth_type, "ntlm");
     }
 }

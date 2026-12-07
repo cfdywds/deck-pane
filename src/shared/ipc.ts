@@ -139,11 +139,14 @@ export interface QuickCommandResult {
 /** 邮箱服务商标识（第 1 期内置四类预设） */
 export type MailProviderId = "qq" | "163" | "enterprise" | "gmail";
 
-/** 邮箱 IMAP 加密方式 */
-export type MailTlsMode = "ssl" | "starttls";
+/** 邮箱协议类型（标准 IMAP/SMTP 或企业 Exchange EWS） */
+export type MailAccountProtocol = "imap" | "exchange";
 
-/** 邮箱登录方式（应用专用密码 / OAuth2） */
-export type MailAuthType = "password" | "oauth2";
+/** 邮箱 IMAP / Exchange 加密方式（`ssl_no_host` 表示 HTTPS 保留 CA 校验但忽略内网别名域名不匹配） */
+export type MailTlsMode = "ssl" | "starttls" | "ssl_no_host";
+
+/** 邮箱登录方式（应用专用密码 / OAuth2 / Exchange NTLM / HTTPS Basic） */
+export type MailAuthType = "password" | "oauth2" | "ntlm" | "basic";
 
 /**
  * 脱敏邮箱账号摘要：仅含非敏感元数据，严禁携带密码、授权码或 Token 明文
@@ -151,6 +154,7 @@ export type MailAuthType = "password" | "oauth2";
 export interface MailAccountSummary {
   id: string;
   provider: MailProviderId;
+  protocol?: MailAccountProtocol;
   label: string;
   email: string;
   username: string;
@@ -205,6 +209,7 @@ export interface MailMessageDetail {
 export interface MailAccountInput {
   id?: string | null;
   provider: string;
+  protocol?: MailAccountProtocol;
   label: string;
   email: string;
   username?: string | null;
@@ -229,6 +234,7 @@ export interface GmailOAuthResult {
 /** 未保存账号的连接测试入参（授权码仅用于本次测试，不落盘、不回传） */
 export interface MailConnectionDraft {
   provider: string;
+  protocol?: MailAccountProtocol;
   email: string;
   username?: string | null;
   imapHost?: string | null;
@@ -693,6 +699,7 @@ export function upsertMailAccount(
   return safeInvoke("upsert_mail_account", { input }, () => ({
     id: input.id ?? `mail-${Date.now()}`,
     provider: input.provider as MailProviderId,
+    protocol: input.protocol ?? "imap",
     label: input.label,
     email: input.email,
     username: input.username ?? input.email,
@@ -991,6 +998,13 @@ export interface SendAttachmentInput {
   dataBase64: string;
 }
 
+/** 正文内嵌图片输入（`cid:` 引用） */
+export interface SendInlineImageInput {
+  contentId: string;
+  mime: string;
+  dataBase64: string;
+}
+
 /** 发件请求 */
 export interface SendMailRequest {
   accountId: string;
@@ -1001,6 +1015,10 @@ export interface SendMailRequest {
   bodyHtml?: string;
   bodyText?: string;
   attachments?: SendAttachmentInput[];
+  /** 正文内嵌图片（粘贴/插入到正文） */
+  inlineImages?: SendInlineImageInput[];
+  /** 重试时复用同一 Message-ID，避免重复投递 */
+  messageId?: string | null;
   draftId?: string | null;
 }
 
@@ -1051,7 +1069,7 @@ export interface MailContact {
   phone: string;
   mobile: string;
   office: string;
-  source: "ldap" | "history" | "manual";
+  source: "ldap" | "history" | "manual" | "ews" | "ews_gal";
 }
 
 /** 通讯录同步结果 */
@@ -1185,6 +1203,14 @@ export function syncContacts(accountId: string): Promise<ContactSyncSummary> {
 /** 读取通讯录（前端做拼音检索） */
 export function queryContacts(accountId: string): Promise<MailContact[]> {
   return safeInvoke("query_contacts", { accountId }, () => []);
+}
+
+/** 按关键词实时查询 Exchange GAL 全局地址簿并缓存进本地通讯录 */
+export function resolveExchangeContacts(
+  accountId: string,
+  query: string,
+): Promise<MailContact[]> {
+  return safeInvoke("resolve_exchange_contacts", { accountId, query }, () => []);
 }
 
 /** 监听通讯录同步事件 */

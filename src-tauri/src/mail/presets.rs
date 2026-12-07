@@ -15,7 +15,7 @@ pub const MAX_FETCH_LIMIT: u32 = 50;
 pub const CLIENT_ID_NAME: &str = "Deck Pane";
 
 /// 客户端标识版本（与 Cargo 包版本保持一致）
-pub const CLIENT_ID_VERSION: &str = "0.1.3";
+pub const CLIENT_ID_VERSION: &str = "0.1.4";
 
 /// IMAP 连接加密方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +75,14 @@ pub struct ProviderPreset {
     pub supports_oauth: bool,
     /// 是否支持 SASL PLAIN 认证（163 只广告 AUTH=XOAUTH2，不可用 LOGIN 失败后的 PLAIN 兜底）
     pub supports_plain_auth: bool,
+    /// 默认 SMTP 主机（留空表示需用户填写，或该服务商暂不支持客户端发件）
+    pub smtp_host: &'static str,
+    /// 默认 SMTP 端口（465 隐式 TLS，587 STARTTLS）
+    pub smtp_port: u16,
+    /// 默认 SMTP 加密方式
+    pub smtp_tls_mode: TlsMode,
+    /// SMTP 认证方式（`plain` 授权码 / `ntlm` 域账号）
+    pub smtp_auth: &'static str,
 }
 
 /// 返回全部内置服务商预设（顺序即前端下拉展示顺序）
@@ -88,6 +96,10 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             tls_mode: TlsMode::Ssl,
             webmail_url: "https://mail.qq.com",
             color_hex: "#12b7f5",
+            smtp_host: "smtp.qq.com",
+            smtp_port: 465,
+            smtp_tls_mode: TlsMode::Ssl,
+            smtp_auth: "plain",
             send_imap_id: true,
             supports_oauth: false,
             supports_plain_auth: true,
@@ -100,6 +112,10 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             tls_mode: TlsMode::Ssl,
             webmail_url: "https://mail.163.com",
             color_hex: "#d9271d",
+            smtp_host: "smtp.163.com",
+            smtp_port: 465,
+            smtp_tls_mode: TlsMode::Ssl,
+            smtp_auth: "plain",
             // 网易要求客户端在登录后立即声明身份，否则 SELECT 会被拒绝（Unsafe Login）
             send_imap_id: true,
             supports_oauth: false,
@@ -114,6 +130,11 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             tls_mode: TlsMode::Ssl,
             webmail_url: "",
             color_hex: "#0f766e",
+            // 企业邮箱通常只开放 587 STARTTLS + NTLM，主机需现场填写
+            smtp_host: "",
+            smtp_port: 587,
+            smtp_tls_mode: TlsMode::StartTls,
+            smtp_auth: "ntlm",
             send_imap_id: false,
             supports_oauth: false,
             supports_plain_auth: true,
@@ -126,6 +147,10 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             tls_mode: TlsMode::Ssl,
             webmail_url: "https://mail.google.com",
             color_hex: "#ea4335",
+            smtp_host: "smtp.gmail.com",
+            smtp_port: 465,
+            smtp_tls_mode: TlsMode::Ssl,
+            smtp_auth: "plain",
             send_imap_id: false,
             // 同时支持应用专用密码 LOGIN 与 OAuth2 XOAUTH2
             supports_oauth: true,

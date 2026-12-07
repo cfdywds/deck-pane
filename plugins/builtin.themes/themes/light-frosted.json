@@ -5,4 +5,15 @@
   "--td-text-primary": "#0f172a",
   "--td-text-muted": "#475569",
   "--td-item-bg": "rgba(255, 255, 255, 0.56)",
-  "--td-accent": "#2563eb","--td-scrim-rgb":"15 23 42","--td-scrim-base-alpha":"0.1"}
+  "--td-accent": "#2563eb",
+  "--td-avatar-1": "#4f7cf0",
+  "--td-avatar-2": "#d98a3d",
+  "--td-avatar-3": "#2f8d83",
+  "--td-avatar-4": "#8b5cf6",
+  "--td-avatar-5": "#db2777",
+  "--td-avatar-6": "#64748b",
+  "--td-danger": "#e11d48",
+  "--td-success": "#0f766e",
+  "--td-scrim-rgb": "15 23 42",
+  "--td-scrim-base-alpha": "0.1"
+}

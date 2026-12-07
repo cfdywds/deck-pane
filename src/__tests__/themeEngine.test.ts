@@ -88,6 +88,24 @@ describe("resolveThemeDefaultOpacity", () => {
     expect(resolveThemeDefaultOpacity(byId.get("adaptive-clear")!)).toBe(0.34);
     expect(resolveThemeDefaultOpacity(byId.get("soft-mica")!)).toBe(0.72);
   });
+
+  it("内置三套主题均完整提供头像令牌与语义色令牌", () => {
+    const required = [
+      "--td-avatar-1",
+      "--td-avatar-2",
+      "--td-avatar-3",
+      "--td-avatar-4",
+      "--td-avatar-5",
+      "--td-avatar-6",
+      "--td-danger",
+      "--td-success",
+    ];
+    for (const theme of BUILTIN_FALLBACK_THEMES) {
+      for (const token of required) {
+        expect(theme.tokens[token], `${theme.id} 缺少 ${token}`).toBeTruthy();
+      }
+    }
+  });
 });
 
 describe("applyThemeTokens", () => {

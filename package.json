@@ -1,7 +1,7 @@
 {
   "name": "deck-pane",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.1.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,14 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
+    "@tiptap/extension-image": "^3.35.1",
+    "@tiptap/extension-link": "^3.35.1",
+    "@tiptap/extension-placeholder": "^3.35.1",
+    "@tiptap/extension-underline": "^3.35.1",
+    "@tiptap/react": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
     "lucide-react": "^0.468.0",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

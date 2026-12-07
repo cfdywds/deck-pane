@@ -16,6 +16,15 @@
   --td-item-bg: rgb(255 255 255 / 0.56);
   --td-card-border: rgb(255 255 255 / 0.78);
   --td-modal-alpha: 0.92;
+  /* 头像与语义色兜底：主题引擎会按主题覆盖，组件内禁止写死颜色 */
+  --td-avatar-1: #4f7cf0;
+  --td-avatar-2: #d98a3d;
+  --td-avatar-3: #2f8d83;
+  --td-avatar-4: #8b5cf6;
+  --td-avatar-5: #db2777;
+  --td-avatar-6: #64748b;
+  --td-danger: #e11d48;
+  --td-success: #0f766e;
 }
 
 /* 卡片外壳：与 --td-card-bg 保持一致的绝对不透明度 */
@@ -164,4 +173,18 @@
 :root[data-td-scheme="light"] input[type="time"],
 :root[data-td-scheme="light"] input[type="datetime-local"] {
   color-scheme: light;
+}
+
+/* 语义色工具类：错误面、成功面与危险徽标，颜色全部来自主题令牌 */
+.td-error-surface {
+  background-color: color-mix(in srgb, var(--td-danger) 14%, transparent);
+  color: var(--td-danger);
+}
+.td-success-surface {
+  background-color: color-mix(in srgb, var(--td-success) 14%, transparent);
+  color: var(--td-success);
+}
+.td-danger-badge {
+  background-color: var(--td-danger);
+  color: #fff;
 }

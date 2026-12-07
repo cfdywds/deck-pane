@@ -3,6 +3,7 @@ import { describe } from "vitest";
 import { expect } from "vitest";
 import { it } from "vitest";
 import { autoAlignDesktopCards } from "../shared/layoutEngine";
+import { desktopRectsOverlap } from "../shared/layoutEngine";
 import { findEmptyDesktopSlot } from "../shared/layoutEngine";
 import { removeCardWithoutReflow } from "../shared/layoutEngine";
 import { reorderDrawerCards } from "../shared/layoutEngine";
@@ -131,5 +132,26 @@ describe("layoutEngine", () => {
     const slotY = Math.round(slot.yPct * vp.height);
     expect(slotX).toBeGreaterThanOrEqual(914);
     expect(slotY).toBeGreaterThan(640);
+  });
+
+  it("respects SlotBounds on page 2 without falling back into fixed left pane", () => {
+    const vp = { width: 1920, height: 1080 };
+    const organizer = makeCard("org", 0.02, 0.02, 0);
+    // 第 2 页（右栏起点 960，页宽 960 -> 全局 x=[1920, 2880]）放一张已有卡片
+    const page2Existing: CardInstance = {
+      ...makeCard("sys", 1.0, 0.02, 1),
+      desktopLayout: { xPct: 1.0, yPct: 0.02, width: 320, height: 240 },
+    };
+
+    const slot = findEmptyDesktopSlot(
+      [organizer, page2Existing],
+      { width: 320, height: 240 },
+      vp,
+      { minX: 1936, maxRight: 2880 },
+    );
+    const slotX = Math.round(slot.xPct * vp.width);
+    expect(slotX).toBeGreaterThanOrEqual(1936);
+    expect(slotX + 320).toBeLessThanOrEqual(2880);
+    expect(desktopRectsOverlap(slot, page2Existing.desktopLayout, vp)).toBe(false);
   });
 });

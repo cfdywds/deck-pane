@@ -6,6 +6,7 @@ use crate::mail::presets::TlsMode;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use imap::types::Flag;
+use imap::types::NameAttribute;
 use imap::Authenticator;
 use imap::Client;
 use imap::Session;
@@ -34,7 +35,7 @@ const IO_TIMEOUT_SECS: u64 = 60;
 const FETCH_BATCH_SIZE: usize = 8;
 
 /// 列表摘要最大字符数
-const SNIPPET_MAX_CHARS: usize = 140;
+pub(crate) const SNIPPET_MAX_CHARS: usize = 140;
 
 /// 单封邮件正文缓存最大字符数（避免 SQLite 膨胀）
 const BODY_MAX_CHARS: usize = 400_000;
@@ -43,10 +44,10 @@ const BODY_MAX_CHARS: usize = 400_000;
 const HTML_MAX_CHARS: usize = 3_000_000;
 
 /// 单张内嵌图片原始字节上限
-const INLINE_IMAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const INLINE_IMAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// 单封邮件内嵌图片原始字节总预算（避免正文缓存与渲染内存膨胀）
-const INLINE_IMAGE_TOTAL_BYTES: usize = 3 * 1024 * 1024;
+pub(crate) const INLINE_IMAGE_TOTAL_BYTES: usize = 3 * 1024 * 1024;
 
 /// 邮件列表摘要缺失时的占位主题
 const EMPTY_SUBJECT: &str = "(无主题)";
@@ -234,9 +235,17 @@ type MailSession = Session<TlsStream<TcpStream>>;
 /// 该掩码在 Windows 11 上会让 SChannel 直接以 SEC_E_ALGORITHM_MISMATCH 拒绝协商；
 /// 同时企业内网仍在运行的 Exchange 2010 等服务端只支持 TLS 1.0，因此排除 SSLv3
 /// 并保留 TLS 1.0~1.3，既修掉默认掩码缺陷又能连上旧版企业邮箱。
-fn build_tls_connector() -> Result<TlsConnector, String> {
+pub(crate) fn build_tls_connector() -> Result<TlsConnector, String> {
+    build_tls_connector_with_options(false)
+}
+
+/// 按需放开「证书域名与主机名匹配」校验（保留 CA 链与有效期校验，兼容企业内网别名主机）
+pub(crate) fn build_tls_connector_with_options(
+    accept_invalid_hostnames: bool,
+) -> Result<TlsConnector, String> {
     TlsConnector::builder()
         .min_protocol_version(Some(min_tls_protocol()))
+        .danger_accept_invalid_hostnames(accept_invalid_hostnames)
         .build()
         .map_err(|err| format!("初始化系统 TLS 失败: {err}"))
 }
@@ -411,6 +420,39 @@ pub fn store_seen(
     run_with_auth(target, auth, &|session| {
         store_seen_in_session(session, uid, seen)
     })
+}
+
+/// 把已发出的原始邮件追加到服务器「已发送」文件夹，返回实际使用的文件夹名
+pub fn append_to_sent(target: &ImapTarget, auth: &ImapAuth, raw: &[u8]) -> Result<String, String> {
+    run_with_auth(target, auth, &|session| {
+        let folder = resolve_sent_folder(session)?;
+        session
+            .append_with_flags(&folder, raw, &[Flag::Seen])
+            .map_err(|err| format!("写入「已发送」失败（{folder}）: {err}"))?;
+        Ok(folder)
+    })
+}
+
+/// 优先按 `\Sent` 特殊用途标记识别文件夹，其次按名称兜底
+fn resolve_sent_folder(session: &mut MailSession) -> Result<String, String> {
+    let names = session
+        .list(Some(""), Some("*"))
+        .map_err(|err| format!("列出邮箱文件夹失败: {err}"))?;
+    let by_attribute = names.iter().find(|name| {
+        name.attributes()
+            .iter()
+            .any(|attribute| matches!(attribute, NameAttribute::Custom(value) if value.eq_ignore_ascii_case("\\Sent")))
+    });
+    by_attribute
+        .or_else(|| names.iter().find(|name| is_sent_folder_name(name.name())))
+        .map(|name| name.name().to_string())
+        .ok_or_else(|| "未能识别「已发送」文件夹，可先在网页端确认文件夹名称".to_string())
+}
+
+/// 文件夹名兜底匹配（部分 Exchange 不返回 `\Sent` 标记）
+fn is_sent_folder_name(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    lowered.contains("sent") || name.contains("已发送")
 }
 
 /// 在已登录会话中按 UID 倒序拉取最近若干封邮件（分批拉取控制内存）
@@ -602,14 +644,19 @@ fn inline_cid_images(html: &str, message: &Message<'_>) -> String {
         return html.to_string();
     }
 
+    replace_cid_urls(html, &replacements)
+}
+
+/// 将 HTML 中的 `cid:` 引用批量替换为 `data:` URL（IMAP 与 Exchange EWS 共用）
+pub(crate) fn replace_cid_urls(html: &str, replacements: &[(String, String)]) -> String {
     let mut output = html.to_string();
     for (content_id, data_url) in replacements {
-        output = output.replace(&format!("cid:{content_id}"), &data_url);
-        output = output.replace(&format!("cid:<{content_id}>"), &data_url);
+        output = output.replace(&format!("cid:{content_id}"), data_url);
+        output = output.replace(&format!("cid:<{content_id}>"), data_url);
         // 少数客户端会把 Content-ID 中的 @ 做百分号编码
         let encoded = content_id.replace('@', "%40");
-        if encoded != content_id {
-            output = output.replace(&format!("cid:{encoded}"), &data_url);
+        if encoded != *content_id {
+            output = output.replace(&format!("cid:{encoded}"), data_url);
         }
     }
     output
@@ -647,7 +694,7 @@ fn build_snippet(message: &Message<'_>) -> String {
 }
 
 /// 将 HTML 片段粗粒度剥离为纯文本（仅用于列表摘要，不参与正文渲染）
-fn strip_html_tags(html: &str) -> String {
+pub(crate) fn strip_html_tags(html: &str) -> String {
     let mut output = String::with_capacity(html.len());
     let mut inside_tag = false;
     for ch in html.chars() {
@@ -670,12 +717,12 @@ fn strip_html_tags(html: &str) -> String {
 }
 
 /// 压缩空白字符为单空格（摘要与标题展示前统一整形）
-fn normalize_whitespace(value: &str) -> String {
+pub(crate) fn normalize_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
 /// 按字符数截断（避免按字节截断破坏中文）
-fn truncate_chars(value: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(value: &str, max_chars: usize) -> String {
     if value.chars().count() <= max_chars {
         return value.to_string();
     }

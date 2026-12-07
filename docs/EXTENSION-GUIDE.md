@@ -153,7 +153,7 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 ## 7. 样式规范
 
-- **只用设计令牌**：`--td-card-bg`、`--td-item-bg`、`--td-card-border`、`--td-text-primary`、`--td-text-muted`、`--td-accent`、`--td-card-radius`。禁止写死颜色。
+- **只用设计令牌**：`--td-card-bg`、`--td-item-bg`、`--td-card-border`、`--td-text-primary`、`--td-text-muted`、`--td-accent`、`--td-card-radius`，以及头像/语义色 `--td-avatar-1`…`--td-avatar-6`、`--td-danger`、`--td-success`。禁止写死颜色。
 - **禁止** `backdrop-blur-xl` / `backdrop-blur-2xl`：桌面透明画布与抽屉上的离屏模糊会显著抬高 GPU 内存。
 - **禁止**大图铺底与无限滚动：卡片默认尺寸有限，超出应内部滚动。
 - 开关与复选框复用宿主样式约定（`.td-switch` / `.td-checkbox` 的视觉语言），保持观感一致。

@@ -17,8 +17,6 @@ import { TodoSourcesProvider } from "../shared/todoSources";
 
 import { CardLayerProvider } from "../shared/cardLayer";
 
-import { splitterSnap } from "../shared/pagination";
-
 import {
 
   isTauriRuntime,
@@ -507,7 +505,7 @@ export function DesktopApp() {
 
       const left = card.desktopLayout.xPct * viewportWidth;
 
-      const index = left < paneLeftPx ? 0 : Math.floor((left - paneLeftPx) / width);
+      const index = left < paneLeftPx - 0.5 ? 0 : Math.floor((left - paneLeftPx + 0.5) / width);
 
       return Math.max(max, index);
 
@@ -527,13 +525,13 @@ export function DesktopApp() {
 
     const left = card.desktopLayout.xPct * viewportWidth;
 
-    if (left < paneLeftPx) {
+    if (left < paneLeftPx - 0.5) {
 
       return 0;
 
     }
 
-    return Math.floor((left - paneLeftPx) / paneWidthPx);
+    return Math.max(0, Math.floor((left - paneLeftPx + 0.5) / paneWidthPx));
 
   };
 
@@ -541,13 +539,13 @@ export function DesktopApp() {
 
     const left = card.desktopLayout.xPct * viewportWidth;
 
-    if (left < paneLeftPx) {
+    if (left < paneLeftPx - 0.5) {
 
       return 0;
 
     }
 
-    return left - paneLeftPx - pageIndexOf(card) * paneWidthPx;
+    return Math.max(0, left - paneLeftPx - pageIndexOf(card) * paneWidthPx);
 
   };
 
@@ -596,97 +594,67 @@ export function DesktopApp() {
 
 
 
-  // 拖拽落点夹取：卡片不得进入左栏固定区，中心点压在页缝时向原侧推开
-
+  // 拖拽落点夹取：卡片在当前页右栏屏幕坐标内自由拖动（不会侵入左栏），再映射回该页的全局坐标
   const handlePagedUpdateLayout = useCallback(
-
     (cardId: string, layout: DesktopRect, persist: boolean) => {
-
       if (!organizerCard || cardId === organizerCard.id) {
-
         handleUpdateLayout(cardId, layout, persist);
-
         return;
-
       }
 
       const source = cards.find((card) => card.id === cardId);
-
-      // 仅拖拽时做骑缝吸附；缩放手柄改变的是尺寸，吸附会让卡片横向跳动
-
       const resizing =
-
         source !== undefined &&
-
         (source.desktopLayout.width !== layout.width ||
-
           source.desktopLayout.height !== layout.height);
 
-      const centerX = layout.xPct * viewportWidth + layout.width / 2;
+      // CardShell 传入的是屏幕坐标（paneLeftPx + inPageX），必须先在当前页屏幕区间内夹取，再偏移回全局页坐标
+      const screenX = layout.xPct * viewportWidth;
+      const minScreenX = paneLeftPx;
+      const maxScreenX = Math.max(
+        paneLeftPx,
+        paneLeftPx + pageWidthPx - layout.width - 8,
+      );
+      const clampedScreenX = Math.min(Math.max(screenX, minScreenX), maxScreenX);
 
-      const snappedCenter = resizing
-
-        ? centerX
-
-        : splitterSnap(centerX, pageWidthPx);
-
-      const pageStart = paneLeftPx + currentPage * pageWidthPx;
-  const pageEnd = pageStart + pageWidthPx;
-  const desiredX = snappedCenter - layout.width / 2;
-  // 卡片夹在当前页范围内：不会跑到别的页，更不会叠进左栏
-  const nextX = Math.min(
-    Math.max(desiredX, pageStart),
-    Math.max(pageStart, pageEnd - layout.width - 8),
-  );
-  // 拖到本页右边界松手：把这页的卡片移到下一页
-  if (persist && desiredX + layout.width > pageEnd - 48 && currentPage + 1 < pagedLayout.pageCount) {
-    setPage(currentPage + 1);
-  }
-
-      const nextXPct = Number((nextX / viewportWidth).toFixed(4));
-
-      // 松手后视图跟到卡片所在页：拖到右边松手即“落在第 2 页”（拖拽中不切页，避免容器平移把卡片从光标下带走）
-
-      if (persist && pageWidthPx > 0) {
-
-        const targetPage = Math.floor((nextX + layout.width / 2) / pageWidthPx);
-
-        if (targetPage >= 0 && targetPage !== currentPage && targetPage < 8) {
-
-          setPage(targetPage);
-
-        }
-
+      let targetPage = currentPage;
+      let globalX = currentPage * pageWidthPx + clampedScreenX;
+      if (
+        persist &&
+        !resizing &&
+        screenX + layout.width > paneLeftPx + pageWidthPx + 32 &&
+        currentPage + 1 < pagedLayout.pageCount
+      ) {
+        targetPage = currentPage + 1;
+        globalX = paneLeftPx + targetPage * pageWidthPx + 16;
+        setPage(targetPage);
       }
 
-      if (nextXPct === layout.xPct) {
+      // 避免 xPct 保留 4 位小数向零舍入导致落回上一页边界
+      const minGlobalX = paneLeftPx + targetPage * pageWidthPx;
+      globalX = Math.max(minGlobalX, globalX);
+      let nextXPct = Number((globalX / viewportWidth).toFixed(4));
+      if (nextXPct * viewportWidth < minGlobalX - 0.25) {
+        nextXPct = Number((Math.ceil((minGlobalX / viewportWidth) * 10000) / 10000).toFixed(4));
+      }
 
+      if (nextXPct === layout.xPct && targetPage === 0) {
         handleUpdateLayout(cardId, layout, persist);
-
         return;
-
       }
 
       handleUpdateLayout(cardId, { ...layout, xPct: nextXPct }, persist);
-
     },
-
     [
-
       cards,
-
+      currentPage,
       handleUpdateLayout,
-
       organizerCard,
-
+      pagedLayout.pageCount,
       paneLeftPx,
-
       pageWidthPx,
-
       viewportWidth,
-
     ],
-
   );
 
 
@@ -1019,7 +987,7 @@ export function DesktopApp() {
 
         const centerX = target.desktopLayout.xPct * window.innerWidth + target.desktopLayout.width / 2;
 
-        const targetPage = Math.floor(centerX / Math.max(1, pageWidthPx));
+        const targetPage = Math.floor(Math.max(0, centerX - paneLeftPx) / Math.max(1, pageWidthPx));
 
         if (targetPage > 0) {
 
@@ -1043,35 +1011,19 @@ export function DesktopApp() {
 
 
 
-  // 新建卡片落在当前页：先记账，等新卡片进 state 后把它的坐标挪到本页
-  const pendingCreatePageRef = useRef<number | null>(null);
+  // 新建卡片直接按当前页右栏区间寻找不重叠空位落库，避免先闪在左栏或叠在已有卡片上
   const handleCreateCardOnPage = useCallback(
     (draft: Parameters<typeof handleCreateCard>[0]) => {
-      pendingCreatePageRef.current = currentPage;
-      handleCreateCard(draft);
+      const bounds = organizerCard
+        ? {
+            minX: paneLeftPx + currentPage * pageWidthPx + 16,
+            maxRight: paneLeftPx + (currentPage + 1) * pageWidthPx,
+          }
+        : undefined;
+      handleCreateCard(draft, bounds);
     },
-    [currentPage, handleCreateCard],
+    [currentPage, handleCreateCard, organizerCard, pageWidthPx, paneLeftPx],
   );
-  useEffect(() => {
-    const pendingPage = pendingCreatePageRef.current;
-    if (pendingPage === null) {
-      return;
-    }
-    pendingCreatePageRef.current = null;
-    if (pendingPage === 0) {
-      return;
-    }
-    const newest = cards[cards.length - 1];
-    if (!newest) {
-      return;
-    }
-    const targetX = paneLeftPx + pendingPage * pageWidthPx + 96;
-    handleUpdateLayout(
-      newest.id,
-      { ...newest.desktopLayout, xPct: Number((targetX / viewportWidth).toFixed(4)) },
-      true,
-    );
-  }, [cards, handleUpdateLayout, paneLeftPx, pageWidthPx, viewportWidth]);
 
   const renderDesktopCard = (card: CardInstance) => (
 

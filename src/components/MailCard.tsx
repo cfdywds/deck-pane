@@ -1,12 +1,17 @@
-// 邮箱卡片（第 1 期）：多账号 IMAP 未读聚合、分组/混排双模式、只读正文阅读与账户管理
+// 邮箱卡片（第 2 期）：多账号 IMAP 收件、SMTP 发件、本地草稿与通讯录补全
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ExternalLink, Mail, MailOpen, PenLine, RefreshCw, Reply, Settings } from "lucide-react";
 import {
   deleteMailAccount,
+  deleteMailDraft,
   emptyMailOverview,
+  listenContactsUpdated,
   listenDrawerShown,
   listenMailUpdated,
+  listMailDrafts,
   normalizeMailFetchLimit,
   openExternalUrl,
+  queryContacts,
   queryMailOverview,
   readMailDetail,
   setMailSeen,
@@ -17,19 +22,28 @@ import {
 } from "../shared/ipc";
 import type {
   MailAccountInput,
+  MailAccountProtocol,
   MailAccountSummary,
   MailAuthType,
   MailConnectionDraft,
+  MailDraft,
   MailMessageDetail,
   MailMessageHeader,
   MailOverview,
   MailProviderId,
   MailTlsMode,
+  SendMailOutcome,
 } from "../shared/ipc";
 import type { CardInstance, DesktopRect } from "../shared/types";
+import { indexContacts } from "../shared/mailContacts";
+import type { IndexedContact } from "../shared/mailContacts";
 import { CardShell } from "./CardShell";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
+import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
+import { ContactAvatar } from "./mail/Avatar";
+import { ComposeModal } from "./mail/ComposeModal";
+import { ContactsPanel } from "./mail/ContactsPanel";
 
 /* ========================= 常量与预设 ========================= */
 
@@ -37,7 +51,7 @@ import { usePrivacyLock } from "../shared/usePrivacyLock";
 type MailAccountsLayout = "grouped" | "mixed";
 
 /** 卡片配置弹窗页签 */
-type MailSettingsTab = "accounts" | "card";
+type MailSettingsTab = "accounts" | "card" | "contacts";
 
 /** 自动同步频率默认值（分钟，0 表示仅手动） */
 const DEFAULT_AUTO_SYNC_MINUTES = 5;
@@ -108,8 +122,10 @@ interface MailCardConfig {
 interface MailFormDraft {
   editingId: string | null;
   provider: MailProviderId;
+  protocol: MailAccountProtocol;
   label: string;
   email: string;
+  username: string;
   imapHost: string;
   imapPort: number;
   tlsMode: MailTlsMode;
@@ -135,7 +151,7 @@ interface MailDetailState {
 
 /** 输入框与按钮的统一样式（沿用既有主题变量，不引入毛玻璃重特效） */
 const INPUT_CLASS =
-  "w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-slate-900 outline-none";
+  "w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none";
 const HEADER_BUTTON_CLASS =
   "h-6 min-w-6 px-1.5 rounded-lg flex items-center justify-center text-[10px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)] disabled:opacity-60";
 const SMALL_BUTTON_CLASS =
@@ -330,7 +346,30 @@ function normalizeDetail(
 
 /** 只提取后端 Error.message 文本，严禁打印到 console 或回显凭据 */
 function errorText(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim()) {
+    return err;
+  }
+  if (err && typeof err === "object" && "message" in err) {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) {
+      return message;
+    }
+  }
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/** 拆解 `名字 <地址>` 形式的发件人，供头像与两行列表使用 */
+function splitSender(raw: string): { name: string; email: string } {
+  const trimmed = (raw ?? "").trim();
+  const matched = trimmed.match(/^"?([^"<]*)"?\s*<([^>]+)>\s*$/);
+  if (matched) {
+    const name = matched[1].trim() || matched[2];
+    return { name, email: matched[2].trim() };
+  }
+  if (trimmed.includes("@")) {
+    return { name: trimmed, email: trimmed };
+  }
+  return { name: trimmed || "(未知发件人)", email: `${trimmed || "unknown"}@local` };
 }
 
 /** 读取卡片配置（缺省值：每账号 25 封、按账号分组、5 分钟自动同步） */
@@ -355,17 +394,23 @@ function inferWebmailFromEmail(email: string): string {
 }
 
 /** 新建账户表单默认值 */
-function createMailFormDraft(provider: MailProviderId): MailFormDraft {
+function createMailFormDraft(
+  provider: MailProviderId,
+  protocol: MailAccountProtocol = "imap",
+): MailFormDraft {
   const preset = PROVIDER_PRESETS[provider];
+  const resolvedProtocol = provider === "enterprise" ? protocol : "imap";
   return {
     editingId: null,
     provider,
+    protocol: resolvedProtocol,
     label: "",
     email: "",
+    username: "",
     imapHost: preset.host,
-    imapPort: preset.port,
-    tlsMode: preset.tlsMode,
-    authType: "password",
+    imapPort: resolvedProtocol === "exchange" ? 443 : preset.port,
+    tlsMode: resolvedProtocol === "exchange" ? "ssl" : preset.tlsMode,
+    authType: resolvedProtocol === "exchange" ? "ntlm" : "password",
     webmailUrl: preset.webmailUrl,
     color: preset.color,
     enabled: true,
@@ -377,11 +422,15 @@ function createMailFormDraft(provider: MailProviderId): MailFormDraft {
 
 /** 由已保存账号回填表单（后端不会返回任何凭据，敏感字段一律留空） */
 function draftFromAccount(account: MailAccountSummary): MailFormDraft {
+  const protocol: MailAccountProtocol =
+    account.provider === "enterprise" && account.protocol === "exchange" ? "exchange" : "imap";
   return {
     editingId: account.id,
     provider: account.provider,
+    protocol,
     label: account.label,
     email: account.email,
+    username: account.username,
     imapHost: account.imapHost,
     imapPort: account.imapPort,
     tlsMode: account.tlsMode,
@@ -485,6 +534,17 @@ export function MailCard({
   const [testBusy, setTestBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+
+  /* ---------- 写信与通讯录状态 ---------- */
+  // 写信弹窗：草稿为空表示新建，非空表示从草稿继续编辑
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composeDraft, setComposeDraft] = useState<MailDraft | null>(null);
+  // 通讯录索引（前端做拼音检索）
+  const [contacts, setContacts] = useState<IndexedContact[]>([]);
+  // 发件成功后的轻提示
+  const [sendTip, setSendTip] = useState<string | null>(null);
+  // 本地草稿列表（在设置弹窗里续写或丢弃）
+  const [drafts, setDrafts] = useState<MailDraft[]>([]);
 
   // 本地配置镜像：连续修改配置时以最新镜像叠加，避免父级回写延迟导致后一次覆盖前一次
   const [localConfig, setLocalConfig] = useState<MailCardConfig>(() =>
@@ -613,6 +673,118 @@ export function MailCard({
       cleanups.forEach((unlisten) => unlisten());
     };
   }, []);
+
+  /* ---------- 通讯录：按当前账号拉取并订阅同步事件（锁定时不落入前端内存） ---------- */
+  const contactsAccountId = selectedAccountId ?? overview.accounts[0]?.id ?? null;
+  useEffect(() => {
+    let active = true;
+    if (privacy.locked || !contactsAccountId) {
+      setContacts([]);
+      return undefined;
+    }
+    const loadContacts = async () => {
+      if (!contactsAccountId) {
+        setContacts([]);
+        return;
+      }
+      try {
+        const list = await queryContacts(contactsAccountId);
+        if (active) {
+          setContacts(indexContacts(list));
+        }
+      } catch {
+        if (active) {
+          setContacts([]);
+        }
+      }
+    };
+    void loadContacts();
+    let unlisten: (() => void) | undefined;
+    void listenContactsUpdated(() => void loadContacts())
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 环境（测试 / 浏览器预览）忽略订阅失败
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [contactsAccountId, privacy.locked]);
+
+  /* ---------- 本地草稿（锁定时拒绝加载并清空内存，随 mail-updated 同步刷新） ---------- */
+  const reloadDrafts = useCallback(async () => {
+    if (privacy.locked) {
+      setDrafts([]);
+      return;
+    }
+    try {
+      setDrafts(await listMailDrafts(null));
+    } catch {
+      setDrafts([]);
+    }
+  }, [privacy.locked]);
+
+  const reloadDraftsRef = useRef(reloadDrafts);
+  reloadDraftsRef.current = reloadDrafts;
+
+  useEffect(() => {
+    if (privacy.locked) {
+      setDrafts([]);
+      return;
+    }
+    if (settingsOpen) {
+      void reloadDrafts();
+    }
+  }, [settingsOpen, privacy.locked, reloadDrafts]);
+
+  useEffect(() => {
+    if (!settingsOpen || privacy.locked) {
+      return undefined;
+    }
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenMailUpdated(() => {
+      if (active) {
+        void reloadDraftsRef.current();
+      }
+    })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [settingsOpen, privacy.locked]);
+
+  /* ---------- 发送成功后的收尾 ---------- */
+  const handleSent = useCallback(
+    (outcome: SendMailOutcome) => {
+      setComposeOpen(false);
+      setComposeDraft(null);
+      setSendTip(
+        outcome.warning
+          ? `已发送给 ${outcome.accepted.length} 位收件人；${outcome.warning}`
+          : `已发送给 ${outcome.accepted.length} 位收件人${
+              outcome.savedToSent ? "，已存入已发送" : ""
+            }`,
+      );
+      void refreshRef.current();
+      void reloadDrafts();
+    },
+    [reloadDrafts],
+  );
 
   /* ---------- 派生数据 ---------- */
   const accountsById = useMemo(() => {
@@ -763,6 +935,21 @@ export function MailCard({
     }
   }, [detailState]);
 
+  // 列表行悬停「标已读」：直接切换服务端标记并本地即时更新，不打开详情
+  const handleToggleSeenRow = useCallback(async (message: MailMessageHeader) => {
+    const nextSeen = !message.seen;
+    setErrorTip(null);
+    try {
+      await setMailSeen(message.accountId, message.uid, nextSeen);
+      setOverview((previous) =>
+        applySeenToOverview(previous, message.accountId, message.uid, nextSeen),
+      );
+      await refreshRef.current();
+    } catch (err) {
+      setErrorTip(errorText(err, "更新邮件已读状态失败"));
+    }
+  }, []);
+
   const handleOpenWebmail = useCallback(
     async (account: MailAccountSummary | undefined) => {
       const preset = account ? PROVIDER_PRESETS[account.provider] : undefined;
@@ -817,17 +1004,39 @@ export function MailCard({
     setFormError(null);
     setFormTip(null);
     setPendingDeleteId(null);
+    setDraft((previous) => {
+      const nextProtocol: MailAccountProtocol =
+        provider === "enterprise" ? previous.protocol : "imap";
+      return {
+        ...previous,
+        provider,
+        protocol: nextProtocol,
+        authType:
+          provider === "gmail"
+            ? previous.authType
+            : nextProtocol === "exchange"
+              ? "ntlm"
+              : "password",
+        imapHost: preset.host,
+        imapPort: nextProtocol === "exchange" ? 443 : preset.port,
+        tlsMode: nextProtocol === "exchange" ? "ssl" : preset.tlsMode,
+        webmailUrl: preset.webmailUrl,
+        color: previous.editingId ? previous.color : preset.color,
+        oauthClientId: provider === "gmail" ? previous.oauthClientId : "",
+        oauthClientSecret: provider === "gmail" ? previous.oauthClientSecret : "",
+      };
+    });
+  };
+
+  const handleEnterpriseProtocolChange = (protocol: MailAccountProtocol) => {
+    setFormError(null);
+    setFormTip(null);
     setDraft((previous) => ({
       ...previous,
-      provider,
-      authType: provider === "gmail" ? previous.authType : "password",
-      imapHost: preset.host,
-      imapPort: preset.port,
-      tlsMode: preset.tlsMode,
-      webmailUrl: preset.webmailUrl,
-      color: previous.editingId ? previous.color : preset.color,
-      oauthClientId: provider === "gmail" ? previous.oauthClientId : "",
-      oauthClientSecret: provider === "gmail" ? previous.oauthClientSecret : "",
+      protocol,
+      imapPort: protocol === "exchange" ? 443 : 993,
+      tlsMode: "ssl",
+      authType: protocol === "exchange" ? "ntlm" : "password",
     }));
   };
 
@@ -847,10 +1056,16 @@ export function MailCard({
       return;
     }
     const preset = PROVIDER_PRESETS[draft.provider];
+    const resolvedProtocol: MailAccountProtocol =
+      draft.provider === "enterprise" ? draft.protocol : "imap";
     const resolvedHost = draft.imapHost.trim() || preset.host;
     if (!resolvedHost) {
       setFormTip(null);
-      setFormError("请填写企业邮箱的 IMAP 主机地址（如 mail.company.com）");
+      setFormError(
+        resolvedProtocol === "exchange"
+          ? "请填写 Exchange 服务器地址（如 mail.company.com）"
+          : "请填写企业邮箱的 IMAP 主机地址（如 mail.company.com）",
+      );
       return;
     }
     // 敏感字段先取快照再立即清空 state，绝不回显、绝不写入日志或提示文案
@@ -861,18 +1076,26 @@ export function MailCard({
     setFormError(null);
     setFormTip(null);
     try {
+      const loginName = draft.username.trim() || email;
+      const defaultPort = resolvedProtocol === "exchange" ? 443 : preset.port;
       const input: MailAccountInput = {
         id: draft.editingId,
         provider: draft.provider,
+        protocol: resolvedProtocol,
         label: draft.label.trim() || email,
         email,
-        username: email,
+        username: loginName,
         imapHost: resolvedHost,
         imapPort:
           Number.isFinite(draft.imapPort) && draft.imapPort > 0
             ? Math.round(draft.imapPort)
-            : preset.port,
-        tlsMode: draft.tlsMode,
+            : defaultPort,
+        tlsMode:
+          resolvedProtocol === "exchange"
+            ? draft.tlsMode === "ssl_no_host"
+              ? "ssl_no_host"
+              : "ssl"
+            : draft.tlsMode,
         authType: draft.authType,
         webmailUrl: draft.webmailUrl.trim() || preset.webmailUrl || inferWebmailFromEmail(email),
         color: draft.color,
@@ -889,7 +1112,7 @@ export function MailCard({
       };
       await upsertMailAccount(input);
       setFormTip(draft.editingId ? "账号已更新" : "账号已保存");
-      setDraft(createMailFormDraft(draft.provider));
+      setDraft(createMailFormDraft(draft.provider, resolvedProtocol));
       setPendingDeleteId(null);
       await refreshRef.current();
     } catch (err) {
@@ -903,6 +1126,8 @@ export function MailCard({
     const secretCandidate = draft.secret.trim();
     // 未保存账号也可用表单里的授权码直接测试（不落库、不写保险箱）
     const testDraft = !draft.editingId;
+    const resolvedProtocol: MailAccountProtocol =
+      draft.provider === "enterprise" ? draft.protocol : "imap";
     if (testDraft && !secretCandidate) {
       setFormTip(null);
       setFormError("请先填写密码 / 授权码，或保存账号后再测试连接");
@@ -910,27 +1135,35 @@ export function MailCard({
     }
     if (testDraft && !(draft.imapHost.trim() || PROVIDER_PRESETS[draft.provider].host)) {
       setFormTip(null);
-      setFormError("请先填写企业邮箱的 IMAP 主机地址再测试连接");
+      setFormError(
+        resolvedProtocol === "exchange"
+          ? "请先填写 Exchange 服务器地址再测试连接"
+          : "请先填写企业邮箱的 IMAP 主机地址再测试连接",
+      );
       return;
     }
     setTestBusy(true);
     setFormError(null);
     setFormTip(null);
     try {
-      const draftPayload: MailConnectionDraft | null = testDraft
-        ? {
-            provider: draft.provider,
-            email: draft.email.trim(),
-            username: draft.email.trim(),
-            imapHost: draft.imapHost.trim(),
-            imapPort: Number(draft.imapPort) || null,
-            tlsMode: draft.tlsMode,
-            authType: draft.authType,
-            secret: secretCandidate,
-          }
-        : null;
+      const draftPayload: MailConnectionDraft | null = {
+        provider: draft.provider,
+        protocol: resolvedProtocol,
+        email: draft.email.trim(),
+        username: draft.username.trim() || draft.email.trim(),
+        imapHost: draft.imapHost.trim(),
+        imapPort: Number(draft.imapPort) || null,
+        tlsMode:
+          resolvedProtocol === "exchange"
+            ? draft.tlsMode === "ssl_no_host"
+              ? "ssl_no_host"
+              : "ssl"
+            : draft.tlsMode,
+        authType: draft.authType,
+        secret: secretCandidate || null,
+      };
       const result = await testMailConnection(
-        testDraft ? null : draft.editingId,
+        draft.editingId ?? null,
         draftPayload,
       );
       setFormTip(result ? `连接正常：${result}` : "连接测试通过");
@@ -1003,52 +1236,62 @@ export function MailCard({
 
   const renderMessageItem = (message: MailMessageHeader, showAccountBadge: boolean) => {
     const account = accountsById[message.accountId];
+    const sender = splitSender(message.sender);
     return (
-      <button
+      <div
         key={`${message.accountId}-${message.uid}`}
-        type="button"
         data-testid={`mail-item-${message.accountId}-${message.uid}`}
+        role="button"
+        tabIndex={0}
         onClick={() => void handleOpenDetail(message)}
-        className="w-full text-left rounded-xl px-2.5 py-2 td-surface-item hover:brightness-105 border td-border-soft transition"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            void handleOpenDetail(message);
+          }
+        }}
+        className="group relative w-full cursor-pointer rounded-xl px-2 py-2 text-left td-surface-item hover:brightness-105 border td-border-soft transition"
       >
-        <div className="flex items-start gap-1.5">
+        {!message.seen && (
           <span
             aria-hidden="true"
-            className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${
-              message.seen ? "bg-transparent" : "bg-[var(--td-accent)]"
-            }`}
+            className="absolute left-0 top-2 bottom-2 w-[2px] rounded-full"
+            style={{ backgroundColor: "var(--td-accent)" }}
           />
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center justify-between gap-2">
+        )}
+        <div className="flex items-start gap-2 pl-1.5">
+          <ContactAvatar name={sender.name} email={sender.email} size={26} />
+          <div className="min-w-0 flex-1 pr-10 group-hover:pr-12">
+            <div className="flex items-baseline justify-between gap-2">
               <span
-                className={`text-xs truncate ${
-                  message.seen
-                    ? "font-normal text-[var(--td-text-muted)]"
-                    : "font-semibold text-[var(--td-text-primary)]"
-                }`}
+                className={`truncate text-[12.5px] ${
+                  message.seen ? "font-medium" : "font-semibold"
+                } text-[var(--td-text-primary)]`}
               >
-                {message.sender || "(未知发件人)"}
+                {sender.name}
               </span>
-              <span className="text-[10px] shrink-0 text-[var(--td-text-muted)]">
+              <span className="shrink-0 text-[10px] text-[var(--td-text-muted)]">
                 {message.dateDisplay}
               </span>
             </div>
             <div
-              className={`text-[11px] truncate text-[var(--td-text-primary)] ${
-                message.seen ? "" : "font-semibold"
+              className={`mt-0.5 truncate text-[12px] ${
+                message.seen
+                  ? "text-[var(--td-text-muted)]"
+                  : "font-semibold text-[var(--td-text-primary)]"
               }`}
             >
               {message.subject || "(无主题)"}
             </div>
             {message.snippet && (
-              <div className="text-[10px] leading-relaxed line-clamp-2 text-[var(--td-text-muted)]">
+              <div className="mt-0.5 truncate text-[11px] text-[var(--td-text-muted)]">
                 {message.snippet}
               </div>
             )}
             {showAccountBadge && account && (
               <span
                 data-testid={`mail-account-badge-${account.id}`}
-                className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white"
+                className="mt-1 inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white"
                 style={{ backgroundColor: account.colorHex }}
               >
                 {account.label}
@@ -1056,7 +1299,39 @@ export function MailCard({
             )}
           </div>
         </div>
-      </button>
+
+        {/* 悬停操作：标已读 / 网页端回复；桌面态不占位，避免列表跳动 */}
+        <div className="absolute right-1 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-lg px-0.5 py-0.5 group-hover:flex"
+          style={{ backgroundColor: "var(--td-card-bg)" }}
+        >
+          <button
+            type="button"
+            data-testid={`mail-row-seen-${message.accountId}-${message.uid}`}
+            title={message.seen ? "标为未读" : "标为已读"}
+            aria-label={message.seen ? "标为未读" : "标为已读"}
+            onClick={(event) => {
+              event.stopPropagation();
+              void handleToggleSeenRow(message);
+            }}
+            className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+          >
+            {message.seen ? <Mail size={12} /> : <MailOpen size={12} />}
+          </button>
+          <button
+            type="button"
+            data-testid={`mail-row-reply-${message.accountId}-${message.uid}`}
+            title="在网页端回复"
+            aria-label="在网页端回复"
+            onClick={(event) => {
+              event.stopPropagation();
+              void handleOpenWebmail(account);
+            }}
+            className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+          >
+            <Reply size={12} />
+          </button>
+        </div>
+      </div>
     );
   };
 
@@ -1086,10 +1361,12 @@ export function MailCard({
               style={{ backgroundColor: account.colorHex }}
             />
             <span className="max-w-[72px] truncate align-middle">{account.label}</span>
+            <AccountProtocolBadge account={account} />
             {account.unreadCount > 0 && (
               <span
                 data-testid={`mail-account-unread-${account.id}`}
-                className="px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold"
+                className="text-[10px] font-semibold"
+                style={{ color: "var(--td-accent)" }}
               >
                 {account.unreadCount}
               </span>
@@ -1106,36 +1383,36 @@ export function MailCard({
         const collapsed = Boolean(collapsedGroups[account.id]);
         const accountMessages = messagesByAccount[account.id] ?? [];
         return (
-          <div
-            key={account.id}
-            data-testid={`mail-group-${account.id}`}
-            className="rounded-xl border td-border-soft td-surface-item overflow-hidden"
-          >
-            <div className="flex items-center gap-1 px-1.5 py-1 td-surface-hover">
+          <div key={account.id} data-testid={`mail-group-${account.id}`}>
+            <div className="flex items-center gap-1 border-b td-border-soft pb-1">
               <button
                 type="button"
                 onClick={() => toggleGroup(account.id)}
                 aria-expanded={!collapsed}
-                className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
               >
-                <span className="text-[10px] w-3 shrink-0 text-[var(--td-text-muted)]">
-                  {collapsed ? "▸" : "▾"}
-                </span>
+                {collapsed ? (
+                  <ChevronRight size={12} className="shrink-0 text-[var(--td-text-muted)]" />
+                ) : (
+                  <ChevronDown size={12} className="shrink-0 text-[var(--td-text-muted)]" />
+                )}
                 <span
                   aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: account.colorHex }}
                 />
-                <span className="text-[11px] font-semibold truncate text-[var(--td-text-primary)]">
+                <span className="truncate text-[11px] font-semibold text-[var(--td-text-muted)]">
                   {account.label}
                 </span>
-                <span className="text-[10px] truncate text-[var(--td-text-muted)]">
+                <span className="truncate text-[10px] text-[var(--td-text-muted)]">
                   {PROVIDER_PRESETS[account.provider]?.label ?? account.provider}
                 </span>
+                <AccountProtocolBadge account={account} showLabel />
                 {account.unreadCount > 0 && (
                   <span
                     data-testid={`mail-group-unread-${account.id}`}
-                    className="px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold shrink-0"
+                    className="shrink-0 text-[10px] font-semibold"
+                    style={{ color: "var(--td-accent)" }}
                   >
                     {account.unreadCount}
                   </span>
@@ -1145,17 +1422,18 @@ export function MailCard({
                 type="button"
                 data-testid={`mail-group-webmail-${account.id}`}
                 title="打开网页邮箱"
+                aria-label="打开网页邮箱"
                 onClick={(event) => {
                   event.stopPropagation();
                   void handleOpenWebmail(account);
                 }}
-                className="w-5 h-5 rounded-md hover:td-surface-hover text-[10px] shrink-0 text-[var(--td-text-primary)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
               >
-                ↗
+                <ExternalLink size={11} />
               </button>
             </div>
             {!collapsed && (
-              <div className="p-1.5 space-y-1.5">
+              <div className="mt-1 space-y-1.5">
                 {accountMessages.length === 0 ? (
                   <div className="py-2 text-center text-[10px] text-[var(--td-text-muted)]">
                     该账号暂无缓存邮件
@@ -1215,7 +1493,7 @@ export function MailCard({
       return (
         <div
           data-testid="mail-locked"
-          className="rounded-xl px-2.5 py-3 border border-amber-500/30 bg-amber-500/10 space-y-1"
+          className="rounded-xl px-2.5 py-3 border td-border-soft td-surface-item space-y-1"
         >
           <div className="text-xs font-semibold">🔒 邮箱已锁定</div>
           <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
@@ -1287,7 +1565,11 @@ export function MailCard({
               <span
                 data-testid="mail-unread-badge"
                 title={`${overview.totalUnread} 封未读邮件`}
-                className="h-5 min-w-5 px-1 inline-flex items-center justify-center rounded-full bg-rose-500 text-white text-[10px] font-semibold shrink-0"
+                className="h-[18px] min-w-[18px] px-1.5 inline-flex items-center justify-center rounded-full text-[10px] font-semibold shrink-0"
+                style={{
+                  backgroundColor: "color-mix(in srgb, var(--td-accent) 12%, transparent)",
+                  color: "var(--td-accent)",
+                }}
               >
                 {overview.totalUnread}
               </span>
@@ -1304,7 +1586,23 @@ export function MailCard({
               }}
               className={HEADER_BUTTON_CLASS}
             >
-              {syncBusy ? "同步中" : "⟳"}
+              <RefreshCw size={13} className={syncBusy ? "animate-spin" : ""} />
+            </button>
+            <button
+              type="button"
+              data-testid="mail-compose-open"
+              title="写邮件"
+              aria-label="写邮件"
+              onClick={(event) => {
+                event.stopPropagation();
+                setComposeDraft(null);
+                setSendTip(null);
+                setComposeOpen(true);
+              }}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white shadow-sm"
+              style={{ backgroundColor: "var(--td-accent)" }}
+            >
+              <PenLine size={13} />
             </button>
             <button
               type="button"
@@ -1319,15 +1617,23 @@ export function MailCard({
               }}
               className={HEADER_BUTTON_CLASS}
             >
-              ⚙
+              <Settings size={13} />
             </button>
           </>
         }
       >
         <div className="space-y-2">
           {errorTip && !privacy.locked && (
-            <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px] break-words">
+            <div className="px-2 py-1 rounded-lg td-error-surface text-[10px] break-words">
               {errorTip}
+            </div>
+          )}
+          {sendTip && !privacy.locked && (
+            <div
+              className="px-2 py-1 rounded-lg td-success-surface text-[10px] break-words"
+              data-testid="mail-send-tip"
+            >
+              {sendTip}
             </div>
           )}
           {renderContent()}
@@ -1343,7 +1649,7 @@ export function MailCard({
         >
           <div
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
+            className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1378,9 +1684,22 @@ export function MailCard({
               >
                 卡片配置
               </button>
+              <button
+                type="button"
+                data-testid="mail-settings-tab-contacts"
+                onClick={() => setSettingsTab("contacts")}
+                className={tabClass(settingsTab === "contacts")}
+              >
+                通讯录
+              </button>
             </div>
 
-            {settingsTab === "card" ? (
+            {settingsTab === "contacts" ? (
+              <ContactsPanel
+                accounts={overview.accounts}
+                defaultAccountId={selectedAccountId ?? overview.accounts[0]?.id ?? null}
+              />
+            ) : settingsTab === "card" ? (
               <div className="space-y-3">
                 <label className="block text-[11px] space-y-1">
                   <span className="text-[var(--td-text-muted)]">每账号拉取条数</span>
@@ -1449,15 +1768,54 @@ export function MailCard({
               </div>
             ) : (
               <div className="space-y-2">
+                {drafts.length > 0 && (
+                  <div className="space-y-1 rounded-xl border td-border-soft p-2">
+                    <div className="text-[11px] font-semibold">
+                      本地草稿（{drafts.length}）
+                    </div>
+                    {drafts.slice(0, 6).map((draft) => (
+                      <div key={draft.id} className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`mail-draft-open-${draft.id}`}
+                          onClick={() => {
+                            setComposeDraft(draft);
+                            setComposeOpen(true);
+                            setSettingsOpen(false);
+                          }}
+                          className="min-w-0 flex-1 truncate text-left text-[11px] hover:text-[var(--td-accent)]"
+                        >
+                          {draft.subject || "(无主题)"}
+                          <span className="ml-1 text-[10px] text-[var(--td-text-muted)]">
+                            {draft.toAddrs.join(", ") || "未填收件人"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`mail-draft-delete-${draft.id}`}
+                          onClick={() => {
+                            void deleteMailDraft(draft.id)
+                              .then(() => setDrafts((previous) => previous.filter((item) => item.id !== draft.id)))
+                              .catch(() => undefined);
+                          }}
+                          className="text-[10px] text-[var(--td-text-muted)] hover:text-[var(--td-danger)]"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {(formError || formTip) && (
                   <div className="space-y-1">
                     {formError && (
-                      <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px] break-words">
+                      <div className="px-2 py-1 rounded-lg td-error-surface text-[10px] break-words">
                         {formError}
                       </div>
                     )}
                     {formTip && (
-                      <div className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 text-[10px] break-words">
+                      <div className="px-2 py-1 rounded-lg td-success-surface text-[10px] break-words">
                         {formTip}
                       </div>
                     )}
@@ -1491,6 +1849,7 @@ export function MailCard({
                           <span className="text-[10px] truncate text-[var(--td-text-muted)]">
                             {account.email}
                           </span>
+                          <AccountProtocolBadge account={account} showLabel />
                           {!account.enabled && (
                             <span className="text-[10px] px-1 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                               已停用
@@ -1499,10 +1858,16 @@ export function MailCard({
                         </div>
                         <div className="text-[10px] truncate text-[var(--td-text-muted)]">
                           {PROVIDER_PRESETS[account.provider]?.label ?? account.provider} ·{" "}
-                          {account.imapHost}:{account.imapPort} · {account.tlsMode}
+                          {account.protocol === "exchange" ? "Exchange EWS" : "IMAP"} ·{" "}
+                          {account.imapHost}:{account.imapPort} ·{" "}
+                          {account.protocol === "exchange"
+                            ? account.tlsMode === "ssl_no_host"
+                              ? "https (忽略证书域名)"
+                              : "https"
+                            : account.tlsMode}
                         </div>
                         {account.lastError && (
-                          <div className="text-[10px] break-words text-rose-600">
+                          <div className="text-[10px] break-words text-[var(--td-danger)]">
                             {account.lastError}
                           </div>
                         )}
@@ -1521,7 +1886,7 @@ export function MailCard({
                                 type="button"
                                 data-testid={`mail-account-delete-confirm-${account.id}`}
                                 onClick={() => void handleDeleteAccount(account.id)}
-                                className="px-2 py-1 rounded-md bg-rose-600 text-white text-[10px] font-medium"
+                                className="px-2 py-1 rounded-md td-danger-badge text-[10px] font-medium"
                               >
                                 确认删除
                               </button>
@@ -1538,7 +1903,7 @@ export function MailCard({
                               type="button"
                               data-testid={`mail-account-delete-${account.id}`}
                               onClick={() => setPendingDeleteId(account.id)}
-                              className="px-2 py-1 rounded-md bg-rose-500/15 text-rose-700 text-[10px] font-medium hover:bg-rose-500/25"
+                              className="px-2 py-1 rounded-md td-error-surface text-[10px] font-medium hover:brightness-110"
                             >
                               删除
                             </button>
@@ -1637,24 +2002,45 @@ export function MailCard({
                     </span>
                   </label>
 
-                  <label className="block text-[10px] space-y-0.5">
-                    <span className="text-[var(--td-text-muted)]">登录方式</span>
-                    <select
-                      data-testid="mail-auth-type"
-                      value={draft.authType}
-                      disabled={draft.provider !== "gmail"}
-                      onChange={(event) =>
-                        setDraft((previous) => ({
-                          ...previous,
-                          authType: event.target.value as MailAuthType,
-                        }))
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="password">密码 / 授权码</option>
-                      <option value="oauth2">OAuth2（仅 Gmail）</option>
-                    </select>
-                  </label>
+                  {draft.provider === "gmail" && (
+                    <label className="block text-[10px] space-y-0.5">
+                      <span className="text-[var(--td-text-muted)]">登录方式</span>
+                      <select
+                        data-testid="mail-auth-type"
+                        value={draft.authType}
+                        onChange={(event) =>
+                          setDraft((previous) => ({
+                            ...previous,
+                            authType: event.target.value as MailAuthType,
+                          }))
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="password">密码 / 授权码</option>
+                        <option value="oauth2">OAuth2（仅 Gmail）</option>
+                      </select>
+                    </label>
+                  )}
+                  {draft.provider !== "gmail" && draft.provider !== "enterprise" && (
+                    <label className="block text-[10px] space-y-0.5">
+                      <span className="text-[var(--td-text-muted)]">登录方式</span>
+                      <select
+                        data-testid="mail-auth-type"
+                        value={draft.authType}
+                        disabled
+                        onChange={(event) =>
+                          setDraft((previous) => ({
+                            ...previous,
+                            authType: event.target.value as MailAuthType,
+                          }))
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="password">密码 / 授权码</option>
+                        <option value="oauth2">OAuth2（仅 Gmail）</option>
+                      </select>
+                    </label>
+                  )}
 
                   {draft.provider === "gmail" && draft.authType === "oauth2" && (
                     <>
@@ -1699,12 +2085,67 @@ export function MailCard({
 
                   {draft.provider === "enterprise" ? (
                     <div className="space-y-1.5">
+                      <div className="space-y-1">
+                        <span className="block text-[10px] text-[var(--td-text-muted)]">
+                          企业邮箱接入协议
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="mail-protocol-imap"
+                            onClick={() => handleEnterpriseProtocolChange("imap")}
+                            className={tabClass(draft.protocol === "imap")}
+                          >
+                            IMAP / SMTP
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="mail-protocol-exchange"
+                            onClick={() => handleEnterpriseProtocolChange("exchange")}
+                            className={tabClass(draft.protocol === "exchange")}
+                          >
+                            Exchange (EWS)
+                          </button>
+                        </div>
+                      </div>
+
                       <label className="block text-[10px] space-y-0.5">
-                        <span className="text-[var(--td-text-muted)]">IMAP 主机</span>
+                        <span className="text-[var(--td-text-muted)]">
+                          {draft.protocol === "exchange"
+                            ? "账号 / 登录名（参考 Foxmail：域\\账号 或 UPN）"
+                            : "登录账号（可选，默认同邮箱）"}
+                        </span>
+                        <input
+                          type="text"
+                          data-testid="mail-username-input"
+                          placeholder={
+                            draft.protocol === "exchange"
+                              ? "例如 corp\\103955 或 user@company.com（留空默认同邮箱）"
+                              : "域账号填 域\\账号（如 corp\\103955），留空按邮箱登录"
+                          }
+                          value={draft.username}
+                          onChange={(event) =>
+                            setDraft((previous) => ({
+                              ...previous,
+                              username: event.target.value,
+                            }))
+                          }
+                          className={INPUT_CLASS}
+                        />
+                      </label>
+
+                      <label className="block text-[10px] space-y-0.5">
+                        <span className="text-[var(--td-text-muted)]">
+                          {draft.protocol === "exchange" ? "Exchange 服务器" : "IMAP 主机"}
+                        </span>
                         <input
                           type="text"
                           data-testid="mail-imap-host"
-                          placeholder="例如 imap.company.com 或 mail.company.com"
+                          placeholder={
+                            draft.protocol === "exchange"
+                              ? "例如 mail.company.com（使用 HTTPS EWS 加密通讯）"
+                              : "例如 imap.company.com 或 mail.company.com"
+                          }
                           value={draft.imapHost}
                           onChange={(event) =>
                             setDraft((previous) => ({
@@ -1715,40 +2156,99 @@ export function MailCard({
                           className={INPUT_CLASS}
                         />
                       </label>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <label className="block text-[10px] space-y-0.5">
-                          <span className="text-[var(--td-text-muted)]">端口</span>
-                          <input
-                            type="number"
-                            data-testid="mail-imap-port"
-                            value={String(draft.imapPort)}
-                            onChange={(event) =>
-                              setDraft((previous) => ({
-                                ...previous,
-                                imapPort: Number(event.target.value),
-                              }))
-                            }
-                            className={INPUT_CLASS}
-                          />
-                        </label>
-                        <label className="block text-[10px] space-y-0.5">
-                          <span className="text-[var(--td-text-muted)]">加密方式</span>
-                          <select
-                            data-testid="mail-tls-mode"
-                            value={draft.tlsMode}
-                            onChange={(event) =>
-                              setDraft((previous) => ({
-                                ...previous,
-                                tlsMode: event.target.value as MailTlsMode,
-                              }))
-                            }
-                            className={INPUT_CLASS}
-                          >
-                            <option value="ssl">SSL/TLS</option>
-                            <option value="starttls">STARTTLS</option>
-                          </select>
-                        </label>
-                      </div>
+
+                      {draft.protocol === "exchange" ? (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="block text-[10px] space-y-0.5">
+                            <span className="text-[var(--td-text-muted)]">HTTPS 端口</span>
+                            <input
+                              type="number"
+                              data-testid="mail-imap-port"
+                              value={String(draft.imapPort)}
+                              onChange={(event) =>
+                                setDraft((previous) => ({
+                                  ...previous,
+                                  imapPort: Number(event.target.value),
+                                }))
+                              }
+                              className={INPUT_CLASS}
+                            />
+                          </label>
+                          <label className="block text-[10px] space-y-0.5">
+                            <span className="text-[var(--td-text-muted)]">登录网络安全性</span>
+                            <select
+                              data-testid="mail-auth-type"
+                              value={draft.authType === "basic" ? "basic" : "ntlm"}
+                              onChange={(event) =>
+                                setDraft((previous) => ({
+                                  ...previous,
+                                  authType: event.target.value as MailAuthType,
+                                }))
+                              }
+                              className={INPUT_CLASS}
+                            >
+                              <option value="ntlm">密码验证 (NTLM)</option>
+                              <option value="basic">Basic 验证（仅 HTTPS）</option>
+                            </select>
+                          </label>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="block text-[10px] space-y-0.5">
+                            <span className="text-[var(--td-text-muted)]">端口</span>
+                            <input
+                              type="number"
+                              data-testid="mail-imap-port"
+                              value={String(draft.imapPort)}
+                              onChange={(event) =>
+                                setDraft((previous) => ({
+                                  ...previous,
+                                  imapPort: Number(event.target.value),
+                                }))
+                              }
+                              className={INPUT_CLASS}
+                            />
+                          </label>
+                          <label className="block text-[10px] space-y-0.5">
+                            <span className="text-[var(--td-text-muted)]">加密方式</span>
+                            <select
+                              data-testid="mail-tls-mode"
+                              value={draft.tlsMode}
+                              onChange={(event) =>
+                                setDraft((previous) => ({
+                                  ...previous,
+                                  tlsMode: event.target.value as MailTlsMode,
+                                }))
+                              }
+                              className={INPUT_CLASS}
+                            >
+                              <option value="ssl">SSL/TLS</option>
+                              <option value="starttls">STARTTLS</option>
+                            </select>
+                          </label>
+                        </div>
+                      )}
+                      {draft.provider === "enterprise" && draft.protocol === "exchange" && (
+                        <>
+                          <label className="flex items-center gap-1.5 text-[10px] text-[var(--td-text-muted)]">
+                            <input
+                              type="checkbox"
+                              data-testid="mail-ews-ignore-hostname"
+                              checked={draft.tlsMode === "ssl_no_host"}
+                              onChange={(event) =>
+                                setDraft((previous) => ({
+                                  ...previous,
+                                  tlsMode: event.target.checked ? "ssl_no_host" : "ssl",
+                                }))
+                              }
+                            />
+                            允许证书域名与服务器地址不一致（内网别名 / IP 常用，仍校验 CA 与有效期）
+                          </label>
+                          <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
+                            已启用 HTTPS 加密（EWS）：收信、发信与企业通讯录查询共用此配置，无需再配 SMTP 或 LDAP。
+                          </p>
+                        </>
+                      )}
                       <label className="block text-[10px] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">Webmail 地址</span>
                         <input
@@ -1858,11 +2358,11 @@ export function MailCard({
             detailFullscreen ? "p-2" : "p-4"
           }`}
         >
-          <div
+            <div
             data-testid="mail-detail-panel"
             data-fullscreen={detailFullscreen ? "true" : "false"}
             onClick={(event) => event.stopPropagation()}
-            className={`w-full rounded-2xl border td-border-soft td-surface shadow-2xl p-4 text-xs text-[var(--td-text-primary)] ${
+            className={`w-full rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 text-xs text-[var(--td-text-primary)] ${
               detailFullscreen
                 ? "max-w-none max-h-none h-full flex flex-col gap-3 overflow-hidden"
                 : "max-w-2xl max-h-[85vh] overflow-y-auto space-y-3"
@@ -1908,7 +2408,7 @@ export function MailCard({
                 <span
                   aria-hidden="true"
                   className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: detailAccount?.colorHex ?? "#64748b" }}
+                  style={{ backgroundColor: detailAccount?.colorHex ?? "var(--td-accent)" }}
                 />
                 <span className="truncate">
                   {detailAccount?.label ?? detailState.accountId}
@@ -1941,7 +2441,7 @@ export function MailCard({
                 正文加载中…
               </div>
             ) : detailState.error ? (
-              <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px] break-words">
+              <div className="px-2 py-1 rounded-lg td-error-surface text-[10px] break-words">
                 {detailState.error}
               </div>
             ) : (
@@ -1976,6 +2476,21 @@ export function MailCard({
             )}
           </div>
         </div>
+      )}
+
+      {composeOpen && !privacy.locked && (
+        <ComposeModal
+          accounts={overview.accounts}
+          defaultAccountId={selectedAccountId ?? overview.accounts[0]?.id ?? null}
+          contacts={contacts}
+          initialDraft={composeDraft}
+          onClose={() => {
+            setComposeOpen(false);
+            setComposeDraft(null);
+            void reloadDrafts();
+          }}
+          onSent={handleSent}
+        />
       )}
     </>
   );

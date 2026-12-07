@@ -223,14 +223,14 @@ describe("DesktopApp 视口翻页接线", () => {
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(screen.queryByText("开发工具 & 入口")).toBeNull();
   });
-  it("拖拽落点被夹在左栏固定区右侧，不会侵入左栏", async () => {
+  it("拖拽落点被夹在左栏固定区右侧，不会侵入左栏或退回第 1 页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
     fireEvent.click(await screen.findByTestId("page-dot-1"));
     const title = await screen.findByText("开发工具 & 入口");
     ipcMocks.saveCards.mockClear();
 
-    // 从右向左拖 600px：原始落点 372.8px 已在左栏（右边界 420.48px）内
+    // 第 2 页起始全局 x = 1024px（屏幕 left=420.48px），向左猛拖 600px 应被夹在第 2 页左边界（xPct=1.0），不退回第 1 页也不侵入左栏
     fireEvent.mouseDown(title, { clientX: 1000, clientY: 200 });
     fireEvent.mouseMove(window, { clientX: 400, clientY: 200 });
     fireEvent.mouseUp(window);
@@ -240,10 +240,96 @@ describe("DesktopApp 视口翻页接线", () => {
     });
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     const moved = saved.find((card) => card.id === "card-tools")!;
-    // 左边缘不得小于左栏右边界（xPct 保留 4 位小数，留 0.1px 舍入容差）
-    expect(moved.desktopLayout.xPct * 1024).toBeGreaterThanOrEqual(420.3);
-    // 确实发生了拖拽（从 0.95 向左移动），而不是拖拽未生效
-    expect(moved.desktopLayout.xPct).toBeLessThan(0.95);
+    expect(moved.desktopLayout.xPct).toBeGreaterThanOrEqual(0.999);
+    expect(moved.desktopLayout.xPct).toBeLessThan(1.2);
+    // 拖完后依然留在第 2 页可视区内
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
+  });
+
+  it("第 2 页卡片支持自由横向与纵向拖动，不会被锁在中间一列", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const page2NarrowCard: CardInstance = {
+      id: "card-page2-notes",
+      kind: "notes",
+      title: "快捷随笔",
+      items: [],
+      hidden: false,
+      pinnedInDrawer: false,
+      // 放在第 2 页左边界附近（global x = 1040px, inPageX = 16px, width = 260px）
+      desktopLayout: { xPct: 1.0156, yPct: 0.1, width: 260, height: 220 },
+      drawerOrder: 1,
+    };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, page2NarrowCard]);
+    render(<DesktopApp />);
+    fireEvent.click(await screen.findByTestId("page-dot-1"));
+    const title = await screen.findByText("快捷随笔");
+    ipcMocks.saveCards.mockClear();
+
+    // 向右拖 160px、向下拖 96px
+    fireEvent.mouseDown(title, { clientX: 450, clientY: 120 });
+    fireEvent.mouseMove(window, { clientX: 610, clientY: 216 });
+    fireEvent.mouseUp(window);
+
+    await vi.waitFor(() => {
+      expect(ipcMocks.saveCards).toHaveBeenCalled();
+    });
+    const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+    const moved = saved.find((card) => card.id === "card-page2-notes")!;
+    expect(moved.desktopLayout.xPct).toBeGreaterThan(1.15);
+    expect(moved.desktopLayout.yPct).toBeGreaterThan(0.18);
+    expect(await screen.findByText("快捷随笔")).toBeInTheDocument();
+  });
+
+  it("在第 2 页新建卡片直接落在第 2 页空位，不闪回左栏也不与已有卡片重叠", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const page2Existing: CardInstance = {
+      id: "card-sys",
+      kind: "plugin",
+      title: "系统资源监控",
+      items: [],
+      hidden: false,
+      pinnedInDrawer: false,
+      desktopLayout: { xPct: 1.0156, yPct: 0.04, width: 260, height: 220 },
+      drawerOrder: 1,
+    };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, page2Existing]);
+    render(<DesktopApp />);
+
+    fireEvent.click(await screen.findByTestId("page-dot-1"));
+    expect(await screen.findByText("系统资源监控")).toBeInTheDocument();
+    ipcMocks.saveCards.mockClear();
+
+    // 通过悬浮球打开卡片画廊并添加「Markdown 随笔」
+    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+    fireEvent.click(await screen.findByTestId("orb-action-new-card"));
+    fireEvent.click(await screen.findByTestId("gallery-core-notes"));
+
+    await vi.waitFor(() => {
+      expect(ipcMocks.saveCards).toHaveBeenCalled();
+    });
+    // 第一次持久化就应直接落在第 2 页右栏空位，而不是先落左栏再靠 effect 补挪
+    const firstSaved = ipcMocks.saveCards.mock.calls[0]?.[0] as CardInstance[];
+    const created = firstSaved.find((c) => c.kind === "notes")!;
+    expect(created).toBeDefined();
+    expect(created.desktopLayout.xPct * 1024).toBeGreaterThanOrEqual(1024);
+
+    // 不与第 2 页已有卡片「系统资源监控」重叠
+    const aLeft = created.desktopLayout.xPct * 1024;
+    const aTop = created.desktopLayout.yPct * window.innerHeight;
+    const bLeft = page2Existing.desktopLayout.xPct * 1024;
+    const bTop = page2Existing.desktopLayout.yPct * window.innerHeight;
+    const overlaps =
+      aLeft < bLeft + page2Existing.desktopLayout.width &&
+      aLeft + created.desktopLayout.width > bLeft &&
+      aTop < bTop + page2Existing.desktopLayout.height &&
+      aTop + created.desktopLayout.height > bTop;
+    expect(overlaps).toBe(false);
+
+    // 应直接渲染在分页层第 2 页中，而非左栏固定区
+    const createdTitle = await screen.findByText("Markdown 随笔");
+    expect(
+      createdTitle.closest('[data-testid="desktop-paged-layer"]'),
+    ).not.toBeNull();
   });
 });
 

@@ -20,7 +20,7 @@ import { saveSettings } from "./ipc";
 import type { LoadedPlugin } from "./ipc";
 import type { LoadedTheme } from "./ipc";
 import { desktopRectsOverlap } from "./layoutEngine";
-import { findEmptyDesktopSlot } from "./layoutEngine";
+import { findEmptyDesktopSlot, type SlotBounds } from "./layoutEngine";
 import { removeCardWithoutReflow } from "./layoutEngine";
 import { appendLayoutHistorySnapshot } from "./layoutHistory";
 import { restoreCardsFromLayoutSnapshot } from "./layoutHistory";
@@ -754,14 +754,14 @@ export function useCardWorkspace({
   }, [commitHistorySnapshot]);
 
   const handleCreateCard = useCallback(
-    (draft: CardTemplateDraft) => {
+    (draft: CardTemplateDraft, slotBounds?: SlotBounds) => {
       const vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
       // 唯一卡片二次防线：即使绕过画廊也不允许出现第二张（隐藏卡片同样计入）
       if (isDuplicateUniqueCard(prev, draft)) {
         return;
       }
-      const slot = findEmptyDesktopSlot(prev, draft.defaultSize, vp);
+      const slot = findEmptyDesktopSlot(prev, draft.defaultSize, vp, slotBounds);
       const created: CardInstance = {
         id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         kind: draft.kind,

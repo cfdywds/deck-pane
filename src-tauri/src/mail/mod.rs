@@ -1,7 +1,13 @@
-// 邮箱聚合卡片后端模块：服务商预设、IMAP 客户端、Gmail OAuth2 与加密凭据载荷
+// 邮箱聚合卡片后端模块：服务商预设、IMAP 客户端、Exchange EWS 客户端、SMTP 发件、
+// NTLM 认证、富文本 MIME 组装、LDAP 地址簿与 Gmail OAuth2 加密凭据载荷
+pub mod ews_client;
 pub mod imap_client;
+pub mod ldap_client;
+pub mod mime;
+pub mod ntlm;
 pub mod oauth_gmail;
 pub mod presets;
+pub mod smtp_client;
 
 use serde::Deserialize;
 use serde::Serialize;
