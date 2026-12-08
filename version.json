@@ -8,5 +8,20 @@
     "界面与交互打磨：统一卡片条目、标签页与菜单项微光渐变主题样式，修复 FloatingOrb 快捷菜单提示文字错位",
     "性能与工程构建优化：精简后端依赖并原生化系统监控、修复剪贴板并发冲突、收敛短路径缓存与 NSIS LZMA 压缩，并新增 scripts/build_local.ps1 本地一键构建脚本"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v0.1.6-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "9d9946df6d8aabcb1216c1071adf987a20740f71b091b23e0bb5feb8818dfd18",
+      "size": 5363992,
+      "sizeText": "5.12 MiB"
+    },
+    {
+      "name": "DeckPane-v0.1.6-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "9f7fd39c935232d3ac7e9baca83d9b370b61581b403ac93f31242fab78a53882",
+      "size": 4399029,
+      "sizeText": "4.20 MiB"
+    }
+  ]
 }
