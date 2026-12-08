@@ -800,12 +800,39 @@ fn mail_body_needs_refresh(detail: &MailMessageDetail) -> bool {
     }
 }
 
-/// 将刚发出的邮件构造为本地「已发送」缓存输入项（后续同步服务端时会按 Message-ID 去重替换）
+/// 按本地通讯录映射把裸邮箱补全为 `显示名 <邮箱>`，避免已发送即时回显退化为纯账号
+fn format_recipients_with_contacts(
+    raw_list: &[String],
+    contact_names: &std::collections::HashMap<String, String>,
+) -> String {
+    raw_list
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            if entry.contains('<') && entry.contains('>') {
+                return entry.to_string();
+            }
+            let key = entry.to_ascii_lowercase();
+            if let Some(name) = contact_names.get(&key) {
+                let clean = name.trim();
+                if !clean.is_empty() && !clean.eq_ignore_ascii_case(entry) {
+                    return format!("{clean} <{entry}>");
+                }
+            }
+            entry.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 将刚发出的邮件构造为本地「已发送」缓存输入项（后续同步服务端时会按 Message-ID 或主题时间窗口去重替换）
 fn build_local_sent_input(
     account: &MailAccountRow,
     message_id: &str,
     request: &SendMailRequest,
     accepted_recipients: &[String],
+    contact_names: &std::collections::HashMap<String, String>,
     now: i64,
 ) -> MailMessageInput {
     let mut hash: u32 = 2_166_136_261;
@@ -819,13 +846,19 @@ fn build_local_sent_input(
     } else {
         format!("{} <{}>", account.label.trim(), account.email.trim())
     };
-    let recipients = if !request.to.is_empty() {
-        request.to.join(", ")
+    let recipient_list = if !request.to.is_empty() {
+        request.to.as_slice()
     } else {
-        accepted_recipients.join(", ")
+        accepted_recipients
     };
-    let snippet: String = request
-        .body_text
+    let recipients = format_recipients_with_contacts(recipient_list, contact_names);
+    let plain_for_snippet =
+        if request.body_text.trim().is_empty() && !request.body_html.trim().is_empty() {
+            mime::html_to_text(&request.body_html)
+        } else {
+            request.body_text.clone()
+        };
+    let snippet: String = plain_for_snippet
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -2107,8 +2140,6 @@ pub async fn send_mail(
 
     // 最近联系人 + 本地即时已发送归档 + 清理草稿
     let now = current_unix_seconds();
-    let local_sent_input =
-        build_local_sent_input(&account, &message_id, &request, &accepted_recipients, now);
     let body_text_cache =
         (!request.body_text.trim().is_empty()).then_some(request.body_text.as_str());
     let body_html_cache =
@@ -2118,6 +2149,21 @@ pub async fn send_mail(
             .mail_db
             .lock()
             .map_err(|_| MailCommandError::new("config", "邮箱数据库锁已损坏"))?;
+        let contact_names: std::collections::HashMap<String, String> = db
+            .list_contacts(&account.id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| !row.display_name.trim().is_empty())
+            .map(|row| (row.email.trim().to_ascii_lowercase(), row.display_name))
+            .collect();
+        let local_sent_input = build_local_sent_input(
+            &account,
+            &message_id,
+            &request,
+            &accepted_recipients,
+            &contact_names,
+            now,
+        );
         let _ = db.insert_local_sent_message(
             &account.id,
             &local_sent_input,
@@ -4791,5 +4837,61 @@ mod tests {
         assert_eq!(unlocked_overview.messages[0].subject, "机密邮件主题");
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn build_local_sent_input_resolves_contact_display_names() {
+        let acc = MailAccountRow {
+            id: "acc-ex".to_string(),
+            provider: "enterprise".to_string(),
+            protocol: "exchange".to_string(),
+            label: "运达exchange".to_string(),
+            email: "me@corp.example".to_string(),
+            username: "CORP\\me".to_string(),
+            imap_host: "mail.corp.example".to_string(),
+            imap_port: 443,
+            tls_mode: "ssl".to_string(),
+            auth_type: "ntlm".to_string(),
+            webmail_url: String::new(),
+            color: "#0f766e".to_string(),
+            enabled: true,
+            last_sync_at: None,
+            last_error: None,
+            sort_order: 0,
+        };
+        let mut contact_names = std::collections::HashMap::new();
+        contact_names.insert(
+            "103954@corp.example".to_string(),
+            "杨阳(技术中心)".to_string(),
+        );
+        let req = SendMailRequest {
+            account_id: "acc-ex".to_string(),
+            to: vec![
+                "103954@corp.example".to_string(),
+                "unknown@corp.example".to_string(),
+            ],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "机器狗发布".to_string(),
+            body_html: "<p>准备上线</p>".to_string(),
+            body_text: String::new(),
+            attachments: Vec::new(),
+            inline_images: Vec::new(),
+            message_id: None,
+            draft_id: None,
+        };
+        let input = build_local_sent_input(
+            &acc,
+            "<local-id@corp.example>",
+            &req,
+            &req.to,
+            &contact_names,
+            1_700_000_000,
+        );
+        assert_eq!(
+            input.recipients,
+            "杨阳(技术中心) <103954@corp.example>, unknown@corp.example"
+        );
+        assert_eq!(input.snippet, "准备上线");
     }
 }
