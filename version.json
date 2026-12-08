@@ -8,5 +8,20 @@
     "桌面整理圆角磨砂重构与极速右键菜单：接入 Win32 原生精简菜单 + 按需 IContextMenu 经典扩展菜单、支持磁贴流与方格墙尺寸可调、O(1) 高性能单击选中及默认双击打开开关",
     "桌面置底层防遮挡与体验收敛：优化 Z-order 与 EnumWindows 穿透遮挡判定、收敛选中态对比度、插件弹窗切为 td-modal-surface 并在滑块拖动时做 160ms 防抖落盘"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v0.1.5-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "4a8e00882a18a4d0ced98cd2093f184d4905b6c557de65f540b4fb170ed712a0",
+      "size": 7992903,
+      "sizeText": "7.62 MiB"
+    },
+    {
+      "name": "DeckPane-v0.1.5-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "29b766b7d42b6f100d18f214b89c555a596155aa0903c410879b6c22ad4c9d38",
+      "size": 6220691,
+      "sizeText": "5.93 MiB"
+    }
+  ]
 }
