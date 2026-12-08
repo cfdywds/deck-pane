@@ -306,7 +306,7 @@ fn fetch_user_email(access_token: &str) -> Result<String, String> {
         .ok_or_else(|| "Google 账号信息缺少邮箱地址".to_string())
 }
 
-/// 构建带超时约束的阻塞式 HTTP 客户端（rustls，无 OpenSSL 依赖）
+/// 构建带超时约束的阻塞式 HTTP 客户端（Windows 走原生 SChannel，无 OpenSSL 依赖）
 fn http_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))

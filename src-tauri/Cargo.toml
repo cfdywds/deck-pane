@@ -21,10 +21,10 @@ aes-gcm = "0.10"
 argon2 = "0.5"
 rand = "0.8"
 base64 = "0.22"
-notify = "7.0"
-sysinfo = "0.33"
-tokio = { version = "1.42", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+# 按需启用实际用到的异步运行时特性，避免拉入未使用的 fs/net/process/signal/macros
+tokio = { version = "1.42", features = ["rt-multi-thread", "sync", "time"] }
+# 与 imap 共用 Windows 原生 native-tls (SChannel)，免编译 ring/rustls/webpki-roots 且自动信任系统根证书
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "blocking"] }
 # IMAP 客户端保留默认 native-tls（Windows 原生 SChannel，零 OpenSSL 编译依赖）
 imap = "2.4.1"
 # 与 imap 共用同一 native-tls 实现，仅用于显式构建 TlsConnector（Windows 走 SChannel）
@@ -60,6 +60,7 @@ windows = { version = "0.58", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_System_WinRT",
   "Security_Credentials_UI",
@@ -77,3 +78,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+
+# 发版体积与死代码优化：保留默认 panic = "unwind" 保证后台任务隔离容错，同时剥离符号并启用 thin LTO 显著瘦身
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
