@@ -388,6 +388,9 @@ export function saveLayoutHistory(
 export function loadSettings(): Promise<DockSettings> {
   return safeInvoke("load_settings", undefined, () => ({
     ...DEFAULT_DOCK_SETTINGS,
+    organizerTileSize: DEFAULT_DOCK_SETTINGS.organizerTileSize
+      ? { ...DEFAULT_DOCK_SETTINGS.organizerTileSize }
+      : { flow: 176, grid: 108 },
     orbPosition: { ...DEFAULT_DOCK_SETTINGS.orbPosition },
     hotkeys: { ...DEFAULT_DOCK_SETTINGS.hotkeys },
     enabledPlugins: [...DEFAULT_DOCK_SETTINGS.enabledPlugins],
@@ -1235,4 +1238,46 @@ export function resolveExchangeContacts(
 export function listenContactsUpdated(handler: () => void): Promise<UnlistenFn> {
   return listenEvent("state:contacts-updated", () => handler());
 }
+
+/** Windows 原生 Shell 右键菜单执行结果 */
+export interface NativeContextMenuResult {
+  invoked: boolean;
+}
+
+/** 主题化极速右键菜单支持的系统原生动作 */
+export type ContextMenuAction =
+  | "open"
+  | "runAsAdmin"
+  | "openTerminal"
+  | "revealInExplorer"
+  | "cut"
+  | "copy"
+  | "copyPath"
+  | "delete"
+  | "properties";
+
+/** 在当前光标位置弹出指定本地文件或目录的 Windows 原生右键菜单 */
+export function showNativeContextMenu(
+  path: string,
+  extended = false,
+): Promise<NativeContextMenuResult> {
+  return safeInvoke(
+    "show_native_context_menu",
+    { path, extended },
+    () => ({ invoked: false }),
+  );
+}
+
+/** 执行主题化右键菜单选中的原生系统级文件/目录动作 */
+export function executeContextMenuAction(
+  path: string,
+  action: ContextMenuAction,
+): Promise<NativeContextMenuResult> {
+  return safeInvoke(
+    "execute_context_menu_action",
+    { path, action },
+    () => ({ invoked: false }),
+  );
+}
+
 

@@ -103,6 +103,62 @@ describe("EntryRow heterogeneous styles", () => {
     expect(screen.getByTitle("在终端打开")).toBeInTheDocument();
     expect(screen.getByText(/••••••••/)).toBeInTheDocument();
   });
+
+  it("defaults to double-click open and supports singleClickOpen mode without button bubble", () => {
+    const onLaunch = vi.fn();
+    const onOpenTerminal = vi.fn();
+    const onCopyVault = vi.fn();
+    const onRemove = vi.fn();
+
+    const folder: CardItem = {
+      ...base,
+      id: "folder-1",
+      type: "folder",
+      title: "deck-pane",
+      targetPath: "D:\\Projects\\deck-pane",
+    };
+
+    const { rerender } = render(
+      <EntryRow
+        item={folder}
+        onLaunch={onLaunch}
+        onOpenTerminal={onOpenTerminal}
+        onCopyVault={onCopyVault}
+        onRemove={onRemove}
+      />,
+    );
+
+    const row = screen.getByText("deck-pane");
+    fireEvent.click(row);
+    expect(onLaunch).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(row);
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+
+    const termBtn = screen.getByTitle("在终端打开");
+    fireEvent.doubleClick(termBtn);
+    fireEvent.click(termBtn);
+    expect(onOpenTerminal).toHaveBeenCalledWith("D:\\Projects\\deck-pane");
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+
+    const removeBtn = screen.getByTitle("移除条目");
+    fireEvent.doubleClick(removeBtn);
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <EntryRow
+        item={folder}
+        singleClickOpen={true}
+        onLaunch={onLaunch}
+        onOpenTerminal={onOpenTerminal}
+        onCopyVault={onCopyVault}
+        onRemove={onRemove}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("deck-pane"));
+    expect(onLaunch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("CardGalleryModal", () => {

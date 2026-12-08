@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CardContent } from "../components/CardContent";
 import { CardGalleryModal } from "../components/CardGalleryModal";
+import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { EdgeDrawerBar } from "../components/EdgeDrawerBar";
 import { PageDots } from "../components/PageDots";
 import { hideDrawer } from "../shared/ipc";
@@ -17,6 +18,11 @@ import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import { TodoSourcesProvider } from "../shared/todoSources";
 import { useCardWorkspace } from "../shared/useCardWorkspace";
+import {
+  installNativeContextMenuGuard,
+  isNativeContextMenuOpen,
+} from "../shared/nativeContextMenu";
+import { installTileSelectionGuard } from "../shared/tileSelection";
 import { useNativeFileDrop } from "../shared/useNativeFileDrop";
 
 interface DrawerAppProps {
@@ -80,6 +86,7 @@ export function DrawerApp({
     handleAddStarterCards,
     handleCreateCard,
     handleCycleTheme,
+    handleUpdateOrganizerTileSize,
   } = useCardWorkspace({
     initialCards,
     initialSettings,
@@ -119,8 +126,14 @@ export function DrawerApp({
     };
   }, [clearHideTimer]);
 
+  useEffect(() => installNativeContextMenuGuard(), []);
+  useEffect(() => installTileSelectionGuard(), []);
+
   const canAutoHide = useCallback(() => {
     if (pinned || internalDragActiveRef.current) {
+      return false;
+    }
+    if (isNativeContextMenuOpen()) {
       return false;
     }
     if (galleryOpen || addEntryCardId !== null) {
@@ -357,6 +370,9 @@ export function DrawerApp({
                 dockEdge={settings.dockEdge}
                 themeTokens={activeTheme.tokens}
                 layoutLocked={settings.layoutLocked}
+                singleClickOpen={Boolean(settings.singleClickOpen)}
+                organizerTileSize={settings.organizerTileSize}
+                onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
                 variant="drawer"
                 drawerAxis={drawerAxis}
                 onMoveInDrawer={(dir) => handleMoveCardInDrawer(card.id, dir)}
@@ -412,6 +428,9 @@ export function DrawerApp({
                   dockEdge={settings.dockEdge}
                   themeTokens={activeTheme.tokens}
                   layoutLocked={settings.layoutLocked}
+                  singleClickOpen={Boolean(settings.singleClickOpen)}
+                  organizerTileSize={settings.organizerTileSize}
+                  onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
                   variant="drawer"
                   drawerAxis={drawerAxis}
                   onMoveInDrawer={(dir) => handleMoveCardInDrawer(card.id, dir)}
@@ -455,6 +474,7 @@ export function DrawerApp({
         onCreateCard={handleCreateCard}
         onClose={() => setGalleryOpen(false)}
       />
+      <DeckContextMenuHost />
       </TodoSourcesProvider>
     </main>
   );

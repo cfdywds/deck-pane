@@ -249,3 +249,481 @@
   color: var(--td-text-muted);
   pointer-events: none;
 }
+
+/* ---------- 主题化极速鼠标右键菜单：与 --td-* 卡片/磨砂主题体系保持一致 ---------- */
+@keyframes td-context-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes td-context-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.td-context-menu {
+  background-color: rgb(var(--td-card-rgb) / var(--td-modal-alpha));
+  border: 1px solid var(--td-card-border);
+  color: var(--td-text-primary);
+  box-shadow:
+    0 16px 40px rgb(15 23 42 / 0.18),
+    0 2px 8px rgb(15 23 42 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.35);
+  animation: td-context-menu-in 110ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-td-scheme="dark"] .td-context-menu {
+  box-shadow:
+    0 20px 44px rgb(0 0 0 / 0.46),
+    0 0 0 1px rgb(255 255 255 / 0.06),
+    inset 0 1px 0 rgb(255 255 255 / 0.1);
+}
+
+.td-context-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background-color: rgb(var(--td-scrim-rgb) / 0.1);
+}
+
+.td-context-menu-badge {
+  background-color: rgb(var(--td-scrim-rgb) / 0.08);
+  color: var(--td-text-muted);
+}
+
+.td-context-menu-quick-btn {
+  color: var(--td-text-muted);
+  transition:
+    background-color 100ms ease,
+    color 100ms ease,
+    transform 80ms ease;
+}
+
+.td-context-menu-quick-btn:hover,
+.td-context-menu-quick-btn[data-active="true"] {
+  background-color: rgb(var(--td-scrim-rgb) / 0.1);
+  color: var(--td-text-primary);
+}
+
+.td-context-menu-quick-btn:active {
+  transform: scale(0.95);
+}
+
+.td-context-menu-item {
+  color: var(--td-text-primary);
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.td-context-menu-item:hover,
+.td-context-menu-item[data-active="true"] {
+  background-color: rgb(var(--td-scrim-rgb) / 0.09);
+}
+
+.td-context-menu-danger {
+  color: #e11d48;
+}
+
+:root[data-td-scheme="dark"] .td-context-menu-danger {
+  color: #fb7185;
+}
+
+.td-context-menu-danger:hover,
+.td-context-menu-danger[data-active="true"] {
+  background-color: rgb(244 63 94 / 0.14);
+  color: #e11d48;
+}
+
+:root[data-td-scheme="dark"] .td-context-menu-danger:hover,
+:root[data-td-scheme="dark"] .td-context-menu-danger[data-active="true"] {
+  color: #fda4af;
+}
+
+.td-context-menu-toast {
+  background-color: rgb(var(--td-card-rgb) / var(--td-modal-alpha));
+  border: 1px solid var(--td-card-border);
+  color: var(--td-text-primary);
+  box-shadow: 0 12px 28px rgb(15 23 42 / 0.18);
+  animation: td-context-toast-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .td-context-menu,
+  .td-context-menu-toast {
+    animation: none;
+  }
+  .td-metro-tile,
+  .td-metro-entry,
+  .td-metro-mirror-btn {
+    transition: none;
+  }
+}
+
+/* ---------- 桌面快捷整理与条目卡片：圆角通透磨砂 + 语义微光样式系统 ---------- */
+.td-metro-tile {
+  position: relative;
+  overflow: hidden;
+  contain: layout style paint;
+  border-radius: 12px;
+  background:
+    linear-gradient(
+      145deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.11) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.03) 58%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  border: 1px solid var(--td-card-border);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.35),
+    0 1px 3px rgb(15 23 42 / 0.06);
+  color: var(--td-text-primary);
+  text-shadow: none;
+  transition:
+    transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+:root[data-td-scheme="dark"] .td-metro-tile {
+  background:
+    linear-gradient(
+      145deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.16) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.05) 58%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.08),
+    0 2px 6px rgb(0 0 0 / 0.22);
+}
+
+.td-metro-tile:hover {
+  transform: translateY(-1px);
+  background:
+    linear-gradient(
+      145deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.18) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.06) 62%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.48);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    0 6px 16px rgb(15 23 42 / 0.1);
+}
+
+:root[data-td-scheme="dark"] .td-metro-tile:hover {
+  background:
+    linear-gradient(
+      145deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.24) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.09) 62%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.56);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 8px 18px rgb(0 0 0 / 0.32);
+}
+
+.td-metro-tile:active {
+  transform: scale(0.98);
+}
+
+.td-metro-tile:focus-visible {
+  outline: 2px solid var(--td-accent);
+  outline-offset: -2px;
+}
+
+.td-metro-tile[data-selected="true"] {
+  background:
+    linear-gradient(
+      145deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.22) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.09) 64%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.04) 100%
+    ),
+    var(--td-item-bg);
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.78);
+  box-shadow:
+    inset 0 0 0 1px rgb(var(--tile-rgb, 59 130 246) / 0.42),
+    0 4px 12px rgb(var(--tile-rgb, 59 130 246) / 0.16);
+}
+
+:root[data-td-scheme="dark"] .td-metro-tile[data-selected="true"] {
+  background:
+    linear-gradient(
+      145deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.3) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.13) 64%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.06) 100%
+    ),
+    var(--td-item-bg);
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.85);
+  box-shadow:
+    inset 0 0 0 1px rgb(var(--tile-rgb, 59 130 246) / 0.5),
+    0 6px 16px rgb(0 0 0 / 0.34);
+}
+
+.td-metro-tile[data-selected="true"] .td-metro-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.22);
+}
+
+:root[data-td-scheme="dark"] .td-metro-tile[data-selected="true"] .td-metro-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.34);
+}
+
+/* 文件夹顶部柔和圆角微光指示条 */
+.td-metro-tile-folder::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  width: 28px;
+  height: 2.5px;
+  border-radius: 9999px;
+  background: rgb(var(--tile-rgb, 217 119 6) / 0.65);
+  pointer-events: none;
+}
+
+/* 文件右上角极淡语义柔光点缀 */
+.td-metro-tile-file::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  background: radial-gradient(
+    circle at top right,
+    rgb(var(--tile-rgb, 100 116 139) / 0.16),
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+.td-metro-icon-plate {
+  background: rgb(255 255 255 / 0.86);
+  border: 1px solid rgb(15 23 42 / 0.06);
+  border-radius: 10px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 0.08);
+}
+
+:root[data-td-scheme="dark"] .td-metro-icon-plate {
+  background: rgb(255 255 255 / 0.12);
+  border-color: rgb(255 255 255 / 0.14);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+}
+
+.td-metro-icon-glyph {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.14);
+  color: rgb(var(--tile-rgb, 59 130 246) / 0.95);
+  border-radius: 10px;
+}
+
+:root[data-td-scheme="dark"] .td-metro-icon-glyph {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.24);
+  color: color-mix(in srgb, rgb(var(--tile-rgb, 59 130 246)) 45%, #ffffff);
+}
+
+.td-metro-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.12);
+  color: rgb(var(--tile-rgb, 59 130 246) / 0.92);
+  border-radius: 9999px;
+}
+
+:root[data-td-scheme="dark"] .td-metro-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.24);
+  color: color-mix(in srgb, rgb(var(--tile-rgb, 59 130 246)) 40%, #f8fafc);
+}
+
+.td-metro-meta {
+  color: var(--td-text-muted);
+}
+
+/* 圆角分段胶囊分类导航标签 */
+.td-metro-pivot-tab {
+  position: relative;
+  border-radius: 8px;
+  color: var(--td-text-muted);
+  transition:
+    color 110ms ease,
+    background-color 110ms ease,
+    box-shadow 110ms ease;
+}
+
+.td-metro-pivot-tab:hover {
+  color: var(--td-text-primary);
+  background-color: rgb(var(--td-scrim-rgb) / calc(var(--td-scrim-base-alpha) * 0.7));
+}
+
+.td-metro-pivot-tab[data-active="true"] {
+  background-color: var(--td-item-bg);
+  color: var(--td-accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.06);
+}
+
+.td-metro-group-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background-color: rgb(var(--tile-rgb, 59 130 246) / 0.85);
+  flex-shrink: 0;
+}
+
+/* 容器与镜像卡片内圆角磨砂宽条目（跟随主题明暗与透明系数） */
+.td-metro-entry {
+  position: relative;
+  overflow: hidden;
+  contain: layout style paint;
+  border-radius: 12px;
+  background:
+    linear-gradient(
+      90deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.09) 0%,
+      transparent 48%
+    ),
+    var(--td-item-bg);
+  border: 1px solid var(--td-card-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  transition:
+    transform 100ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+:root[data-td-scheme="dark"] .td-metro-entry {
+  background:
+    linear-gradient(
+      90deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.14) 0%,
+      transparent 52%
+    ),
+    var(--td-item-bg);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+}
+
+.td-metro-entry:hover {
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.42);
+  box-shadow: 0 4px 12px rgb(15 23 42 / 0.08);
+}
+
+:root[data-td-scheme="dark"] .td-metro-entry:hover {
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.52);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.28);
+}
+
+.td-metro-entry:active {
+  transform: scale(0.985);
+}
+
+.td-metro-entry:focus-visible {
+  outline: 1.5px solid var(--td-accent);
+  outline-offset: -1px;
+}
+
+.td-metro-entry[data-selected="true"] {
+  background:
+    linear-gradient(
+      90deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.18) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.05) 62%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.72);
+  box-shadow:
+    inset 0 0 0 1px rgb(var(--tile-rgb, 59 130 246) / 0.36),
+    0 4px 12px rgb(var(--tile-rgb, 59 130 246) / 0.14);
+}
+
+:root[data-td-scheme="dark"] .td-metro-entry[data-selected="true"] {
+  background:
+    linear-gradient(
+      90deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.26) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.09) 62%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.8);
+  box-shadow:
+    inset 0 0 0 1px rgb(var(--tile-rgb, 59 130 246) / 0.45),
+    0 4px 14px rgb(0 0 0 / 0.32);
+}
+
+.td-metro-entry[data-selected="true"] .td-metro-entry-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.22);
+}
+
+:root[data-td-scheme="dark"] .td-metro-entry[data-selected="true"] .td-metro-entry-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.34);
+}
+
+.td-metro-entry-icon {
+  position: relative;
+  overflow: hidden;
+  border-radius: 9px;
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.14);
+  color: rgb(var(--tile-rgb, 59 130 246) / 0.95);
+}
+
+:root[data-td-scheme="dark"] .td-metro-entry-icon {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.24);
+  color: color-mix(in srgb, rgb(var(--tile-rgb, 59 130 246)) 45%, #ffffff);
+}
+
+.td-metro-entry-icon-folder::before,
+.td-metro-entry-icon-file::after {
+  content: none;
+}
+
+.td-metro-entry-badge {
+  border-radius: 9999px;
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.12);
+  color: rgb(var(--tile-rgb, 59 130 246) / 0.92);
+}
+
+:root[data-td-scheme="dark"] .td-metro-entry-badge {
+  background: rgb(var(--tile-rgb, 59 130 246) / 0.24);
+  color: color-mix(in srgb, rgb(var(--tile-rgb, 59 130 246)) 40%, #f8fafc);
+}
+
+.td-metro-mirror-btn {
+  border-radius: 8px;
+  background: rgb(var(--tile-rgb, 217 119 6) / 0.12);
+  border: 1px solid rgb(var(--tile-rgb, 217 119 6) / 0.24);
+  color: var(--td-text-primary);
+  transition:
+    transform 100ms ease,
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.td-metro-mirror-btn:hover {
+  background: rgb(var(--tile-rgb, 217 119 6) / 0.2);
+  border-color: rgb(var(--tile-rgb, 217 119 6) / 0.45);
+}
+
+.td-metro-mirror-btn:active {
+  transform: scale(0.97);
+}

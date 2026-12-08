@@ -1,10 +1,27 @@
 // 官方内置插件原生 React 卡片组件：免除沙箱 iframe 站点隔离多进程开销，与插件协议及主题变量保持 100% 一致
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
+import { LayoutGrid, Rows3 } from "lucide-react";
+import {
+  DEFAULT_ORGANIZER_TILE_SIZE,
+  METRO_TONE_RGB,
+  ORGANIZER_FLOW_PRESETS,
+  ORGANIZER_FLOW_SIZE_RANGE,
+  ORGANIZER_GRID_PRESETS,
+  ORGANIZER_GRID_SIZE_RANGE,
+  clampOrganizerTileSize,
+  resolveFlowTileMetrics,
+  resolveGridTileMetrics,
+  resolveShortcutTileVisual,
+} from "../shared/metroTileStyle";
+import { MetroTileIcon } from "./MetroTileIcon";
 import { getSystemStats } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
 import { listDesktopShortcuts } from "../shared/ipc";
 import { listenEvent } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
+import { openDeckContextMenu } from "../shared/nativeContextMenu";
+import { selectTileElement } from "../shared/tileSelection";
 import { queryClipboardHistory } from "../shared/ipc";
 import { runQuickCommand } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
@@ -17,7 +34,7 @@ import type { LoadedPlugin } from "../shared/ipc";
 import type { QuickCommandResult } from "../shared/ipc";
 import { SchemaForm } from "../shared/schemaForm";
 import { useTodoSources } from "../shared/todoSources";
-import type { CardInstance } from "../shared/types";
+import type { CardInstance, OrganizerTileSize } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
@@ -74,6 +91,9 @@ interface BuiltinCardProps {
   card: CardInstance;
   plugin: LoadedPlugin;
   layoutLocked: boolean;
+  singleClickOpen?: boolean;
+  organizerTileSize?: OrganizerTileSize;
+  onUpdateOrganizerTileSize?: (next: OrganizerTileSize) => void;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -86,25 +106,30 @@ interface BuiltinCardProps {
 }
 
 type OrganizerGroupKind = "app" | "url" | "folder" | "file";
+type OrganizerTileView = "flow" | "grid";
 
 const ORGANIZER_GROUP_META: Record<
   OrganizerGroupKind,
-  { title: string; icon: string }
+  { title: string; rgb: string }
 > = {
-  app: { title: "应用与快捷方式", icon: "🚀" },
-  url: { title: "网页捷径", icon: "🌐" },
-  folder: { title: "桌面文件夹", icon: "📁" },
-  file: { title: "桌面文件", icon: "📄" },
+  app: { title: "应用与快捷方式", rgb: METRO_TONE_RGB.app },
+  url: { title: "网页捷径", rgb: METRO_TONE_RGB.url },
+  folder: { title: "桌面文件夹", rgb: METRO_TONE_RGB.folder },
+  file: { title: "桌面文件", rgb: METRO_TONE_RGB["file-default"] },
 };
 
 /**
- * 原生桌面快捷整理卡片（单次拉取缓存图标 + 隐藏系统桌面图标联动）
+ * 原生桌面快捷整理卡片（Windows Phone 高密度 Metro 磁贴流 + 隐藏系统桌面图标联动）
  */
 function DesktopOrganizerNativeCard({
   card,
+  singleClickOpen = false,
+  organizerTileSize,
   onUpdateCard,
 }: {
   card: CardInstance;
+  singleClickOpen?: boolean;
+  organizerTileSize?: OrganizerTileSize;
   onUpdateCard: (next: CardInstance) => void;
 }) {
   const cfg = card.pluginConfig ?? {};
@@ -114,6 +139,7 @@ function DesktopOrganizerNativeCard({
       : typeof cfg.hideSystemDesktopIcons === "boolean"
         ? cfg.hideSystemDesktopIcons
         : true;
+  const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
 
   const [shortcuts, setShortcuts] = useState<DesktopShortcut[]>([]);
   const [activeKind, setActiveKind] = useState<"all" | OrganizerGroupKind>(
@@ -173,14 +199,274 @@ function DesktopOrganizerNativeCard({
     }
   };
 
-  const filtered = shortcuts.filter(
-    (item) => activeKind === "all" || item.kind === activeKind,
-  );
+  const handleToggleTileView = () => {
+    const nextView: OrganizerTileView = tileView === "flow" ? "grid" : "flow";
+    onUpdateCard({
+      ...card,
+      pluginConfig: {
+        ...(card.pluginConfig ?? {}),
+        tileView: nextView,
+      },
+    });
+  };
+
+  const handleOpenShortcut = (
+    item: DesktopShortcut,
+    kind: OrganizerGroupKind,
+  ) => {
+    setErrorMsg(null);
+    const action =
+      kind === "folder"
+        ? openFolderOrTerminal(item.path, false)
+        : launchTool({ path: item.path });
+    void action.catch((err) => {
+      setErrorMsg(
+        `打开「${item.name}」失败：${
+          err instanceof Error ? err.message : "未知错误"
+        }`,
+      );
+    });
+  };
+
+  const { kindCounts, grouped, filtered } = useMemo(() => {
+    const counts: Record<"all" | OrganizerGroupKind, number> = {
+      all: shortcuts.length,
+      app: 0,
+      url: 0,
+      folder: 0,
+      file: 0,
+    };
+    const buckets: Record<OrganizerGroupKind, DesktopShortcut[]> = {
+      app: [],
+      url: [],
+      folder: [],
+      file: [],
+    };
+    for (const item of shortcuts) {
+      if (
+        item.kind === "app" ||
+        item.kind === "url" ||
+        item.kind === "folder" ||
+        item.kind === "file"
+      ) {
+        counts[item.kind] += 1;
+        buckets[item.kind].push(item);
+      }
+    }
+    return {
+      kindCounts: counts,
+      grouped: buckets,
+      filtered: activeKind === "all" ? shortcuts : buckets[activeKind],
+    };
+  }, [shortcuts, activeKind]);
+
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
+  const resolvedTileSize = clampOrganizerTileSize(organizerTileSize);
+  const flowMetrics = resolveFlowTileMetrics(resolvedTileSize.flow);
+  const gridMetrics = resolveGridTileMetrics(resolvedTileSize.grid);
+  const activeMetrics = tileView === "grid" ? gridMetrics : flowMetrics;
+  const tileGridStyle: CSSProperties = {
+    gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${activeMetrics.minWidth}px), 1fr))`,
+    gap: `${activeMetrics.gap}px`,
+  };
+
+  const renderTile = (item: DesktopShortcut, kind: OrganizerGroupKind) => {
+    const visual = resolveShortcutTileVisual(item);
+    const shapeClass =
+      visual.shape === "folder"
+        ? "td-metro-tile-folder"
+        : visual.shape === "file"
+          ? "td-metro-tile-file"
+          : "";
+
+    const tileStyle: CSSProperties =
+      tileView === "grid"
+        ? ({
+            "--tile-rgb": visual.rgb,
+            height: `${gridMetrics.height}px`,
+            padding: `${gridMetrics.pad}px`,
+          } as CSSProperties)
+        : ({
+            "--tile-rgb": visual.rgb,
+            height: `${flowMetrics.height}px`,
+            padding: `${flowMetrics.padY}px ${flowMetrics.padX}px`,
+            gap: `${flowMetrics.innerGap}px`,
+          } as CSSProperties);
+
+    return (
+      <button
+        key={`${kind}-${item.path}`}
+        type="button"
+        data-selectable-tile="true"
+        data-metro-kind={kind}
+        data-metro-tone={visual.tone}
+        data-metro-view={tileView}
+        data-metro-size={String(activeMetrics.minWidth)}
+        style={tileStyle}
+        title={`${item.path}（${singleClickOpen ? "单击打开" : "双击打开"}）`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          selectTileElement(e.currentTarget);
+          setErrorMsg(null);
+          openDeckContextMenu({
+            kind: "local-path",
+            path: item.path,
+            x: e.clientX,
+            y: e.clientY,
+            isDir: kind === "folder",
+            title: item.name,
+            iconDataUrl: item.iconDataUrl,
+            shiftKey: e.shiftKey,
+            onExecuted: () => {
+              window.setTimeout(() => {
+                void loadShortcuts();
+              }, 300);
+            },
+            onError: (err) => {
+              setErrorMsg(
+                `打开「${item.name}」右键菜单失败：${
+                  err instanceof Error ? err.message : "未知错误"
+                }`,
+              );
+            },
+          });
+        }}
+        onClick={(e) => {
+          selectTileElement(e.currentTarget);
+          if (singleClickOpen) {
+            handleOpenShortcut(item, kind);
+          }
+        }}
+        onDoubleClick={
+          !singleClickOpen ? () => handleOpenShortcut(item, kind) : undefined
+        }
+        onKeyDown={(e) => {
+          if (!singleClickOpen && e.key === "Enter") {
+            e.preventDefault();
+            handleOpenShortcut(item, kind);
+          }
+        }}
+        className={`td-metro-tile ${shapeClass} text-left min-w-0 ${
+          tileView === "grid"
+            ? "flex flex-col justify-between"
+            : "flex items-center"
+        }`}
+      >
+        {tileView === "grid" ? (
+          <>
+            <div className="flex items-start justify-between gap-1 w-full">
+              {item.iconDataUrl ? (
+                <span
+                  style={{
+                    width: `${gridMetrics.iconBox}px`,
+                    height: `${gridMetrics.iconBox}px`,
+                  }}
+                  className="td-metro-icon-plate inline-flex items-center justify-center shrink-0"
+                >
+                  <img
+                    src={item.iconDataUrl}
+                    alt=""
+                    style={{
+                      width: `${gridMetrics.iconImg}px`,
+                      height: `${gridMetrics.iconImg}px`,
+                    }}
+                    className="object-contain rounded-md"
+                  />
+                </span>
+              ) : (
+                <span
+                  style={{
+                    width: `${gridMetrics.iconBox}px`,
+                    height: `${gridMetrics.iconBox}px`,
+                  }}
+                  className="td-metro-icon-glyph inline-flex items-center justify-center shrink-0"
+                >
+                  <MetroTileIcon
+                    kind={visual.iconKind}
+                    size={gridMetrics.iconGlyph}
+                  />
+                </span>
+              )}
+              <span
+                style={{ fontSize: `${gridMetrics.badgeSize}px` }}
+                className="px-1.5 py-[1px] font-mono font-bold tracking-tight shrink-0 td-metro-badge"
+              >
+                {visual.badge}
+              </span>
+            </div>
+            <span
+              style={{ fontSize: `${gridMetrics.titleSize}px` }}
+              className="font-semibold leading-[1.2] line-clamp-2 break-words w-full"
+            >
+              {item.name}
+            </span>
+          </>
+        ) : (
+          <>
+            {item.iconDataUrl ? (
+              <span
+                style={{
+                  width: `${flowMetrics.iconBox}px`,
+                  height: `${flowMetrics.iconBox}px`,
+                }}
+                className="td-metro-icon-plate inline-flex items-center justify-center shrink-0"
+              >
+                <img
+                  src={item.iconDataUrl}
+                  alt=""
+                  style={{
+                    width: `${flowMetrics.iconImg}px`,
+                    height: `${flowMetrics.iconImg}px`,
+                  }}
+                  className="object-contain"
+                />
+              </span>
+            ) : (
+              <span
+                style={{
+                  width: `${flowMetrics.iconBox}px`,
+                  height: `${flowMetrics.iconBox}px`,
+                }}
+                className="td-metro-icon-glyph inline-flex items-center justify-center shrink-0"
+              >
+                <MetroTileIcon
+                  kind={visual.iconKind}
+                  size={flowMetrics.iconGlyph}
+                />
+              </span>
+            )}
+            <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+              <div
+                style={{ fontSize: `${flowMetrics.titleSize}px` }}
+                className="font-semibold leading-tight truncate"
+              >
+                {item.name}
+              </div>
+              <div className="flex items-center justify-between gap-1 leading-none">
+                <span
+                  style={{ fontSize: `${flowMetrics.metaSize}px` }}
+                  className="truncate td-metro-meta"
+                >
+                  {visual.metaText}
+                </span>
+                <span
+                  style={{ fontSize: `${flowMetrics.badgeSize}px` }}
+                  className="px-1.5 py-[1px] font-mono font-bold tracking-tight shrink-0 td-metro-badge"
+                >
+                  {visual.badge}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
+      </button>
+    );
+  };
 
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg td-surface-item border td-border-soft shrink-0">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl td-surface-item border td-border-soft shrink-0">
         <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer select-none">
           <input
             type="checkbox"
@@ -190,17 +476,42 @@ function DesktopOrganizerNativeCard({
           />
           <span>隐藏系统桌面图标</span>
         </label>
-        <button
-          type="button"
-          onClick={() => void loadShortcuts()}
-          disabled={loading}
-          className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px] hover:brightness-105 disabled:opacity-60"
-        >
-          {loading ? "扫描中" : "刷新"}
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="organizer-view-toggle"
+            title={
+              tileView === "flow"
+                ? "切换为 WP 方格磁贴墙"
+                : "切换为高密度磁贴流"
+            }
+            onClick={handleToggleTileView}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[10px] hover:brightness-105"
+          >
+            {tileView === "flow" ? (
+              <>
+                <LayoutGrid size={11} aria-hidden="true" />
+                <span>方格墙</span>
+              </>
+            ) : (
+              <>
+                <Rows3 size={11} aria-hidden="true" />
+                <span>磁贴流</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadShortcuts()}
+            disabled={loading}
+            className="px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[10px] hover:brightness-105 disabled:opacity-60"
+          >
+            {loading ? "扫描中" : "刷新"}
+          </button>
+        </div>
       </div>
 
-      <div className="flex gap-1 shrink-0">
+      <div className="flex items-center gap-1 p-0.5 rounded-xl td-surface-hover shrink-0">
         {(
           [
             { id: "all", label: "全部" },
@@ -209,24 +520,27 @@ function DesktopOrganizerNativeCard({
             { id: "folder", label: "目录" },
             { id: "file", label: "文件" },
           ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setActiveKind(tab.id)}
-            className={`flex-1 py-1 px-1.5 rounded-md text-[10px] transition ${
-              activeKind === tab.id
-                ? "bg-[var(--td-accent)] text-white font-semibold"
-                : "text-[var(--td-text-muted)] hover:td-surface-hover"
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+        ).map((tab) => {
+          const count = kindCounts[tab.id];
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              data-active={activeKind === tab.id ? "true" : "false"}
+              onClick={() => setActiveKind(tab.id)}
+              className="td-metro-pivot-tab flex-1 py-1 px-1 text-[10px] inline-flex items-center justify-center gap-1"
+            >
+              <span>{tab.label}</span>
+              {count > 0 && (
+                <span className="text-[9px] font-mono opacity-75">{count}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {errorMsg && (
-        <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[10px] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[10px] shrink-0">
           <span className="truncate">{errorMsg}</span>
           <button
             type="button"
@@ -244,55 +558,31 @@ function DesktopOrganizerNativeCard({
           <div className="h-full min-h-[100px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
             当前分类下暂无桌面项目
           </div>
+        ) : activeKind !== "all" ? (
+          <div style={tileGridStyle} className="grid">
+            {filtered.map((item) => renderTile(item, activeKind))}
+          </div>
         ) : (
           order.map((kind) => {
-            const groupItems = filtered.filter((i) => i.kind === kind);
+            const groupItems = grouped[kind];
             if (groupItems.length === 0) {
               return null;
             }
+            const groupMeta = ORGANIZER_GROUP_META[kind];
             return (
               <div key={kind}>
-                <div className="text-[10px] font-bold text-[var(--td-text-muted)] mb-1">
-                  {ORGANIZER_GROUP_META[kind].title} ({groupItems.length})
+                <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-wide text-[var(--td-text-muted)] mb-1">
+                  <span
+                    className="td-metro-group-dot"
+                    style={{ "--tile-rgb": groupMeta.rgb } as CSSProperties}
+                  />
+                  <span>{groupMeta.title}</span>
+                  <span className="font-mono opacity-75">
+                    ({groupItems.length})
+                  </span>
                 </div>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-1.5">
-                  {groupItems.map((item) => (
-                    <button
-                      key={`${kind}-${item.path}`}
-                      type="button"
-                      title={item.path}
-                      onClick={() => {
-                        setErrorMsg(null);
-                        const action =
-                          kind === "folder"
-                            ? openFolderOrTerminal(item.path, false)
-                            : launchTool({ path: item.path });
-                        void action.catch((err) => {
-                          setErrorMsg(
-                            `打开「${item.name}」失败：${
-                              err instanceof Error ? err.message : "未知错误"
-                            }`,
-                          );
-                        });
-                      }}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft hover:border-[var(--td-accent)] text-left min-w-0 transition"
-                    >
-                      {item.iconDataUrl ? (
-                        <img
-                          src={item.iconDataUrl}
-                          alt=""
-                          className="w-5 h-5 object-contain shrink-0 rounded"
-                        />
-                      ) : (
-                        <span className="w-5 h-5 inline-flex items-center justify-center shrink-0 text-sm">
-                          {ORGANIZER_GROUP_META[kind].icon}
-                        </span>
-                      )}
-                      <span className="text-[11px] truncate flex-1">
-                        {item.name}
-                      </span>
-                    </button>
-                  ))}
+                <div style={tileGridStyle} className="grid">
+                  {groupItems.map((item) => renderTile(item, kind))}
                 </div>
               </div>
             );
@@ -1570,6 +1860,9 @@ export function BuiltinPluginCard({
   card,
   plugin,
   layoutLocked,
+  singleClickOpen = false,
+  organizerTileSize,
+  onUpdateOrganizerTileSize,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -1605,6 +1898,8 @@ export function BuiltinPluginCard({
         return (
           <DesktopOrganizerNativeCard
             card={card}
+            singleClickOpen={singleClickOpen}
+            organizerTileSize={organizerTileSize}
             onUpdateCard={onUpdateCard}
           />
         );
@@ -1691,6 +1986,135 @@ export function BuiltinPluginCard({
               value={configDraft}
               onChange={setConfigDraft}
             />
+
+            {card.pluginTypeId === "desktop-organizer" &&
+              onUpdateOrganizerTileSize &&
+              (() => {
+                const currentSize = clampOrganizerTileSize(organizerTileSize);
+                const flowPreview = resolveFlowTileMetrics(currentSize.flow);
+                const gridPreview = resolveGridTileMetrics(currentSize.grid);
+                const isDefault =
+                  currentSize.flow === DEFAULT_ORGANIZER_TILE_SIZE.flow &&
+                  currentSize.grid === DEFAULT_ORGANIZER_TILE_SIZE.grid;
+                return (
+                  <div className="rounded-xl border td-border-soft td-surface-item p-2.5 space-y-2.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--td-text-primary)]">
+                        磁贴尺寸（即时同步设置）
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isDefault}
+                        data-testid="organizer-card-tile-size-reset"
+                        onClick={() =>
+                          onUpdateOrganizerTileSize({
+                            ...DEFAULT_ORGANIZER_TILE_SIZE,
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-hover text-[10px] disabled:opacity-45"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--td-text-muted)]">
+                          磁贴流（横向）
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--td-text-primary)]">
+                          {flowPreview.minWidth} × {flowPreview.height} px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="磁贴流大小"
+                        data-testid="organizer-card-flow-slider"
+                        min={ORGANIZER_FLOW_SIZE_RANGE.min}
+                        max={ORGANIZER_FLOW_SIZE_RANGE.max}
+                        step={ORGANIZER_FLOW_SIZE_RANGE.step}
+                        value={currentSize.flow}
+                        onChange={(e) =>
+                          onUpdateOrganizerTileSize({
+                            ...currentSize,
+                            flow: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[var(--td-accent)]"
+                      />
+                      <div className="flex items-center gap-1">
+                        {ORGANIZER_FLOW_PRESETS.map((preset) => (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() =>
+                              onUpdateOrganizerTileSize({
+                                ...currentSize,
+                                flow: preset.value,
+                              })
+                            }
+                            className={`flex-1 py-0.5 rounded-md border td-border-soft text-[10px] ${
+                              currentSize.flow === preset.value
+                                ? "bg-[var(--td-accent)] text-white"
+                                : "td-surface-hover text-[var(--td-text-primary)]"
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--td-text-muted)]">
+                          方格墙（矩阵）
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--td-text-primary)]">
+                          {gridPreview.minWidth} × {gridPreview.height} px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="方格墙大小"
+                        data-testid="organizer-card-grid-slider"
+                        min={ORGANIZER_GRID_SIZE_RANGE.min}
+                        max={ORGANIZER_GRID_SIZE_RANGE.max}
+                        step={ORGANIZER_GRID_SIZE_RANGE.step}
+                        value={currentSize.grid}
+                        onChange={(e) =>
+                          onUpdateOrganizerTileSize({
+                            ...currentSize,
+                            grid: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[var(--td-accent)]"
+                      />
+                      <div className="flex items-center gap-1">
+                        {ORGANIZER_GRID_PRESETS.map((preset) => (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() =>
+                              onUpdateOrganizerTileSize({
+                                ...currentSize,
+                                grid: preset.value,
+                              })
+                            }
+                            className={`flex-1 py-0.5 rounded-md border td-border-soft text-[10px] ${
+                              currentSize.grid === preset.value
+                                ? "bg-[var(--td-accent)] text-white"
+                                : "td-surface-hover text-[var(--td-text-primary)]"
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
             <div className="flex justify-end gap-2 pt-1">
               <button

@@ -31,7 +31,8 @@ import { resolveAvailableThemes } from "./themeEngine";
 import { resolveThemeDefaultOpacity } from "./themeEngine";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
 import { privacyLockAll } from "./ipc";
-import type { CardInstance } from "./types";
+import { clampOrganizerTileSize } from "./metroTileStyle";
+import type { CardInstance, OrganizerTileSize } from "./types";
 import type { DesktopRect } from "./types";
 import type { DockSettings } from "./types";
 import type { LayoutHistoryEntry } from "./types";
@@ -832,6 +833,21 @@ export function useCardWorkspace({
     });
   }, [availableThemes]);
 
+  const handleUpdateOrganizerTileSize = useCallback(
+    (nextSize: OrganizerTileSize) => {
+      const clamped = clampOrganizerTileSize(nextSize);
+      setSettings((prev) => {
+        const next: DockSettings = {
+          ...prev,
+          organizerTileSize: clamped,
+        };
+        void saveSettings(next);
+        return next;
+      });
+    },
+    [],
+  );
+
   return {
     cards,
     setCards,
@@ -855,6 +871,7 @@ export function useCardWorkspace({
     handleApplyRecommendedLayout,
     handleCreateCard,
     handleCycleTheme,
+    handleUpdateOrganizerTileSize,
     refreshWorkspace,
   };
 }

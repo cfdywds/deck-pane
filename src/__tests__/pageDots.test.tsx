@@ -131,6 +131,7 @@ describe("DesktopApp 视口翻页接线", () => {
       fullscreenQuiet: true,
       layoutLocked: false,
       autostart: false,
+      singleClickOpen: false,
       orbPosition: { xPct: 0.9, yPct: 0.8 },
       hotkeys: {
         toggleDrawer: "Alt+\\",
@@ -342,6 +343,7 @@ const drawerSettingsSeed = {
   fullscreenQuiet: true,
   layoutLocked: false,
   autostart: false,
+  singleClickOpen: false,
   orbPosition: { xPct: 0.9, yPct: 0.8 },
   hotkeys: {
     toggleDrawer: "Alt+\\",

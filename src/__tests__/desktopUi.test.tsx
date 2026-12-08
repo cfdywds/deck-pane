@@ -35,6 +35,10 @@ const ipcMocks = vi.hoisted(() => ({
   readNote: vi.fn(),
   listVaultEntries: vi.fn(),
   fetchUrlMetadata: vi.fn(),
+  listDesktopShortcuts: vi.fn(),
+  launchTool: vi.fn(),
+  openFolderOrTerminal: vi.fn(),
+  setDesktopIconsHidden: vi.fn(),
   listenCardsUpdated: vi.fn(),
   listenSettingsUpdated: vi.fn(),
   listenPluginsUpdated: vi.fn(),
@@ -65,6 +69,10 @@ vi.mock("../shared/ipc", () => ({
   readNote: ipcMocks.readNote,
   listVaultEntries: ipcMocks.listVaultEntries,
   fetchUrlMetadata: ipcMocks.fetchUrlMetadata,
+  listDesktopShortcuts: ipcMocks.listDesktopShortcuts,
+  launchTool: ipcMocks.launchTool,
+  openFolderOrTerminal: ipcMocks.openFolderOrTerminal,
+  setDesktopIconsHidden: ipcMocks.setDesktopIconsHidden,
   listenCardsUpdated: ipcMocks.listenCardsUpdated,
   listenSettingsUpdated: ipcMocks.listenSettingsUpdated,
   listenPluginsUpdated: ipcMocks.listenPluginsUpdated,
@@ -225,6 +233,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
       fullscreenQuiet: true,
       layoutLocked: false,
       autostart: false,
+      singleClickOpen: false,
       orbPosition: { xPct: 0.9, yPct: 0.8 },
       hotkeys: {
         toggleDrawer: "Alt+\\",
@@ -381,6 +390,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
       fullscreenQuiet: true,
       layoutLocked: false,
       autostart: false,
+      singleClickOpen: false,
       orbPosition: { xPct: 0.9, yPct: 0.8 },
       hotkeys: {
         toggleDrawer: "Alt+\\",
@@ -436,6 +446,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
       fullscreenQuiet: true,
       layoutLocked: false,
       autostart: false,
+      singleClickOpen: false,
       cardOpacity: 1,
       privacy: { autoLockMinutes: 5, lockOnBlur: true, helloEnabled: true },
       orbPosition: { xPct: 0.9, yPct: 0.8 },
@@ -578,6 +589,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
       fullscreenQuiet: true,
       layoutLocked: false,
       autostart: false,
+      singleClickOpen: false,
       cardOpacity: 1,
       privacy: { autoLockMinutes: 5, lockOnBlur: true, helloEnabled: true },
       orbPosition: { xPct: 0.9, yPct: 0.8 },
@@ -1286,5 +1298,106 @@ describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", (
       }),
       true,
     );
+  });
+
+  it("桌面快捷整理卡默认双击打开快捷方式，开启 singleClickOpen 后单击打开", async () => {
+    const organizerPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "builtin.desktop-organizer",
+        name: "桌面整理",
+        version: "1.0.0",
+        permissions: ["fs.read", "shell.launch"],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "desktop-organizer",
+              title: "桌面快捷整理",
+              entry: "index.html",
+              defaultSize: { width: 400, height: 480 },
+            },
+          ],
+        },
+      },
+      pluginDir: "builtin",
+      themes: [],
+    };
+    const organizerCard: CardInstance = {
+      ...sampleNoteCard,
+      id: "starter-organizer",
+      kind: "plugin",
+      pluginTypeId: "desktop-organizer",
+      title: "桌面快捷整理",
+      pluginConfig: { hideSystemIcons: true },
+    };
+    ipcMocks.listDesktopShortcuts.mockResolvedValue([
+      {
+        name: "VSCode",
+        path: "C:\\Users\\Public\\Desktop\\VSCode.lnk",
+        kind: "app",
+        scope: "public",
+      },
+      {
+        name: "项目目录",
+        path: "D:\\Projects",
+        kind: "folder",
+        scope: "user",
+      },
+    ]);
+    ipcMocks.launchTool.mockResolvedValue(undefined);
+    ipcMocks.openFolderOrTerminal.mockResolvedValue(undefined);
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <CardContent
+        card={organizerCard}
+        plugins={[organizerPlugin]}
+        enabledPluginIds={["builtin.desktop-organizer"]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        singleClickOpen={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const appBtn = await screen.findByText("VSCode");
+    fireEvent.click(appBtn);
+    expect(ipcMocks.launchTool).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(appBtn);
+    await waitFor(() => {
+      expect(ipcMocks.launchTool).toHaveBeenCalledWith({
+        path: "C:\\Users\\Public\\Desktop\\VSCode.lnk",
+      });
+    });
+
+    const folderBtn = screen.getByText("项目目录");
+    fireEvent.doubleClick(folderBtn);
+    await waitFor(() => {
+      expect(ipcMocks.openFolderOrTerminal).toHaveBeenCalledWith("D:\\Projects", false);
+    });
+
+    rerender(
+      <CardContent
+        card={organizerCard}
+        plugins={[organizerPlugin]}
+        enabledPluginIds={["builtin.desktop-organizer"]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        singleClickOpen={true}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("VSCode"));
+    await waitFor(() => {
+      expect(ipcMocks.launchTool).toHaveBeenCalledTimes(2);
+    });
   });
 });

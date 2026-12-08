@@ -141,6 +141,33 @@ impl Default for PrivacySettingsData {
     }
 }
 
+/// 桌面快捷整理磁贴尺寸配置（分别控制磁贴流与方格墙的基准宽度像素）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OrganizerTileSizeData {
+    pub flow: u32,
+    pub grid: u32,
+}
+
+impl Default for OrganizerTileSizeData {
+    fn default() -> Self {
+        Self {
+            flow: 176,
+            grid: 108,
+        }
+    }
+}
+
+impl OrganizerTileSizeData {
+    /// 限制磁贴流与方格墙尺寸在合法像素区间内
+    pub fn clamped(self) -> Self {
+        Self {
+            flow: self.flow.clamp(120, 240),
+            grid: self.grid.clamp(76, 160),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
@@ -151,8 +178,12 @@ pub struct DockSettingsData {
     pub fullscreen_quiet: bool,
     pub layout_locked: bool,
     pub autostart: bool,
+    /// 是否允许单击打开应用、文件与快捷方式（默认 false，即双击打开）
+    pub single_click_open: bool,
     /// 卡片全局透明度系数（0.35 ~ 1）
     pub card_opacity: f64,
+    /// 桌面快捷整理「磁贴流」与「方格墙」尺寸配置
+    pub organizer_tile_size: OrganizerTileSizeData,
     pub custom_data_dir: Option<String>,
     pub orb_position: OrbPositionData,
     pub hotkeys: HotkeyConfig,
@@ -170,7 +201,9 @@ impl Default for DockSettingsData {
             fullscreen_quiet: true,
             layout_locked: false,
             autostart: false,
+            single_click_open: false,
             card_opacity: 0.66,
+            organizer_tile_size: OrganizerTileSizeData::default(),
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             hotkeys: HotkeyConfig::default(),
@@ -2744,8 +2777,9 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
     let raw = fs::read_to_string(&settings_path).map_err(|e| format!("读取设置失败: {e}"))?;
     let mut settings: DockSettingsData =
         serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))?;
-    // 透明度做一次边界归一，防止手改配置文件后写入非法系数（0.30 ~ 1.0）
+    // 透明度与磁贴尺寸做边界归一，防止手改配置文件后写入非法系数
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
+    settings.organizer_tile_size = settings.organizer_tile_size.clamped();
     Ok(settings)
 }
 
@@ -3314,10 +3348,12 @@ pub fn load_settings(state: State<'_, AppState>) -> Result<DockSettingsData, Str
 /// 保存应用全局设置，更新引导目录指针、同步系统自启与运行时句柄并广播更新
 #[tauri::command]
 pub fn save_settings(
-    settings: DockSettingsData,
+    mut settings: DockSettingsData,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
+    settings.organizer_tile_size = settings.organizer_tile_size.clone().clamped();
     let prev_settings = load_settings_from_paths(&state.paths).unwrap_or_default();
     save_settings_to_paths(&state.paths, &settings)?;
     write_bootstrap_custom_dir(&state.bootstrap_file, settings.custom_data_dir.as_deref())?;
@@ -3478,6 +3514,25 @@ pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Resul
     tokio::task::spawn_blocking(move || shell_ops::open_folder_or_terminal(&path, open_terminal))
         .await
         .map_err(|e| format!("打开路径线程异常: {e}"))?
+}
+
+/// 在当前光标位置弹出指定本地文件或目录的 Windows 原生 Shell 右键菜单
+#[tauri::command]
+pub async fn show_native_context_menu(
+    path: String,
+    extended: Option<bool>,
+) -> Result<crate::win32::context_menu::NativeContextMenuResult, String> {
+    crate::win32::context_menu::show_native_context_menu_async(&path, extended.unwrap_or(false))
+        .await
+}
+
+/// 执行主题化右键菜单选中的原生系统级文件/目录动作
+#[tauri::command]
+pub async fn execute_context_menu_action(
+    path: String,
+    action: crate::win32::context_menu::ContextMenuAction,
+) -> Result<crate::win32::context_menu::NativeContextMenuResult, String> {
+    crate::win32::context_menu::execute_context_menu_action_async(&path, action).await
 }
 
 /// 抓取网页链接标题与 Favicon 元数据
@@ -3854,15 +3909,64 @@ mod tests {
         let default_settings = load_settings_from_paths(&paths).unwrap();
         assert_eq!(default_settings.dock_edge, DockEdge::Right);
         assert_eq!(default_settings.hotkeys.toggle_drawer, "Alt+\\");
+        assert!(!default_settings.single_click_open);
+        assert_eq!(
+            default_settings.organizer_tile_size,
+            OrganizerTileSizeData {
+                flow: 176,
+                grid: 108,
+            }
+        );
 
         let mut updated = default_settings;
         updated.dock_edge = DockEdge::Left;
         updated.theme_id = "soft-mica".to_string();
+        updated.single_click_open = true;
+        updated.organizer_tile_size = OrganizerTileSizeData {
+            flow: 224,
+            grid: 140,
+        };
         save_settings_to_paths(&paths, &updated).unwrap();
 
         let reloaded = load_settings_from_paths(&paths).unwrap();
         assert_eq!(reloaded.dock_edge, DockEdge::Left);
         assert_eq!(reloaded.theme_id, "soft-mica");
+        assert!(reloaded.single_click_open);
+        assert_eq!(
+            reloaded.organizer_tile_size,
+            OrganizerTileSizeData {
+                flow: 224,
+                grid: 140,
+            }
+        );
+
+        // 越界尺寸加载时应自动夹取至安全范围
+        let mut clamped_candidate = reloaded;
+        clamped_candidate.organizer_tile_size = OrganizerTileSizeData {
+            flow: 40,
+            grid: 999,
+        };
+        save_settings_to_paths(&paths, &clamped_candidate).unwrap();
+        let clamped_reloaded = load_settings_from_paths(&paths).unwrap();
+        assert_eq!(
+            clamped_reloaded.organizer_tile_size,
+            OrganizerTileSizeData {
+                flow: 120,
+                grid: 160,
+            }
+        );
+
+        // 旧版 settings.json 缺省字段时，反序列化应默认回退新默认尺寸与双击打开
+        let legacy_json = r#"{"themeId":"light-frosted","dockEdge":"right"}"#;
+        let legacy_parsed: DockSettingsData = serde_json::from_str(legacy_json).unwrap();
+        assert!(!legacy_parsed.single_click_open);
+        assert_eq!(
+            legacy_parsed.organizer_tile_size,
+            OrganizerTileSizeData {
+                flow: 176,
+                grid: 108,
+            }
+        );
 
         fs::remove_dir_all(&root).ok();
     }

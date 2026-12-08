@@ -18,6 +18,7 @@ import { EntryRow } from "./EntryRow";
 interface Props {
   card: CardInstance;
   layoutLocked: boolean;
+  singleClickOpen?: boolean;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -43,6 +44,7 @@ function isHttpUrl(raw: string): boolean {
 export function ContainerCard({
   card,
   layoutLocked,
+  singleClickOpen = false,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -296,21 +298,24 @@ export function ContainerCard({
               </span>
             </div>
           ) : (
-            card.items.map((item) => (
-              <EntryRow
-                key={item.id}
-                item={item}
-                onLaunch={handleLaunchItem}
-                onOpenTerminal={(path) => openFolderOrTerminal(path, true)}
-                onCopyVault={handleCopyVault}
-                onRemove={(itemId) =>
-                  onUpdateCard({
-                    ...card,
-                    items: card.items.filter((i) => i.id !== itemId),
-                  })
-                }
-              />
-            ))
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-1.5">
+              {card.items.map((item) => (
+                <EntryRow
+                  key={item.id}
+                  item={item}
+                  singleClickOpen={singleClickOpen}
+                  onLaunch={handleLaunchItem}
+                  onOpenTerminal={(path) => openFolderOrTerminal(path, true)}
+                  onCopyVault={handleCopyVault}
+                  onRemove={(itemId) =>
+                    onUpdateCard({
+                      ...card,
+                      items: card.items.filter((i) => i.id !== itemId),
+                    })
+                  }
+                />
+              ))}
+            </div>
           )}
         </div>
       </CardShell>

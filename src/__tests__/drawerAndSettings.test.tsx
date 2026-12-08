@@ -97,6 +97,7 @@ const baseSettings: DockSettings = {
   fullscreenQuiet: true,
   layoutLocked: false,
   autostart: false,
+  singleClickOpen: false,
   cardOpacity: 1,
   privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
   orbPosition: {
@@ -682,6 +683,91 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
             hiddenInDrawer: false,
           }),
         ]),
+      );
+    });
+  });
+
+  it("默认双击打开条目，在设置开启单击打开开关后切换为单击打开", async () => {
+    render(<SettingsApp />);
+    const singleClickToggle = (await screen.findByTestId(
+      "single-click-open-toggle",
+    )) as HTMLInputElement;
+    expect(singleClickToggle.checked).toBe(false);
+
+    fireEvent.click(singleClickToggle);
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          singleClickOpen: true,
+        }),
+      );
+    });
+
+    cleanup();
+    setupDefaultMocks(sampleCards, { ...baseSettings, singleClickOpen: false });
+    render(<DrawerApp />);
+    const entry = await screen.findByText("Postman");
+
+    fireEvent.click(entry);
+    expect(ipcMocks.launchTool).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(entry);
+    await waitFor(() => {
+      expect(ipcMocks.launchTool).toHaveBeenCalledTimes(1);
+    });
+
+    cleanup();
+    vi.clearAllMocks();
+    setupDefaultMocks(sampleCards, { ...baseSettings, singleClickOpen: true });
+    render(<DrawerApp />);
+    const entrySingle = await screen.findByText("Postman");
+
+    fireEvent.click(entrySingle);
+    await waitFor(() => {
+      expect(ipcMocks.launchTool).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("在主题与外观设置中可分别调整磁贴流与方格墙大小并支持恢复默认", async () => {
+    render(<SettingsApp />);
+    const themeTabBtn = await screen.findByRole("button", {
+      name: "主题与外观",
+    });
+    fireEvent.click(themeTabBtn);
+
+    const flowSlider = (await screen.findByTestId(
+      "flow-tile-size-slider",
+    )) as HTMLInputElement;
+    const gridSlider = (await screen.findByTestId(
+      "grid-tile-size-slider",
+    )) as HTMLInputElement;
+    expect(flowSlider.value).toBe("176");
+    expect(gridSlider.value).toBe("108");
+
+    fireEvent.change(flowSlider, { target: { value: "216" } });
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          organizerTileSize: { flow: 216, grid: 108 },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("grid-tile-preset-128"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          organizerTileSize: { flow: 216, grid: 128 },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("organizer-tile-size-reset"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          organizerTileSize: { flow: 176, grid: 108 },
+        }),
       );
     });
   });
