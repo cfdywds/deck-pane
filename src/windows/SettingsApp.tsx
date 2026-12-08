@@ -235,6 +235,21 @@ export function SettingsApp({
   const settingsRef = useRef<DockSettings>(settings);
   settingsRef.current = settings;
   const resolvedAdjacentEdges = adjacentEdges ?? fetchedAdjacentEdges;
+  const sliderSaveTimerRef = useRef<number | null>(null);
+  const pendingSliderSettingsRef = useRef<DockSettings | null>(null);
+  const sliderSavePrevRef = useRef<DockSettings | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sliderSaveTimerRef.current !== null && pendingSliderSettingsRef.current) {
+        window.clearTimeout(sliderSaveTimerRef.current);
+        sliderSaveTimerRef.current = null;
+        void saveSettings(pendingSliderSettingsRef.current);
+        pendingSliderSettingsRef.current = null;
+        sliderSavePrevRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => installNativeContextMenuGuard(), []);
 
@@ -345,7 +360,13 @@ export function SettingsApp({
 
   const updateAndSaveSettings = useCallback(
     async (next: DockSettings, notice?: string) => {
-      const prevSettings = settingsRef.current;
+      if (sliderSaveTimerRef.current !== null) {
+        window.clearTimeout(sliderSaveTimerRef.current);
+        sliderSaveTimerRef.current = null;
+      }
+      pendingSliderSettingsRef.current = null;
+      const prevSettings = sliderSavePrevRef.current ?? settingsRef.current;
+      sliderSavePrevRef.current = null;
       settingsRef.current = next;
       setSettings(next);
       try {
@@ -362,6 +383,37 @@ export function SettingsApp({
     },
     [],
   );
+
+  // 滑块连续拖动时即时更新本地预览，仅在停止拖动 160ms 后落盘并广播，避免高频磁盘 IO
+  const scheduleSliderSettingsSave = useCallback((next: DockSettings) => {
+    if (sliderSavePrevRef.current === null) {
+      sliderSavePrevRef.current = settingsRef.current;
+    }
+    settingsRef.current = next;
+    pendingSliderSettingsRef.current = next;
+    setSettings(next);
+    if (sliderSaveTimerRef.current !== null) {
+      window.clearTimeout(sliderSaveTimerRef.current);
+    }
+    sliderSaveTimerRef.current = window.setTimeout(() => {
+      sliderSaveTimerRef.current = null;
+      const target = pendingSliderSettingsRef.current;
+      const fallback = sliderSavePrevRef.current;
+      pendingSliderSettingsRef.current = null;
+      sliderSavePrevRef.current = null;
+      if (!target) {
+        return;
+      }
+      void saveSettings(target).catch((err) => {
+        if (fallback) {
+          settingsRef.current = fallback;
+          setSettings(fallback);
+          setDataDirDraft(fallback.customDataDir ?? "");
+        }
+        setStatusNotice(err instanceof Error ? err.message : "保存设置失败");
+      });
+    }, 160);
+  }, []);
 
   const handleHotkeyKeyDown = (
     field: HotkeyField,
@@ -1016,7 +1068,7 @@ export function SettingsApp({
                       value={currentPct}
                       aria-label="卡片透明度"
                       onChange={(e) => {
-                        void updateAndSaveSettings({
+                        scheduleSliderSettingsSave({
                           ...settings,
                           cardOpacity: clampCardOpacity(
                             Number(e.target.value) / 100,
@@ -1098,7 +1150,7 @@ export function SettingsApp({
                           step={ORGANIZER_FLOW_SIZE_RANGE.step}
                           value={tileSize.flow}
                           onChange={(e) =>
-                            void updateAndSaveSettings({
+                            scheduleSliderSettingsSave({
                               ...settings,
                               organizerTileSize: {
                                 ...tileSize,
@@ -1167,7 +1219,7 @@ export function SettingsApp({
                           step={ORGANIZER_GRID_SIZE_RANGE.step}
                           value={tileSize.grid}
                           onChange={(e) =>
-                            void updateAndSaveSettings({
+                            scheduleSliderSettingsSave({
                               ...settings,
                               organizerTileSize: {
                                 ...tileSize,

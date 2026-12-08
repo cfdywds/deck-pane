@@ -1968,7 +1968,7 @@ export function BuiltinPluginCard({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-80 rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
+            className="w-80 rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">{card.title} · 配置</h3>

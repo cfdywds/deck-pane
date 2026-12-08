@@ -80,6 +80,7 @@ export function CardContent({
         card={card}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
+        organizerTileSize={organizerTileSize}
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}
@@ -97,6 +98,7 @@ export function CardContent({
         card={card}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
+        organizerTileSize={organizerTileSize}
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}

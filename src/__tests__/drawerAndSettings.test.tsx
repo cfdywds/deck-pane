@@ -744,7 +744,12 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(flowSlider.value).toBe("176");
     expect(gridSlider.value).toBe("108");
 
+    // 连续滑动时只防抖合并为最后一次落盘，不触发高频磁盘写入风暴
+    const beforeDragCalls = ipcMocks.saveSettings.mock.calls.length;
+    fireEvent.change(flowSlider, { target: { value: "192" } });
+    fireEvent.change(flowSlider, { target: { value: "208" } });
     fireEvent.change(flowSlider, { target: { value: "216" } });
+    expect(ipcMocks.saveSettings.mock.calls.length).toBe(beforeDragCalls);
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -752,6 +757,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
         }),
       );
     });
+    expect(ipcMocks.saveSettings.mock.calls.length).toBe(beforeDragCalls + 1);
 
     fireEvent.click(screen.getByTestId("grid-tile-preset-128"));
     await waitFor(() => {

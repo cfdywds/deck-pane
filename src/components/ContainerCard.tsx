@@ -4,7 +4,11 @@ import { copyVaultSecretAndScheduleClear } from "../shared/ipc";
 import { fetchUrlMetadata } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
-import type { CardInstance } from "../shared/types";
+import {
+  clampOrganizerTileSize,
+  resolveFlowTileMetrics,
+} from "../shared/metroTileStyle";
+import type { CardInstance, OrganizerTileSize } from "../shared/types";
 import type { CardItem } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { NATIVE_DRAG_HOVER_EVENT } from "../shared/useNativeFileDrop";
@@ -19,6 +23,7 @@ interface Props {
   card: CardInstance;
   layoutLocked: boolean;
   singleClickOpen?: boolean;
+  organizerTileSize?: OrganizerTileSize;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -45,6 +50,7 @@ export function ContainerCard({
   card,
   layoutLocked,
   singleClickOpen = false,
+  organizerTileSize,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -298,7 +304,12 @@ export function ContainerCard({
               </span>
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-1.5">
+            <div
+              style={{
+                gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(organizerTileSize).flow).minWidth}px, 100%), 1fr))`,
+              }}
+              className="grid gap-1.5"
+            >
               {card.items.map((item) => (
                 <EntryRow
                   key={item.id}

@@ -410,6 +410,8 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     const cardFlowSlider = (await screen.findByTestId(
       "organizer-card-flow-slider",
     )) as HTMLInputElement;
+    // 插件配置浮层必须挂载 td-modal-surface，确保通透主题下依然清晰可读
+    expect(cardFlowSlider.closest(".td-modal-surface")).not.toBeNull();
     expect(cardFlowSlider.value).toBe("208");
     fireEvent.change(cardFlowSlider, { target: { value: "224" } });
     expect(onUpdateTileSize).toHaveBeenCalledWith({ flow: 224, grid: 136 });
@@ -487,5 +489,61 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     } finally {
       cleanupGuard();
     }
+  });
+
+  it("通用容器卡条目网格随 organizerTileSize.flow 联动调整最小列宽", () => {
+    const containerCard: CardInstance = {
+      id: "card-container-size",
+      kind: "container",
+      title: "常用入口",
+      items: [
+        {
+          id: "entry-1",
+          type: "url",
+          title: "内网导航",
+          url: "https://example.com",
+          createdAt: "2026-12-08T00:00:00Z",
+          updatedAt: "2026-12-08T00:00:00Z",
+        },
+      ],
+      hidden: false,
+      pinnedInDrawer: false,
+      desktopLayout: { page: 0, xPct: 0.5, yPct: 0.1, width: 320, height: 240 },
+      drawerOrder: 1,
+    };
+
+    const { rerender } = render(
+      <CardContent
+        card={containerCard}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        organizerTileSize={{ flow: 216, grid: 108 }}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const gridEl = screen.getByText("内网导航").closest(".grid") as HTMLElement;
+    expect(gridEl.style.gridTemplateColumns).toContain("minmax(min(216px, 100%), 1fr)");
+
+    rerender(
+      <CardContent
+        card={containerCard}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        organizerTileSize={{ flow: 144, grid: 108 }}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    expect(gridEl.style.gridTemplateColumns).toContain("minmax(min(144px, 100%), 1fr)");
   });
 });
