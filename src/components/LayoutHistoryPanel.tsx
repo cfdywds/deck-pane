@@ -16,8 +16,9 @@ interface Props {
 /** 快照卡片落在第几页（旧快照没有 paneLeftPct 时全部视为第 0 页） */
 function pageOfSnapshotCard(
   entry: LayoutHistoryEntry,
-  card: { desktopLayout: { xPct: number } },
+  card: { desktopLayout: { xPct: number; page?: number } },
 ): number {
+  if (card.desktopLayout.page !== undefined) return card.desktopLayout.page;
   const paneLeftPct = entry.paneLeftPct ?? 0;
   const pageW = Math.max(0.2, 1 - paneLeftPct);
   const left = card.desktopLayout.xPct;
@@ -27,8 +28,9 @@ function pageOfSnapshotCard(
 /** 快照卡片在所在页内的横向占比 */
 function inPageXOfSnapshotCard(
   entry: LayoutHistoryEntry,
-  card: { desktopLayout: { xPct: number } },
+  card: { desktopLayout: { xPct: number; page?: number } },
 ): number {
+  if (card.desktopLayout.page !== undefined) return card.desktopLayout.xPct;
   const paneLeftPct = entry.paneLeftPct ?? 0;
   const pageW = Math.max(0.2, 1 - paneLeftPct);
   const left = card.desktopLayout.xPct;

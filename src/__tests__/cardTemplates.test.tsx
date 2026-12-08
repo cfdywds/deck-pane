@@ -1,6 +1,6 @@
 // 卡片画廊分类（核心 / 扩展）与唯一卡片约束
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards, uniqueCardKey } from "../shared/cardTemplates";
@@ -71,6 +71,13 @@ const MAIL_PLUGIN = buildPlugin("builtin.mail", "邮箱聚合", [
 ]);
 
 describe("卡片画廊分类", () => {
+  it("创建失败时保持画廊打开，方便用户调整", () => {
+    const onClose = vi.fn();
+    render(<CardGalleryModal open plugins={[]} enabledPluginIds={[]} onCreateCard={() => false} onClose={onClose} />);
+    fireEvent.click(screen.getByTestId("gallery-core-container"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("无法添加");
+  });
   it("邮箱聚合作为插件扩展卡出现，核心卡片区不再出现", () => {
     render(
       <CardGalleryModal

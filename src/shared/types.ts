@@ -42,6 +42,10 @@ export interface CardItem {
 }
 
 export interface DesktopRect {
+  /** 显式分页；缺失表示旧版全局横向坐标 */
+  page?: number;
+  /** 页内画布纵坐标（逻辑像素），允许超出当前视口 */
+  canvasY?: number;
   /** 相对工作区宽度的比例 0..1 */
   xPct: number;
   /** 相对工作区高度的比例 0..1 */
@@ -75,6 +79,8 @@ export interface CardInstance {
   hiddenInDrawer?: boolean;
   pinnedInDrawer: boolean;
   desktopLayout: DesktopRect;
+  /** 各逻辑工作区对应的独立桌面布局 */
+  desktopLayoutsByViewport?: Record<string, DesktopRect>;
   drawerOrder: number;
 }
 

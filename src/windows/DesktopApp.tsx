@@ -108,8 +108,21 @@ export function DesktopApp() {
     Math.max(window.innerWidth, 320),
 
   );
+  const [viewportHeight, setViewportHeight] = useState(() => Math.max(window.innerHeight, 240));
+  const previousViewportRef = useRef({ width: window.innerWidth, height: window.innerHeight });
+  const viewportInitializedRef = useRef(false);
 
   const [page, setPage] = useState(() => Number(window.localStorage.getItem("td_desktop_page") ?? 0) || 0);
+  const [scrollByViewport, setScrollByViewport] = useState<Record<string, Record<number, number>>>(() => {
+    try {
+      const value: unknown = JSON.parse(window.localStorage.getItem("td_page_scroll_v1") ?? "{}");
+      return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, Record<number, number>> : {};
+    } catch { return {}; }
+  });
+  const viewportKey = `${Math.round(viewportWidth)}x${Math.round(viewportHeight)}`;
+  useEffect(() => {
+    try { window.localStorage.setItem("td_page_scroll_v1", JSON.stringify(scrollByViewport)); } catch { /* 受限存储时使用会话内状态 */ }
+  }, [scrollByViewport]);
   // 显式页数：＋ 建空白页、－ 删空页；左栏宽度也可拖动调整，两者都持久化
   const [explicitPages, setExplicitPages] = useState<number>(() => {
     const raw = Number(window.localStorage.getItem("td_desktop_pages") ?? 1);
@@ -123,56 +136,13 @@ export function DesktopApp() {
 
 
 
-  // 窗口尺寸变化时同步页宽基准（翻页为纯视图层，不触碰卡片坐标）
-
-  useEffect(() => {
-
-    const syncViewportWidth = () =>
-
-      setViewportWidth(Math.max(window.innerWidth, 320));
-
-    window.addEventListener("resize", syncViewportWidth);
-
-    return () => window.removeEventListener("resize", syncViewportWidth);
-
-  }, []);
-
   // 抑制非输入区 WebView2 默认浏览器菜单，保持与 Windows 原生桌面一致
   useEffect(() => installNativeContextMenuGuard(), []);
   // 点击卡片外/空白区或按 Esc 清除磁贴/条目单选态（空闲态零开销）
   useEffect(() => installTileSelectionGuard(), []);
-
-
-
   const getDesktopViewport = useCallback(
 
-    () => ({
-
-      width: Math.max(
-
-        window.innerWidth > 900
-
-          ? window.innerWidth
-
-          : (window.screen?.availWidth ?? window.innerWidth),
-
-        960,
-
-      ),
-
-      height: Math.max(
-
-        window.innerHeight > 650
-
-          ? window.innerHeight
-
-          : (window.screen?.availHeight ?? window.innerHeight),
-
-        640,
-
-      ),
-
-    }),
+    () => ({ width: window.innerWidth, height: window.innerHeight }),
 
     [],
 
@@ -183,6 +153,8 @@ export function DesktopApp() {
   const {
 
     cards,
+
+    viewportError,
 
     settings,
 
@@ -203,6 +175,8 @@ export function DesktopApp() {
     handleUndoLastLayout,
 
     handleUpdateCard,
+
+    handleViewportChange,
 
     handleUpdateLayout,
 
@@ -236,6 +210,52 @@ export function DesktopApp() {
 
   });
 
+  useEffect(() => {
+    if (viewportInitializedRef.current || cards.length === 0) return;
+    viewportInitializedRef.current = true;
+    const target = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      const stored = window.localStorage.getItem("td_active_viewport_v1");
+      const match = stored?.match(/^(\d+)x(\d+)$/);
+      if (match) {
+        const source = { width: Number(match[1]), height: Number(match[2]) };
+        previousViewportRef.current = source;
+        if ((source.width !== target.width || source.height !== target.height) && handleViewportChange(source, target)) {
+          previousViewportRef.current = target;
+        }
+      } else {
+        window.localStorage.setItem("td_active_viewport_v1", `${target.width}x${target.height}`);
+      }
+    } catch { /* 受限存储环境不阻塞应用 */ }
+  }, [cards, handleViewportChange]);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const onResize = () => {
+      const target = { width: window.innerWidth, height: window.innerHeight };
+      if (target.width < 320 || target.height < 240) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const source = previousViewportRef.current;
+        setViewportWidth(target.width);
+        setViewportHeight(target.height);
+        if (source.width === target.width && source.height === target.height) return;
+        if (handleViewportChange(source, target)) previousViewportRef.current = target;
+      }, 120);
+    };
+    const onRollback = (event: Event) => {
+      const source = (event as CustomEvent<{ width: number; height: number }>).detail;
+      if (source && source.width > 0 && source.height > 0) previousViewportRef.current = source;
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("td:viewport-rollback", onRollback);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("td:viewport-rollback", onRollback);
+    };
+  }, [handleViewportChange]);
+
 
 
   const reportHitRects = useCallback(() => {
@@ -266,17 +286,21 @@ export function DesktopApp() {
 
       const box = node.getBoundingClientRect();
 
-      if (box.width > 0 && box.height > 0) {
+      const left = Math.max(0, box.left);
+      const top = Math.max(0, box.top);
+      const right = Math.min(window.innerWidth, box.right);
+      const bottom = Math.min(window.innerHeight, box.bottom);
+      if (right > left && bottom > top) {
 
         rects.push({
 
-          x: Math.round(box.left * dpr + originX),
+          x: Math.round(left * dpr + originX),
 
-          y: Math.round(box.top * dpr + originY),
+          y: Math.round(top * dpr + originY),
 
-          width: Math.round(box.width * dpr),
+          width: Math.round((right - left) * dpr),
 
-          height: Math.round(box.height * dpr),
+          height: Math.round((bottom - top) * dpr),
 
         });
 
@@ -525,31 +549,34 @@ export function DesktopApp() {
 
   // 翻页几何：桌面整理卡占据左栏固定区，其右侧按页宽平移（卡片坐标零迁移）
 
-  const organizerCard = visibleCards.find(
+  const organizerCandidate = visibleCards.find(
 
     (card) => card.pluginTypeId === "desktop-organizer",
 
   );
 
+  const organizerCard = organizerCandidate &&
+    viewportWidth >= organizerCandidate.desktopLayout.xPct * viewportWidth + organizerCandidate.desktopLayout.width + 14 + 224 + 40
+    ? organizerCandidate : undefined;
+
   const inferredPaneLeft = organizerCard
     ? organizerCard.desktopLayout.xPct * viewportWidth + organizerCard.desktopLayout.width
     : 0;
-  // 分界线拖动过的合理宽度优先；若历史缓存异常越界（如超出屏幕 60% 或远超整理卡右缘）则自动回退整理卡宽度
+  // 显式分页架构以当前整理卡右缘为准；仅未迁移的历史布局保留带越界校验的左栏宽度回退
   const maxValidLeftPane = Math.max(inferredPaneLeft + 64, viewportWidth * 0.6);
-  const paneLeftPx =
+  const safeLegacyLeftPane =
     leftPaneWidth > 0 && leftPaneWidth <= maxValidLeftPane
       ? leftPaneWidth
       : inferredPaneLeft;
+  const paneLeftPx = organizerCard
+    ? organizerCard.desktopLayout.page !== undefined
+      ? inferredPaneLeft
+      : safeLegacyLeftPane
+    : 0;
 
   const pageWidthPx = Math.max(320, viewportWidth - paneLeftPx);
 
   const pagedLayout = useMemo(() => {
-
-    if (!organizerCard) {
-
-      return { pageCount: 1, offsetFor: () => 0 };
-
-    }
 
     const width = Math.max(320, viewportWidth - paneLeftPx);
 
@@ -557,7 +584,7 @@ export function DesktopApp() {
 
       const left = card.desktopLayout.xPct * viewportWidth;
 
-      const index = left < paneLeftPx - 0.5 ? 0 : Math.floor((left - paneLeftPx + 0.5) / width);
+      const index = card.desktopLayout.page ?? (left < paneLeftPx - 0.5 ? 0 : Math.floor((left - paneLeftPx + 0.5) / width));
 
       return Math.max(max, index);
 
@@ -575,6 +602,8 @@ export function DesktopApp() {
 
   const pageIndexOf = (card: CardInstance): number => {
 
+    if (card.desktopLayout.page !== undefined) return card.desktopLayout.page;
+
     const left = card.desktopLayout.xPct * viewportWidth;
 
     if (left < paneLeftPx - 0.5) {
@@ -590,6 +619,8 @@ export function DesktopApp() {
   const inPageXOf = (card: CardInstance): number => {
 
     const left = card.desktopLayout.xPct * viewportWidth;
+
+    if (card.desktopLayout.page !== undefined) return Math.max(0, left - paneLeftPx);
 
     if (left < paneLeftPx - 0.5) {
 
@@ -630,6 +661,8 @@ export function DesktopApp() {
 
           paneLeftPx > 0 &&
 
+          (card.desktopLayout.page === undefined || card.id === organizerCard?.id) &&
+
           card.desktopLayout.xPct * viewportWidth + card.desktopLayout.width <=
 
             paneLeftPx,
@@ -643,22 +676,56 @@ export function DesktopApp() {
   const fixedCards = visibleCards.filter((card) => fixedCardIds.has(card.id));
 
   const pagedCards = visibleCards.filter((card) => !fixedCardIds.has(card.id));
+  const currentPageCards = pagedCards.filter((card) => pageIndexOf(card) === currentPage);
+  const canvasHeight = Math.max(viewportHeight, ...currentPageCards.map((card) =>
+    (card.desktopLayout.canvasY ?? card.desktopLayout.yPct * viewportHeight) + card.desktopLayout.height + 20,
+  ));
+  const maxScroll = Math.max(0, canvasHeight - viewportHeight);
+  const storedScroll = scrollByViewport[viewportKey]?.[currentPage];
+  const pageScroll = Math.min(typeof storedScroll === "number" && Number.isFinite(storedScroll) ? Math.max(0, storedScroll) : 0, maxScroll);
+  const updatePageScroll = (value: number) => setScrollByViewport((prev) => ({
+    ...prev, [viewportKey]: { ...prev[viewportKey], [currentPage]: Math.max(0, Math.min(maxScroll, value)) },
+  }));
+  useEffect(() => { reportHitRects(); }, [pageScroll, reportHitRects]);
+  useEffect(() => {
+    const onDragScroll = (event: Event) => {
+      const delta = Number((event as CustomEvent<number>).detail);
+      if (!Number.isFinite(delta)) return;
+      setScrollByViewport((prev) => ({ ...prev, [viewportKey]: { ...prev[viewportKey], [currentPage]: Math.max(0, Math.min(maxScroll, (prev[viewportKey]?.[currentPage] ?? 0) + delta)) } }));
+    };
+    window.addEventListener("td:desktop-drag-scroll", onDragScroll);
+    return () => window.removeEventListener("td:desktop-drag-scroll", onDragScroll);
+  }, [currentPage, maxScroll, viewportKey]);
 
 
 
   // 拖拽落点夹取：卡片在当前页右栏屏幕坐标内自由拖动（不会侵入左栏），再映射回该页的全局坐标
   const handlePagedUpdateLayout = useCallback(
     (cardId: string, layout: DesktopRect, persist: boolean) => {
-      if (!organizerCard || cardId === organizerCard.id) {
+      const source = cards.find((card) => card.id === cardId);
+      if (cardId === organizerCard?.id || (!organizerCard && source?.desktopLayout.page === undefined)) {
         handleUpdateLayout(cardId, layout, persist);
         return;
       }
 
-      const source = cards.find((card) => card.id === cardId);
       const resizing =
         source !== undefined &&
         (source.desktopLayout.width !== layout.width ||
           source.desktopLayout.height !== layout.height);
+      if (source?.desktopLayout.page !== undefined) {
+        const right = Math.max(paneLeftPx, viewportWidth - layout.width - 8);
+        const screenX = layout.xPct * viewportWidth;
+        const nextPage = persist && !resizing && screenX + layout.width > viewportWidth + 32 && currentPage + 1 < pagedLayout.pageCount
+          ? currentPage + 1 : source.desktopLayout.page;
+        const x = nextPage !== source.desktopLayout.page ? paneLeftPx + 16 : Math.min(right, Math.max(paneLeftPx, screenX));
+        if (nextPage !== source.desktopLayout.page) setPage(nextPage);
+        handleUpdateLayout(cardId, {
+          ...layout,
+          page: nextPage,
+          xPct: x / viewportWidth,
+        }, persist);
+        return;
+      }
 
       // CardShell 传入的是屏幕坐标（paneLeftPx + inPageX），必须先在当前页屏幕区间内夹取，再偏移回全局页坐标
       const screenX = layout.xPct * viewportWidth;
@@ -1066,15 +1133,18 @@ export function DesktopApp() {
   // 新建卡片直接按当前页右栏区间寻找不重叠空位落库，避免先闪在左栏或叠在已有卡片上
   const handleCreateCardOnPage = useCallback(
     (draft: Parameters<typeof handleCreateCard>[0]) => {
-      const bounds = organizerCard
-        ? {
-            minX: paneLeftPx + currentPage * pageWidthPx + 16,
-            maxRight: paneLeftPx + (currentPage + 1) * pageWidthPx,
-          }
-        : undefined;
-      handleCreateCard(draft, bounds);
+      const bounds = { minX: organizerCard ? paneLeftPx + 14 : 0, maxRight: viewportWidth, page: currentPage, legacyPageWidth: pageWidthPx, paneLeft: paneLeftPx };
+      const created = handleCreateCard(draft, bounds);
+      if (!created) return false;
+      if (created?.canvasY !== undefined) {
+        const visibleBottom = pageScroll + viewportHeight;
+        if (created.canvasY + created.height > visibleBottom) {
+          setScrollByViewport((prev) => ({ ...prev, [viewportKey]: { ...prev[viewportKey], [currentPage]: created.canvasY! + created.height + 20 - viewportHeight } }));
+        }
+      }
+      return true;
     },
-    [currentPage, handleCreateCard, organizerCard, pageWidthPx, paneLeftPx],
+    [cards, currentPage, handleCreateCard, organizerCard, pageWidthPx, paneLeftPx, viewportWidth, viewportHeight, viewportKey, pageScroll],
   );
 
   const renderDesktopCard = (card: CardInstance) => (
@@ -1101,7 +1171,10 @@ export function DesktopApp() {
 
       onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
 
-      onUpdateCard={handleUpdateCard}
+      onUpdateCard={(updated) => {
+        const source = cards.find((item) => item.id === updated.id);
+        handleUpdateCard({ ...updated, desktopLayout: source?.desktopLayout ?? updated.desktopLayout });
+      }}
 
       onPatchCard={handlePatchCard}
 
@@ -1127,6 +1200,8 @@ export function DesktopApp() {
 
     >
 
+      {viewportError && <div role="alert" data-hit-region="modal" className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] max-w-[90vw] rounded-xl border td-border-soft td-modal-surface px-4 py-3 text-sm text-[var(--td-text-primary)]">{viewportError}</div>}
+
       <TodoSourcesProvider cards={cards}>
 
         <CardLayerProvider value={cardLayerValue}>
@@ -1134,7 +1209,24 @@ export function DesktopApp() {
 
         {/* 右栏只渲染当前页：每页独立坐标空间，页内自由摆放，永远不会叠到左栏上 */}
 
-        <div data-testid="desktop-paged-layer" style={{ position: "absolute", inset: 0 }}>
+        <div id="desktop-page-content" data-testid="desktop-paged-layer" data-canvas-height={canvasHeight} data-scroll-offset={pageScroll} style={{ position: "absolute", inset: 0, "--td-page-scroll": `${pageScroll}px` } as React.CSSProperties} onWheel={(event) => {
+          const target = event.target as HTMLElement;
+          let node: HTMLElement | null = target;
+          let hasInnerScroll = false;
+          while (node && node !== event.currentTarget) {
+            const overflowY = window.getComputedStyle(node).overflowY;
+            if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+              hasInnerScroll = true;
+              break;
+            }
+            node = node.parentElement;
+          }
+          if (maxScroll > 0 && event.deltaY !== 0 && !event.shiftKey && target.closest("[data-card-id]") && !hasInnerScroll && !target.closest("button, input, textarea, select, [contenteditable=true]")) {
+            event.preventDefault();
+            event.stopPropagation();
+            updatePageScroll(pageScroll + event.deltaY);
+          }
+        }}>
 
           {pagedCards
 
@@ -1163,6 +1255,32 @@ export function DesktopApp() {
             )}
 
         </div>
+
+        {maxScroll > 0 && (
+          <div data-hit-region="scrollbar" className="fixed right-1 top-10 bottom-16 z-[69] flex w-9 flex-col items-center rounded-full border td-border-soft td-modal-surface shadow-lg" title="滚动桌面页面">
+          <button type="button" aria-label="向上滚动页面" title="向上滚动" className="h-9 w-9 shrink-0 text-lg text-[var(--td-text-primary)]" onClick={() => updatePageScroll(pageScroll - Math.max(120, viewportHeight * 0.7))}>▲</button>
+          <input
+            role="scrollbar"
+            aria-label="桌面页面滚动"
+            aria-controls="desktop-page-content"
+            aria-valuemin={0}
+            aria-valuemax={maxScroll}
+            aria-valuenow={pageScroll}
+            type="range"
+            min={0}
+            max={maxScroll}
+            value={pageScroll}
+            onChange={(event) => updatePageScroll(Number(event.target.value))}
+            onWheel={(event) => { event.preventDefault(); updatePageScroll(pageScroll + event.deltaY); }}
+            style={{ flex: 1, minHeight: 0, width: 24, writingMode: "vertical-lr", direction: "rtl", accentColor: "var(--td-accent)" }}
+          />
+          <button type="button" aria-label="向下滚动页面" title="向下滚动" className="h-9 w-9 shrink-0 text-lg text-[var(--td-text-primary)]" onClick={() => updatePageScroll(pageScroll + Math.max(120, viewportHeight * 0.7))}>▼</button>
+          <button type="button" aria-label="重新适配当前页" title="重新适配当前页" className="mb-1 h-9 w-9 shrink-0 text-xs text-[var(--td-text-primary)]" onClick={() => {
+            const viewport = { width: viewportWidth, height: viewportHeight };
+            if (handleViewportChange(viewport, viewport, currentPage)) updatePageScroll(0);
+          }}>整理</button>
+          </div>
+        )}
 
         {fixedCards.map(renderDesktopCard)}
 
@@ -1310,7 +1428,7 @@ export function DesktopApp() {
 
 
 
-      {organizerCard && (
+      {(
 
         <div data-hit-region="card" className="fixed bottom-3 left-1/2 z-[68] -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full border td-border-soft td-surface shadow-xl">
 
@@ -1351,8 +1469,9 @@ export function DesktopApp() {
             data-testid="page-add"
             aria-label="新建空白页"
             title="新建空白页"
+            disabled={pagedLayout.pageCount >= 4}
             onClick={() => {
-              const next = explicitPages + 1;
+              const next = Math.min(4, Math.max(explicitPages, pagedLayout.pageCount) + 1);
               setExplicitPages(next);
               setPage(next - 1);
             }}
@@ -1365,9 +1484,9 @@ export function DesktopApp() {
             data-testid="page-remove"
             aria-label="删除当前空白页"
             title="删除当前空白页（仅空页可删）"
-            disabled={explicitPages <= 1}
+            disabled={explicitPages <= 1 || currentPage !== explicitPages - 1 || pagedCards.some((card) => pageIndexOf(card) === currentPage)}
             onClick={() => {
-              if (explicitPages <= 1) return;
+              if (explicitPages <= 1 || currentPage !== explicitPages - 1 || pagedCards.some((card) => pageIndexOf(card) === currentPage)) return;
               setExplicitPages(explicitPages - 1);
               setPage(Math.max(0, Math.min(currentPage, explicitPages - 2)));
             }}

@@ -300,6 +300,7 @@ pub struct AppState {
     pub sys_monitor: Mutex<System>,
     pub vault: Mutex<VaultSession>,
     pub hit_tracker: HitRegionTracker,
+    pub cards_write_lock: Mutex<()>,
     pub plugins: Mutex<Vec<LoadedPlugin>>,
     pub master_password: Mutex<Option<String>>,
     pub privacy: Mutex<crate::storage::privacy::PrivacyState>,
@@ -334,6 +335,7 @@ impl AppState {
             sys_monitor: Mutex::new(sys_monitor),
             vault: Mutex::new(vault),
             hit_tracker,
+            cards_write_lock: Mutex::new(()),
             plugins: Mutex::new(plugins),
             master_password: Mutex::new(None),
             privacy: Mutex::new(crate::storage::privacy::PrivacyState::default()),
@@ -2721,6 +2723,30 @@ pub fn load_cards_from_paths(paths: &DataPaths) -> Result<serde_json::Value, Str
 /// 使用原子写盘与滚动快照保存 cards.json
 pub fn save_cards_to_paths(paths: &DataPaths, cards: &serde_json::Value) -> Result<(), String> {
     let cards_path = paths.config_dir.join("cards.json");
+    let introduces_pages = cards.as_array().is_some_and(|items| {
+        items.iter().any(|card| {
+            card.get("desktopLayout")
+                .and_then(|v| v.get("page"))
+                .is_some()
+        })
+    });
+    let backup_path = paths.snapshots_dir.join("cards.pre-layout-v1.json");
+    if introduces_pages && cards_path.exists() && !backup_path.exists() {
+        let old_raw =
+            fs::read_to_string(&cards_path).map_err(|e| format!("读取旧布局失败: {e}"))?;
+        let old: serde_json::Value =
+            serde_json::from_str(&old_raw).map_err(|e| format!("解析旧布局失败: {e}"))?;
+        let has_legacy = old.as_array().is_some_and(|items| {
+            items.iter().any(|card| {
+                card.get("desktopLayout")
+                    .is_some_and(|layout| layout.get("page").is_none())
+            })
+        });
+        if has_legacy {
+            atomic_write_with_snapshots(&backup_path, &paths.snapshots_dir, &old_raw, 0)
+                .map_err(|e| format!("备份旧布局失败: {e}"))?;
+        }
+    }
     let encoded = serde_json::to_string_pretty(cards).map_err(|e| e.to_string())?;
     atomic_write_with_snapshots(
         &cards_path,
@@ -3283,6 +3309,82 @@ fn copy_vault_secret_internal(id: &str, state: &AppState) -> Result<(), String> 
     shell_ops::copy_secret_with_auto_clear(vault_copy_text(&entry), VAULT_CLIPBOARD_CLEAR_SECS)
 }
 
+fn merge_viewport_geometry(
+    mut current: serde_json::Value,
+    incoming: &serde_json::Value,
+) -> serde_json::Value {
+    let (Some(items), Some(changes)) = (current.as_array_mut(), incoming.as_array()) else {
+        return current;
+    };
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()).map(str::to_owned) else {
+            continue;
+        };
+        let Some(source) = changes
+            .iter()
+            .find(|card| card.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+        else {
+            continue;
+        };
+        let Some(target) = item.as_object_mut() else {
+            continue;
+        };
+        for field in ["desktopLayout", "desktopLayoutsByViewport"] {
+            if let Some(value) = source.get(field) {
+                target.insert(field.to_string(), value.clone());
+            }
+        }
+    }
+    current
+}
+
+fn same_card_ids(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_array(), b.as_array()) else {
+        return false;
+    };
+    let ids = |cards: &[serde_json::Value]| -> Option<std::collections::BTreeSet<String>> {
+        let values: Option<Vec<String>> = cards
+            .iter()
+            .map(|card| card.get("id")?.as_str().map(str::to_owned))
+            .collect();
+        let values = values?;
+        let set: std::collections::BTreeSet<_> = values.iter().cloned().collect();
+        (set.len() == values.len()).then_some(set)
+    };
+    matches!((ids(a), ids(b)), (Some(left), Some(right)) if left == right)
+}
+
+fn preserve_desktop_geometry(
+    mut incoming: serde_json::Value,
+    current: &serde_json::Value,
+) -> serde_json::Value {
+    let (Some(items), Some(existing)) = (incoming.as_array_mut(), current.as_array()) else {
+        return incoming;
+    };
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()).map(str::to_owned) else {
+            continue;
+        };
+        let Some(source) = existing
+            .iter()
+            .find(|card| card.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+        else {
+            continue;
+        };
+        let Some(target) = item.as_object_mut() else {
+            continue;
+        };
+        for field in ["desktopLayout", "desktopLayoutsByViewport"] {
+            if let Some(value) = source.get(field) {
+                target.insert(field.to_string(), value.clone());
+            } else {
+                target.remove(field);
+            }
+        }
+    }
+    incoming
+}
+
 /// 加载全部卡片配置
 #[tauri::command]
 pub fn load_cards(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
@@ -3292,11 +3394,29 @@ pub fn load_cards(state: State<'_, AppState>) -> Result<serde_json::Value, Strin
 /// 保存卡片配置并向所有窗口广播同步事件
 #[tauri::command]
 pub fn save_cards(
-    cards: serde_json::Value,
+    mut cards: serde_json::Value,
+    preserve_desktop: Option<bool>,
+    geometry_only: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    save_cards_to_paths(&state.paths, &cards)?;
+    {
+        let _guard = state
+            .cards_write_lock
+            .lock()
+            .map_err(|_| "卡片存储锁已损坏".to_string())?;
+        if geometry_only.unwrap_or(false) {
+            let current = load_cards_from_paths(&state.paths)?;
+            if !same_card_ids(&current, &cards) {
+                return Err("卡片列表已变化，请重新计算布局".to_string());
+            }
+            cards = merge_viewport_geometry(current, &cards);
+        } else if preserve_desktop.unwrap_or(false) {
+            let current = load_cards_from_paths(&state.paths)?;
+            cards = preserve_desktop_geometry(cards, &current);
+        }
+        save_cards_to_paths(&state.paths, &cards)?;
+    }
     // 写盘成功后按最新卡片数据重建提醒计划表（提醒只从 card.pluginConfig.todos 派生）
     crate::reminders::rebuild(crate::reminders::notify::items_from_cards(&cards));
     let _ = app.emit("state:cards-updated", &cards);
@@ -3864,6 +3984,30 @@ mod tests {
     use std::time::SystemTime;
     use std::time::UNIX_EPOCH;
 
+    #[test]
+    fn drawer_save_preserves_newer_desktop_geometry() {
+        let current = serde_json::json!([{ "id": "a", "title": "old", "desktopLayout": { "page": 2, "xPct": 0.7 }, "desktopLayoutsByViewport": { "1000x700": { "page": 2 } } }]);
+        let incoming = serde_json::json!([{ "id": "a", "title": "edited", "desktopLayout": { "page": 0, "xPct": 0.1 } }, { "id": "b", "desktopLayout": { "page": 1 } }]);
+        let merged = preserve_desktop_geometry(incoming, &current);
+        assert_eq!(merged[0]["title"], "edited");
+        assert_eq!(merged[0]["desktopLayout"]["page"], 2);
+        assert_eq!(merged[0]["desktopLayoutsByViewport"]["1000x700"]["page"], 2);
+        assert_eq!(merged[1]["desktopLayout"]["page"], 1);
+    }
+
+    #[test]
+    fn viewport_save_preserves_concurrent_content_additions_and_deletions() {
+        let current = serde_json::json!([{ "id": "a", "title": "new title", "desktopLayout": { "page": 0 } }, { "id": "c", "title": "new card", "desktopLayout": { "page": 0 } }]);
+        let incoming = serde_json::json!([{ "id": "a", "title": "old title", "desktopLayout": { "page": 1 } }, { "id": "b", "title": "deleted", "desktopLayout": { "page": 1 } }]);
+        let merged = merge_viewport_geometry(current.clone(), &incoming);
+        assert_eq!(merged.as_array().unwrap().len(), 2);
+        assert_eq!(merged[0]["title"], "new title");
+        assert_eq!(merged[0]["desktopLayout"]["page"], 1);
+        assert_eq!(merged[1]["id"], "c");
+        assert!(!same_card_ids(&current, &incoming));
+        assert!(same_card_ids(&current, &current));
+    }
+
     fn temp_paths(tag: &str) -> (PathBuf, DataPaths) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -3876,6 +4020,25 @@ mod tests {
         let paths = DataPaths::resolve(Some(&custom_data), &exe_dir);
         paths.ensure_dirs().unwrap();
         (root, paths)
+    }
+
+    #[test]
+    fn keeps_original_layout_backup_across_subsequent_saves() {
+        let (root, paths) = temp_paths("layout_migration_backup");
+        let old = serde_json::json!([{ "id": "a", "desktopLayout": { "xPct": 1.2, "yPct": 0.1, "width": 300, "height": 200 } }]);
+        save_cards_to_paths(&paths, &old).unwrap();
+        let new = serde_json::json!([{ "id": "a", "desktopLayout": { "page": 1, "xPct": 0.6, "yPct": 0.1, "width": 300, "height": 200 } }]);
+        save_cards_to_paths(&paths, &new).unwrap();
+        for _ in 0..8 {
+            save_cards_to_paths(&paths, &new).unwrap();
+        }
+        let backup =
+            fs::read_to_string(paths.snapshots_dir.join("cards.pre-layout-v1.json")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&backup).unwrap(),
+            old
+        );
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]

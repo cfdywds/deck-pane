@@ -21,7 +21,7 @@ interface ViewportSize {
 function toPixelRect(rect: DesktopRect, vp: ViewportSize): PixelRect {
   return {
     x: Math.round(rect.xPct * vp.width),
-    y: Math.round(rect.yPct * vp.height),
+    y: Math.round(rect.canvasY ?? rect.yPct * vp.height),
     w: rect.width,
     h: rect.height,
   };
@@ -44,12 +44,16 @@ export function desktopRectsOverlap(
   vp: ViewportSize,
   gap = CARD_GAP,
 ): boolean {
+  if (a.page !== undefined && b.page !== undefined && a.page !== b.page) return false;
   return intersects(toPixelRect(a, vp), toPixelRect(b, vp), gap);
 }
 
 export interface SlotBounds {
   minX?: number;
   maxRight?: number;
+  page?: number;
+  legacyPageWidth?: number;
+  paneLeft?: number;
 }
 
 /** 从指定区间右侧向左侧扫描不重叠的桌面空位（按 16px 栅格步进，避免跳过窄栏空隙） */

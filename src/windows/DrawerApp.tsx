@@ -237,7 +237,7 @@ export function DrawerApp({
       const targetId = orderedCards[targetIdx].id;
       setCards((prev) => {
         const next = reorderDrawerCards(prev, cardId, targetId);
-        void saveCards(next);
+        void saveCards(next, { preserveDesktop: true });
         return next;
       });
     },
@@ -252,7 +252,7 @@ export function DrawerApp({
       }
       setCards((prev) => {
         const next = reorderDrawerCards(prev, dragSourceCardId, targetCardId);
-        void saveCards(next);
+        void saveCards(next, { preserveDesktop: true });
         return next;
       });
       setDragSourceCardId(null);
@@ -471,7 +471,7 @@ export function DrawerApp({
           handleAddStarterCards();
           setGalleryOpen(false);
         }}
-        onCreateCard={handleCreateCard}
+        onCreateCard={(draft) => Boolean(handleCreateCard(draft))}
         onClose={() => setGalleryOpen(false)}
       />
       <DeckContextMenuHost />

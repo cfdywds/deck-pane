@@ -20,6 +20,7 @@ import {
   readPluginEntry,
   readWallpaperInfo,
   runQuickCommand,
+  saveCards,
   saveNote,
   toggleClipboardPin,
 } from "../shared/ipc";
@@ -36,6 +37,34 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
   afterEach(() => {
     vi.clearAllMocks();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  });
+
+  it("连续保存卡片时按调用顺序完成，避免旧布局覆盖新布局", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    let finishFirst!: () => void;
+    const first = new Promise<void>((resolve) => { finishFirst = resolve; });
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockImplementationOnce(() => first).mockResolvedValueOnce(undefined);
+    const save1 = saveCards([]);
+    const save2 = saveCards([]);
+    await vi.waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    finishFirst();
+    await Promise.all([save1, save2]);
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("抽屉保存时请求保留后端最新桌面几何", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await saveCards([], { preserveDesktop: true });
+    expect(invoke).toHaveBeenCalledWith("save_cards", { cards: [], preserveDesktop: true });
+  });
+
+  it("视口切换只提交几何数据以保留其他窗口的业务修改", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await saveCards([], { geometryOnly: true });
+    expect(invoke).toHaveBeenCalledWith("save_cards", { cards: [], geometryOnly: true });
   });
 
   it("在未挂载 __TAURI_INTERNALS__ 时安全降级而不崩溃", async () => {

@@ -73,6 +73,14 @@ describe("LayoutHistoryPanel", () => {
     cleanup();
   });
 
+  it("缩略图按显式页码显示卡片", () => {
+    const entry = { ...SAMPLE_HISTORY[0], pageCount: 2, cards: [{ ...SAMPLE_HISTORY[0].cards[0], desktopLayout: { ...SAMPLE_HISTORY[0].cards[0].desktopLayout, page: 1, xPct: 0.4 } }] };
+    render(<LayoutHistoryPanel history={[entry]} cards={SAMPLE_CARDS} onRestoreSnapshot={vi.fn()} onSaveManualSnapshot={vi.fn()} onDeleteSnapshot={vi.fn()} onTogglePinSnapshot={vi.fn()} onClearUnpinned={vi.fn()} />);
+    expect(screen.getByTestId("layout-history-minimap")).not.toHaveTextContent("开发工具");
+    fireEvent.click(screen.getByTestId("layout-history-dot-1"));
+    expect(screen.getByTestId("layout-history-minimap")).toHaveTextContent("开发工具");
+  });
+
   it("支持左侧选择历史记录并在右侧按比例微缩图预览，支持恢复、删除、收藏与保存", () => {
     const onRestoreSnapshot = vi.fn();
     const onSaveManualSnapshot = vi.fn();

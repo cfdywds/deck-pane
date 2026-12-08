@@ -5,6 +5,7 @@ import {
   MAX_LAYOUT_HISTORY,
   appendLayoutHistorySnapshot,
   createLayoutSnapshotEntry,
+  isLayoutMeaningfullyDifferent,
   restoreCardsFromLayoutSnapshot,
 } from "../shared/layoutHistory";
 import type { CardInstance, LayoutHistoryEntry } from "../shared/types";
@@ -42,6 +43,23 @@ function makeCard(
 }
 
 describe("layoutHistory", () => {
+  it("跨页移动或画布纵坐标移动会记录为布局变化", () => {
+    const before = makeCard("c1", 0.1, 0.1);
+    before.desktopLayout = { ...before.desktopLayout, page: 0, canvasY: 100 };
+    const movedPage = { ...before, desktopLayout: { ...before.desktopLayout, page: 1 } };
+    const movedY = { ...before, desktopLayout: { ...before.desktopLayout, canvasY: 150 } };
+    expect(isLayoutMeaningfullyDifferent([before], [movedPage], VP)).toBe(true);
+    expect(isLayoutMeaningfullyDifferent([before], [movedY], VP)).toBe(true);
+  });
+
+  it("快照保存显式页码并能还原旧分页坐标", () => {
+    const current = makeCard("c1", 0.6, 0.1);
+    current.desktopLayout = { ...current.desktopLayout, page: 2, canvasY: 108 };
+    const snapshot = createLayoutSnapshotEntry([current], "manual_save", { width: 1000, height: 700 });
+    expect(snapshot.pageCount).toBeGreaterThanOrEqual(3);
+    const legacy = { ...snapshot, viewport: { width: 1000, height: 700 }, paneLeftPct: 0.4, cards: [{ ...snapshot.cards[0], desktopLayout: { xPct: 1.2, yPct: 0.1, width: 320, height: 280 } }] };
+    expect(restoreCardsFromLayoutSnapshot([current], legacy).nextCards[0].desktopLayout.page).toBe(1);
+  });
   it("忽略不足 8px 的微小抖动，并在合并窗口内合并连续手动拖拽而不刷屏", () => {
     const startCards = [makeCard("c1", 0.1, 0.1)];
     const microNudge = [makeCard("c1", 0.101, 0.101)];

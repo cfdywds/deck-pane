@@ -27,7 +27,7 @@ interface Props {
   onRestoreCard?: (cardId: string) => void;
   onAddStarterCards?: () => void;
   onApplyRecommendedLayout?: () => void;
-  onCreateCard: (draft: CardTemplateDraft) => void;
+  onCreateCard: (draft: CardTemplateDraft) => void | boolean;
   onClose: () => void;
 }
 /**
@@ -46,6 +46,7 @@ export function CardGalleryModal({
   onClose,
 }: Props) {
   const [customTitle, setCustomTitle] = useState("");
+  const [creationError, setCreationError] = useState(false);
 
   if (!open) {
     return null;
@@ -69,12 +70,14 @@ export function CardGalleryModal({
   }) => isDuplicateUniqueCard(cards, draft);
 
   const handleSelectBuiltin = (tpl: BuiltinCardTemplate) => {
-    onCreateCard({
+    const created = onCreateCard({
       kind: tpl.kind,
       title: customTitle.trim() || tpl.title,
       defaultSize: tpl.defaultSize,
       unique: tpl.unique,
     });
+    if (created === false) { setCreationError(true); return; }
+    setCreationError(false);
     setCustomTitle("");
     onClose();
   };
@@ -113,6 +116,7 @@ export function CardGalleryModal({
           placeholder="可选：自定义卡片标题（留空则使用默认名称）"
           className="w-full rounded-xl px-3 py-2 text-xs border td-border-soft td-input-surface text-slate-900"
         />
+        {creationError && <p role="alert" className="text-xs text-[var(--td-danger)]">无法添加卡片，当前屏幕空间不足或卡片已存在。</p>}
 
         {onAddStarterCards && (
           <div className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 border border-[var(--td-accent)]/30 td-surface-item">
@@ -205,7 +209,7 @@ export function CardGalleryModal({
                   disabled={added}
                   title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
                   onClick={() => {
-                    onCreateCard({
+                    const created = onCreateCard({
                       kind: "plugin",
                       title: customTitle.trim() || cardType.title,
                       pluginTypeId: cardType.typeId,
@@ -213,6 +217,8 @@ export function CardGalleryModal({
                       defaultSize: cardType.defaultSize,
                       unique: cardType.unique,
                     });
+                    if (created === false) { setCreationError(true); return; }
+                    setCreationError(false);
                     setCustomTitle("");
                     onClose();
                   }}

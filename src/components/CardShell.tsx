@@ -91,31 +91,53 @@ export function CardShell({
     const startX = e.clientX;
     const startY = e.clientY;
     const baseX = Math.round(card.desktopLayout.xPct * vpW);
-    const baseY = Math.round(card.desktopLayout.yPct * vpH);
+    const baseY = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vpH);
+    const canvas = e.currentTarget.closest("[data-canvas-height]") as HTMLElement | null;
+    const canvasHeight = Number(canvas?.dataset.canvasHeight) || vpH;
+    const startScroll = Number(canvas?.dataset.scrollOffset) || 0;
+    let lastX = startX;
+    let lastY = startY;
+    let autoScrollFrame = 0;
     let latestLayout = card.desktopLayout;
 
     const computeSnappedLayout = (clientX: number, clientY: number): DesktopRect => {
       const rawX = baseX + (clientX - startX);
-      const rawY = baseY + (clientY - startY);
+      const scrollDelta = (Number(canvas?.dataset.scrollOffset) || 0) - startScroll;
+      const rawY = baseY + (clientY - startY) + scrollDelta;
       const snappedX = Math.round(rawX / 16) * 16;
       const snappedY = Math.round(rawY / 16) * 16;
       const maxX = Math.max(8, vpW * MAX_DESKTOP_PAGES - card.desktopLayout.width - 8);
-      const maxY = Math.max(8, vpH - card.desktopLayout.height - 8);
+      const maxY = Math.max(8, canvasHeight - card.desktopLayout.height - 8);
       const clampedX = Math.max(8, Math.min(maxX, snappedX));
       const clampedY = Math.max(8, Math.min(maxY, snappedY));
       return {
         ...card.desktopLayout,
         xPct: Number((clampedX / vpW).toFixed(4)),
         yPct: Number((clampedY / vpH).toFixed(4)),
+        ...(card.desktopLayout.canvasY !== undefined ? { canvasY: clampedY } : {}),
       };
     };
 
-    const onMouseMove = (mv: MouseEvent) => {
-      latestLayout = computeSnappedLayout(mv.clientX, mv.clientY);
+    const onAutoScroll = () => {
+      autoScrollFrame = 0;
+      const direction = lastY < 48 ? -1 : lastY > vpH - 48 ? 1 : 0;
+      if (!direction) return;
+      window.dispatchEvent(new CustomEvent("td:desktop-drag-scroll", { detail: direction * 12 }));
+      latestLayout = computeSnappedLayout(lastX, lastY);
       onUpdateLayout(card.id, latestLayout, false);
+      autoScrollFrame = window.requestAnimationFrame(onAutoScroll);
+    };
+
+    const onMouseMove = (mv: MouseEvent) => {
+      lastX = mv.clientX;
+      lastY = mv.clientY;
+      latestLayout = computeSnappedLayout(lastX, lastY);
+      onUpdateLayout(card.id, latestLayout, false);
+      if (!autoScrollFrame && (lastY < 48 || lastY > vpH - 48)) autoScrollFrame = window.requestAnimationFrame(onAutoScroll);
     };
 
     const onMouseUp = () => {
+      if (autoScrollFrame) window.cancelAnimationFrame(autoScrollFrame);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
       onUpdateLayout(card.id, latestLayout, true);
@@ -139,9 +161,10 @@ export function CardShell({
     const baseW = card.desktopLayout.width;
     const baseH = card.desktopLayout.height;
     const leftPx = Math.round(card.desktopLayout.xPct * vpW);
-    const topPx = Math.round(card.desktopLayout.yPct * vpH);
+    const topPx = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vpH);
+    const canvasHeight = Number((e.currentTarget.closest("[data-canvas-height]") as HTMLElement | null)?.dataset.canvasHeight) || vpH;
     const maxW = Math.max(MIN_CARD_WIDTH, vpW * MAX_DESKTOP_PAGES - leftPx - 8);
-    const maxH = Math.max(MIN_CARD_HEIGHT, vpH - topPx - 8);
+    const maxH = Math.max(MIN_CARD_HEIGHT, canvasHeight - topPx - 8);
     let latestLayout = card.desktopLayout;
 
     const computeResizedLayout = (clientX: number, clientY: number): DesktopRect => {
@@ -192,7 +215,7 @@ export function CardShell({
       }
     : {
         left: `${card.desktopLayout.xPct * 100}%`,
-        top: `${card.desktopLayout.yPct * 100}%`,
+        top: card.desktopLayout.canvasY !== undefined ? `calc(${card.desktopLayout.canvasY}px - var(--td-page-scroll, 0px))` : `calc(${card.desktopLayout.yPct * 100}% - var(--td-page-scroll, 0px))`,
         width: `${card.desktopLayout.width}px`,
         height: isCollapsed ? "44px" : `${card.desktopLayout.height}px`,
         zIndex: desktopZIndex,

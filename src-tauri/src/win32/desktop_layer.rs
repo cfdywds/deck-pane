@@ -97,6 +97,8 @@ struct DesktopSubclassState {
     allow_hide: AtomicBool,
     #[cfg(windows)]
     detached: AtomicBool,
+    #[cfg(windows)]
+    display_tx: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
 }
 
 /// 桌面置底层窗口防护句柄（用于允许主动隐藏或手动解除子类化）
@@ -107,6 +109,13 @@ pub struct DesktopLayerHandle {
 }
 
 impl DesktopLayerHandle {
+    /// 注册显示变化通知通道；窗口过程仅做非阻塞投递。
+    #[cfg(windows)]
+    pub fn set_display_change_sender(&self, tx: std::sync::mpsc::SyncSender<()>) {
+        if let Ok(mut sender) = self.state.display_tx.lock() {
+            *sender = Some(tx);
+        }
+    }
     /// 控制是否允许外部隐藏桌面窗口（例如应用主动隐藏桌面层时设为 true）
     pub fn set_allow_hide(&self, allow: bool) {
         self.state.allow_hide.store(allow, Ordering::Release);
@@ -386,6 +395,15 @@ unsafe extern "system" fn desktop_subclass_proc(
         WM_NCDESTROY, WM_SHOWWINDOW, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
     };
 
+    if dw_ref_data != 0 && is_display_change_message(msg, wparam.0) {
+        let state = &*(dw_ref_data as *const DesktopSubclassState);
+        if let Ok(sender) = state.display_tx.try_lock() {
+            if let Some(sender) = sender.as_ref() {
+                let _ = sender.try_send(());
+            }
+        }
+    }
+
     if msg == WM_SYSCOMMAND {
         let allow_hide = read_allow_hide(dw_ref_data);
         if should_block_desktop_syscommand(allow_hide, wparam.0) {
@@ -583,8 +601,9 @@ fn is_point_on_exposed_desktop(hwnd_raw: isize, px: i32, py: i32) -> bool {
 
     unsafe extern "system" fn check_occlusion_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let query = &mut *(lparam.0 as *mut OcclusionQuery);
+        // EnumWindows 按 Z-order 从上到下枚举；到达自身桌面层时，后续窗口均位于桌面背后，提前结束扫描
         if hwnd.0 as isize == query.own_desktop_hwnd {
-            return BOOL(1);
+            return BOOL(0);
         }
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return BOOL(1);
@@ -960,9 +979,23 @@ pub fn start_hit_test_hook(
     Ok(HitTestHookHandle {})
 }
 
+#[cfg(any(windows, test))]
+fn is_display_change_message(message: u32, setting: usize) -> bool {
+    message == 0x007e || message == 0x02e0 || (message == 0x001a && setting == 0x002f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_change_filters_unrelated_settings() {
+        assert!(is_display_change_message(0x007e, 0));
+        assert!(is_display_change_message(0x02e0, 0));
+        assert!(is_display_change_message(0x001a, 0x002f));
+        assert!(!is_display_change_message(0x001a, 0));
+        assert!(!is_display_change_message(0x0100, 0));
+    }
 
     #[test]
     fn toggles_hit_testing_only_inside_card_or_orb_rects() {

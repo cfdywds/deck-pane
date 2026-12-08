@@ -1,5 +1,7 @@
 // 桌面布局历史记录引擎：快照构建、连续调整防刷屏合并、去重裁剪与纯几何恢复（不回滚业务数据）
 import { desktopRectsOverlap, findEmptyDesktopSlot } from "./layoutEngine";
+import { migrateLegacyRect } from "./viewportMigration";
+import { placeWithVerticalExpansion } from "./smartSlot";
 import type {
   CardInstance,
   LayoutHistoryCardSnapshot,
@@ -53,7 +55,7 @@ export function buildLayoutSignature(
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(
       (c) =>
-        `${c.id}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}`,
+        `${c.id}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${c.desktopLayout.page ?? 0}:${c.desktopLayout.canvasY ?? "legacy"}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}`,
     )
     .join("|");
 }
@@ -63,7 +65,7 @@ function buildSnapshotSignature(cards: LayoutHistoryCardSnapshot[]): string {
     .sort((a, b) => a.cardId.localeCompare(b.cardId))
     .map(
       (c) =>
-        `${c.cardId}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}`,
+        `${c.cardId}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${c.desktopLayout.page ?? 0}:${c.desktopLayout.canvasY ?? "legacy"}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}`,
     )
     .join("|");
 }
@@ -92,13 +94,14 @@ export function isLayoutMeaningfullyDifferent(
     if (Boolean(prev.collapsed) !== Boolean(next.collapsed)) {
       return true;
     }
+    if ((prev.desktopLayout.page ?? 0) !== (next.desktopLayout.page ?? 0)) return true;
     const dx = Math.abs(
       Math.round(prev.desktopLayout.xPct * vpW) -
         Math.round(next.desktopLayout.xPct * vpW),
     );
     const dy = Math.abs(
-      Math.round(prev.desktopLayout.yPct * vpH) -
-        Math.round(next.desktopLayout.yPct * vpH),
+      Math.round(prev.desktopLayout.canvasY ?? prev.desktopLayout.yPct * vpH) -
+        Math.round(next.desktopLayout.canvasY ?? next.desktopLayout.yPct * vpH),
     );
     const dw = Math.abs(prev.desktopLayout.width - next.desktopLayout.width);
     const dh = Math.abs(prev.desktopLayout.height - next.desktopLayout.height);
@@ -145,13 +148,13 @@ export function createLayoutSnapshotEntry(
   nowMs = Date.now(),
 ): LayoutHistoryEntry {
   const iso = new Date(nowMs).toISOString();
-  const vpWidth = Math.max(Math.round(viewport.width), 960);
+  const vpWidth = Math.max(Math.round(viewport.width), 1);
   const { leftWidth, explicitPages } = readLayoutMeta(vpWidth);
   const pageW = Math.max(240, vpWidth - leftWidth);
   // 页数 = max(显式页数, 卡片实际落在的最远页 + 1)
   const maxPageIndex = cards.reduce((max, card) => {
     const left = card.desktopLayout.xPct * vpWidth;
-    const index = left < leftWidth ? 0 : Math.max(0, Math.floor((left - leftWidth) / pageW));
+    const index = card.desktopLayout.page ?? (left < leftWidth ? 0 : Math.max(0, Math.floor((left - leftWidth) / pageW)));
     return Math.max(max, index);
   }, 0);
   const meta = {
@@ -165,8 +168,8 @@ export function createLayoutSnapshotEntry(
     reason,
     label: REASON_LABEL[reason],
     viewport: {
-      width: Math.max(Math.round(viewport.width), 960),
-      height: Math.max(Math.round(viewport.height), 640),
+      width: Math.max(Math.round(viewport.width), 1),
+      height: Math.max(Math.round(viewport.height), 1),
     },
     paneLeftPct: meta.paneLeftPct,
     pageCount: meta.pageCount,
@@ -316,12 +319,15 @@ export function restoreCardsFromLayoutSnapshot(
       return card;
     }
     restoredCount += 1;
+    const migrated = card.desktopLayout.page !== undefined && snap.desktopLayout.page === undefined
+      ? migrateLegacyRect(snap.desktopLayout, vp, (snapshot.paneLeftPct ?? 0) * vp.width)
+      : snap.desktopLayout;
     const nextCard: CardInstance = {
       ...card,
       hidden: snap.hidden,
       collapsed: snap.collapsed,
       drawerOrder: snap.drawerOrder,
-      desktopLayout: { ...snap.desktopLayout },
+      desktopLayout: { ...(migrated ?? snap.desktopLayout) },
     };
     if (!nextCard.hidden) {
       restoredVisible.push(nextCard);
@@ -331,6 +337,7 @@ export function restoreCardsFromLayoutSnapshot(
 
   // 快照之后新增的可见卡片，如果和恢复出来的卡片发生重叠，则挪到空位
   const placedVisible: CardInstance[] = [...restoredVisible];
+  let couldNotPlace = false;
   const nextCards = provisionallyRestored.map((card) => {
     if (card.hidden || snapMap.has(card.id)) {
       return card;
@@ -338,8 +345,17 @@ export function restoreCardsFromLayoutSnapshot(
     const collides = placedVisible.some((other) =>
       desktopRectsOverlap(card.desktopLayout, other.desktopLayout, vp),
     );
+    const smartSlot = collides && card.desktopLayout.page !== undefined
+      ? placeWithVerticalExpansion(vp, placedVisible.filter((other) => (other.desktopLayout.page ?? 0) === card.desktopLayout.page).map((other) => ({ x: other.desktopLayout.xPct * vp.width, y: other.desktopLayout.canvasY ?? other.desktopLayout.yPct * vp.height, width: other.desktopLayout.width, height: other.desktopLayout.height })), { width: card.desktopLayout.width, height: card.desktopLayout.height })
+      : null;
+    if (collides && card.desktopLayout.page !== undefined && !smartSlot) {
+      couldNotPlace = true;
+      return card;
+    }
     const resolved = !collides
       ? card
+      : smartSlot
+        ? { ...card, desktopLayout: { ...card.desktopLayout, xPct: smartSlot.slot.x / vp.width, yPct: smartSlot.slot.y / vp.height, canvasY: smartSlot.slot.y, width: smartSlot.slot.width, height: smartSlot.slot.height } }
       : {
           ...card,
           desktopLayout: findEmptyDesktopSlot(
@@ -356,8 +372,8 @@ export function restoreCardsFromLayoutSnapshot(
   });
 
   return {
-    nextCards,
-    restoredCount,
+    nextCards: couldNotPlace ? currentCards : nextCards,
+    restoredCount: couldNotPlace ? 0 : restoredCount,
     skippedDeletedCount,
   };
 }

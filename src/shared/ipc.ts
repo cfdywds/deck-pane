@@ -341,9 +341,13 @@ export function loadCards(): Promise<CardInstance[]> {
   return safeInvoke("load_cards", undefined, () => []);
 }
 
-/** 保存全部卡片配置并广播同步 */
-export function saveCards(cards: CardInstance[]): Promise<void> {
-  return safeInvoke("save_cards", { cards }, () => undefined);
+let cardSaveQueue: Promise<void> = Promise.resolve();
+
+/** 保存全部卡片配置并广播同步；单窗口写入按调用顺序提交。 */
+export function saveCards(cards: CardInstance[], options?: { preserveDesktop?: boolean; geometryOnly?: boolean }): Promise<void> {
+  const pending = cardSaveQueue.catch(() => undefined).then(() => safeInvoke("save_cards", { cards, ...(options?.preserveDesktop ? { preserveDesktop: true } : {}), ...(options?.geometryOnly ? { geometryOnly: true } : {}) }, () => undefined));
+  cardSaveQueue = pending;
+  return pending;
 }
 
 /**

@@ -151,6 +151,47 @@ fn position_desktop_to_work_area(desktop_win: &WebviewWindow, app: &AppHandle) {
     let _ = desktop_win.set_size(Size::Physical(PhysicalSize::new(width, height)));
 }
 
+/// 防抖后在主线程重新对齐桌面、触发条与抽屉，避免在窗口过程内重入 WebView。
+#[cfg(windows)]
+fn start_display_change_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<()>) {
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            while rx
+                .recv_timeout(std::time::Duration::from_millis(120))
+                .is_ok()
+            {}
+            let main_app = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let settings = main_app
+                    .try_state::<AppState>()
+                    .and_then(|state| commands::load_settings_from_paths(&state.paths).ok());
+                let Some(settings) = settings else { return };
+                if let Some(desktop) = main_app.get_webview_window("desktop") {
+                    position_desktop_to_work_area(&desktop, &main_app);
+                    if let Ok(hwnd) = desktop.hwnd() {
+                        request_ensure_desktop_layer(hwnd.0 as isize);
+                    }
+                }
+                let rect = resolve_primary_screen_rect(&main_app);
+                if let Some(handles) = main_app.try_state::<Mutex<RuntimeHandles>>() {
+                    if let Ok(mut handles) = handles.lock() {
+                        if let Some(edge) = handles.edge_handle.as_mut() {
+                            edge.update_position(rect, settings.dock_edge);
+                        }
+                    }
+                }
+                if main_app.get_webview_window("drawer").is_some() {
+                    let _ = commands::position_drawer_window(&main_app, settings.dock_edge);
+                }
+                if let Some(state) = main_app.try_state::<AppState>() {
+                    state.hit_tracker.notify_sync();
+                }
+                let _ = main_app.emit("display:metrics-changed", ());
+            });
+        }
+    });
+}
+
 /// 启动全局快捷键监听线程并绑定应用事件派发
 fn spawn_app_hotkey_listener(
     app: &AppHandle,
@@ -551,6 +592,12 @@ pub fn run() {
                 handles.hotkey_listener = Some(hk_handle);
             }
 
+            #[cfg(windows)]
+            if let Some(layer) = handles.desktop_layer.as_ref() {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                layer.set_display_change_sender(tx);
+                start_display_change_worker(app.handle().clone(), rx);
+            }
             app.manage(Mutex::new(handles));
             Ok(())
         })

@@ -33,6 +33,11 @@ const makeCard = (
 });
 
 describe("layoutEngine", () => {
+  it("不同显式页上的矩形不视为碰撞", () => {
+    const a = { xPct: 0.2, yPct: 0.1, page: 0, canvasY: 200, width: 280, height: 220 };
+    const b = { ...a, page: 1 };
+    expect(desktopRectsOverlap(a, b, { width: 1000, height: 700 })).toBe(false);
+  });
   it("finds a non-overlapping desktop slot for a newly added card", () => {
     const vp = { width: 1920, height: 1040 };
     const existing = [makeCard("c1", 0.82, 0.04, 0)];
