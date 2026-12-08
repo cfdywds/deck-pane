@@ -15,7 +15,7 @@ pub const MAX_FETCH_LIMIT: u32 = 50;
 pub const CLIENT_ID_NAME: &str = "Deck Pane";
 
 /// 客户端标识版本（与 Cargo 包版本保持一致）
-pub const CLIENT_ID_VERSION: &str = "0.1.5";
+pub const CLIENT_ID_VERSION: &str = "0.1.6";
 
 /// IMAP 连接加密方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
