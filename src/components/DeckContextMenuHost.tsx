@@ -633,7 +633,7 @@ export function DeckContextMenuHost() {
             {mainSections.map((section, sectionIdx) => (
               <div key={`section-${sectionIdx}`}>
                 <div className="td-context-menu-divider" />
-                <div className="space-y-0.5 py-0.5">
+                <div className="space-y-1 py-0.5">
                   {section.map((cmd) => {
                     const idx = commandCursor++;
                     const isActive = activeIndex === idx;

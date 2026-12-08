@@ -181,12 +181,9 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
             <button
               key={opt.value}
               type="button"
+              data-active={entryType === opt.value ? "true" : "false"}
               onClick={() => handleSelectEntryType(opt.value)}
-              className={`py-1.5 rounded-lg text-[11px] font-medium transition ${
-                entryType === opt.value
-                  ? "bg-[var(--td-accent)] text-white"
-                  : "td-surface-hover hover:td-surface-hover"
-              }`}
+              className="td-surface-tab py-1.5 rounded-lg text-[11px] font-medium"
             >
               {opt.label}
             </button>

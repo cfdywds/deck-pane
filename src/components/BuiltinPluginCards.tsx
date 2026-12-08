@@ -511,7 +511,7 @@ function DesktopOrganizerNativeCard({
         </div>
       </div>
 
-      <div className="flex items-center gap-1 p-0.5 rounded-xl td-surface-hover shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         {(
           [
             { id: "all", label: "全部" },
@@ -607,6 +607,17 @@ const TODO_PRIORITY_LABEL: Record<"high" | "medium" | "low", string> = {
   high: "高优先级",
   medium: "中优先级",
   low: "低优先级",
+};
+const TODO_PRIORITY_RGB: Record<"high" | "medium" | "low", string> = {
+  high: METRO_TONE_RGB["file-pdf"],
+  medium: METRO_TONE_RGB.folder,
+  low: METRO_TONE_RGB.app,
+};
+const REMINDER_GROUP_RGB: Record<string, string> = {
+  overdue: METRO_TONE_RGB["file-pdf"],
+  today: METRO_TONE_RGB.folder,
+  tomorrow: METRO_TONE_RGB.app,
+  week: METRO_TONE_RGB.app,
 };
 
 /** 本地日期戳 YYYY-MM-DD，用于周期条目的「今天已完成」判断 */
@@ -723,12 +734,9 @@ function TodoListNativeCard({
               key={option.id}
               type="button"
               data-testid={`todo-tab-${option.id}`}
+              data-active={tab === option.id ? "true" : "false"}
               onClick={() => setTab(option.id)}
-              className={`px-2 py-0.5 rounded-lg text-[10px] transition ${
-                tab === option.id
-                  ? "bg-[var(--td-accent)] text-white font-semibold"
-                  : "td-surface-hover text-[var(--td-text-muted)]"
-              }`}
+              className="td-surface-tab px-2.5 py-0.5 rounded-lg text-[10px]"
             >
               {option.label}
             </button>
@@ -750,12 +758,9 @@ function TodoListNativeCard({
           <button
             key={option.id}
             type="button"
+            data-active={filter === option.id ? "true" : "false"}
             onClick={() => setFilter(option.id)}
-            className={`px-2 py-0.5 rounded-md text-[11px] transition ${
-              filter === option.id
-                ? "td-surface-item text-[var(--td-text-primary)] font-semibold"
-                : "text-[var(--td-text-muted)] hover:td-surface-hover"
-            }`}
+            className="td-surface-tab px-2 py-0.5 rounded-md text-[11px]"
           >
             {option.label}
           </button>
@@ -818,10 +823,16 @@ function TodoListNativeCard({
               ? item.priority
               : "medium";
             const finished = isFinished(item);
+            const rowRgb = finished
+              ? METRO_TONE_RGB["file-default"]
+              : TODO_PRIORITY_RGB[p];
             return (
               <div
                 key={item.id}
-                className="flex items-center gap-2 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft"
+                style={{ "--tile-rgb": rowRgb } as CSSProperties}
+                className={`flex items-center gap-2 px-2 py-1.5 rounded-lg td-surface-row ${
+                  finished ? "td-surface-row-subtle" : ""
+                }`}
               >
                 <input
                   type="checkbox"
@@ -1140,10 +1151,16 @@ function ReminderBoardNativeCard({
                 })
               : null;
             const editable = canEdit(row);
+            const rowRgb = finished
+              ? METRO_TONE_RGB["file-default"]
+              : (REMINDER_GROUP_RGB[group.key] ?? METRO_TONE_RGB.app);
             return (
               <div
                 key={`${row.sourceCardId}-${todo.id}`}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg td-surface-item border td-border-soft"
+                style={{ "--tile-rgb": rowRgb } as CSSProperties}
+                className={`flex items-center gap-1 px-2 py-1 rounded-lg td-surface-row ${
+                  finished ? "td-surface-row-subtle" : ""
+                }`}
               >
                 <button
                   type="button"
@@ -1320,12 +1337,9 @@ function ClipboardHistoryNativeCard() {
           <button
             key={tab.id}
             type="button"
+            data-active={activeKind === tab.id ? "true" : "false"}
             onClick={() => setActiveKind(tab.id)}
-            className={`flex-1 py-1 px-1.5 rounded-md text-[11px] transition ${
-              activeKind === tab.id
-                ? "bg-[var(--td-accent)] text-white font-semibold"
-                : "text-[var(--td-text-muted)] hover:td-surface-hover"
-            }`}
+            className="td-surface-tab flex-1 py-1 px-1.5 rounded-lg text-[11px]"
           >
             {tab.label}
           </button>
@@ -1338,43 +1352,52 @@ function ClipboardHistoryNativeCard() {
             暂无匹配的剪贴板记录（自动跳过保险箱敏感凭据）
           </div>
         ) : (
-          items.map((entry) => (
-            <div
-              key={entry.id}
-              onClick={() => {
-                void writeSystemClipboard(entry.content)
-                  .then(() => showToast("已复制到剪贴板"))
-                  .catch(() => showToast("复制失败"));
-              }}
-              className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft hover:border-[var(--td-accent)] cursor-pointer transition"
-            >
-              <div className="flex-1 min-w-0">
-                <div className="text-[11px] leading-snug break-all line-clamp-2">
-                  {entry.content || entry.imagePath || ""}
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--td-text-muted)]">
-                  {kindLabel(entry.kind)}
-                </div>
-              </div>
-              <button
-                type="button"
-                title={entry.pinned ? "取消星标" : "星标置顶"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void toggleClipboardPin(entry.id)
-                    .then(() => refresh(false))
-                    .catch(() => showToast("置顶失败"));
+          items.map((entry) => {
+            const entryRgb =
+              entry.kind === "image"
+                ? METRO_TONE_RGB["file-media"]
+                : entry.kind === "link"
+                  ? METRO_TONE_RGB.url
+                  : METRO_TONE_RGB["file-doc"];
+            return (
+              <div
+                key={entry.id}
+                style={{ "--tile-rgb": entryRgb } as CSSProperties}
+                onClick={() => {
+                  void writeSystemClipboard(entry.content)
+                    .then(() => showToast("已复制到剪贴板"))
+                    .catch(() => showToast("复制失败"));
                 }}
-                className={`text-xs px-1 leading-none ${
-                  entry.pinned
-                    ? "text-amber-500"
-                    : "text-[var(--td-text-muted)] hover:text-amber-500"
-                }`}
+                className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg td-surface-row td-row-pressable cursor-pointer"
               >
-                {entry.pinned ? "★" : "☆"}
-              </button>
-            </div>
-          ))
+                <div className="flex-1 min-w-0">
+                  <div className="text-[11px] leading-snug break-all line-clamp-2">
+                    {entry.content || entry.imagePath || ""}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[var(--td-text-muted)]">
+                    {kindLabel(entry.kind)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  title={entry.pinned ? "取消星标" : "星标置顶"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void toggleClipboardPin(entry.id)
+                      .then(() => refresh(false))
+                      .catch(() => showToast("置顶失败"));
+                  }}
+                  className={`text-xs px-1 leading-none ${
+                    entry.pinned
+                      ? "text-amber-500"
+                      : "text-[var(--td-text-muted)] hover:text-amber-500"
+                  }`}
+                >
+                  {entry.pinned ? "★" : "☆"}
+                </button>
+              </div>
+            );
+          })
         )}
       </div>
 
@@ -1507,7 +1530,8 @@ function QuickCommandsNativeCard({
         {commands.map((item) => (
           <div
             key={item.id}
-            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg td-surface-item border td-border-soft"
+            style={{ "--tile-rgb": METRO_TONE_RGB.script } as CSSProperties}
+            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg td-surface-row"
           >
             <div className="flex-1 min-w-0">
               <div className="text-[11px] font-semibold truncate">
@@ -1765,26 +1789,20 @@ function PomodoroTimerNativeCard({
 
   return (
     <div className="h-full flex flex-col items-center justify-between py-1">
-      <div className="flex gap-1 td-surface-item p-0.5 rounded-full">
+      <div className="flex gap-1">
         <button
           type="button"
+          data-active={phase === "focus" ? "true" : "false"}
           onClick={() => switchPhase("focus")}
-          className={`px-2.5 py-0.5 rounded-full text-[10px] ${
-            phase === "focus"
-              ? "bg-[var(--td-accent)] text-white font-semibold"
-              : "text-[var(--td-text-muted)]"
-          }`}
+          className="td-surface-tab px-2.5 py-0.5 rounded-full text-[10px]"
         >
           专注 {Math.round(focusSec / 60)}m
         </button>
         <button
           type="button"
+          data-active={phase === "break" ? "true" : "false"}
           onClick={() => switchPhase("break")}
-          className={`px-2.5 py-0.5 rounded-full text-[10px] ${
-            phase === "break"
-              ? "bg-[var(--td-accent)] text-white font-semibold"
-              : "text-[var(--td-text-muted)]"
-          }`}
+          className="td-surface-tab px-2.5 py-0.5 rounded-full text-[10px]"
         >
           休息 {Math.round(breakSec / 60)}m
         </button>

@@ -161,7 +161,7 @@ export function RecipientField({
 
         {(suggestions.length > 0 || remoteBusy) && (
           <div
-            className="absolute top-full left-0 z-10 mt-1 w-full overflow-hidden rounded-xl border td-border-soft td-modal-surface shadow-xl"
+            className="absolute top-full left-0 z-10 mt-1 w-full rounded-xl border td-border-soft td-modal-surface p-1 space-y-1 shadow-xl"
             data-hit-region="modal"
           >
             {remoteBusy && (
@@ -173,9 +173,8 @@ export function RecipientField({
               <button
                 key={contact.id}
                 type="button"
-                className={`flex w-full items-center gap-2 px-2 py-1.5 text-left ${
-                  index === activeIndex ? "td-surface-hover" : ""
-                }`}
+                data-active={index === activeIndex ? "true" : "false"}
+                className="td-surface-menu-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => commit(contact.email)}
               >

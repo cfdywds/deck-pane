@@ -79,11 +79,11 @@ export function ThemeSelect({
         <div
           role="menu"
           data-hit-region="modal"
-          className={`absolute right-0 z-30 min-w-[92px] overflow-hidden rounded-xl border td-border-soft td-surface py-1 shadow-lg ${
+          className={`absolute right-0 z-30 min-w-[96px] rounded-xl border td-border-soft td-modal-surface p-1 shadow-lg ${
             placement === "up" ? "bottom-full mb-1" : "top-full mt-1"
           }`}
         >
-          <div className="max-h-[180px] overflow-y-auto">
+          <div className="max-h-[180px] overflow-y-auto space-y-1">
             {items.map((item) => (
               <button
                 key={item.value}
@@ -94,7 +94,7 @@ export function ThemeSelect({
                   setOpen(false);
                   onSelect(item.value);
                 }}
-                className="block w-full px-2.5 py-1 text-left text-[10px] td-surface-hover text-[var(--td-text-primary)]"
+                className="td-surface-menu-item block w-full rounded-lg px-2.5 py-1 text-left text-[10px]"
               >
                 {item.label}
               </button>

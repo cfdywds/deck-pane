@@ -1,6 +1,6 @@
 // 邮箱卡片（第 2 期）：多账号 IMAP 收件、SMTP 发件、本地草稿与通讯录补全
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -56,6 +56,8 @@ import type {
 import type { CardInstance, DesktopRect } from "../shared/types";
 import { indexContacts, searchContacts } from "../shared/mailContacts";
 import type { IndexedContact } from "../shared/mailContacts";
+import { METRO_TONE_RGB } from "../shared/metroTileStyle";
+import { splitColorToken } from "../shared/themeEngine";
 import { CardShell } from "./CardShell";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
@@ -64,6 +66,15 @@ import { ContactAvatar } from "./mail/Avatar";
 import { ComposeModal } from "./mail/ComposeModal";
 import { ContactsPanel } from "./mail/ContactsPanel";
 import { buildReplyDraft, extractEmailAddresses } from "../shared/mailHtml";
+
+/** 将邮箱账户色（Hex/RGB）安全转为 `--tile-rgb` 所需的空格 RGB 三元组 */
+function resolveMailRowRgb(colorHex?: string): string {
+  const raw = colorHex?.trim();
+  if (!raw || !/^(#[0-9a-f]{3,8}|rgba?\(.+\))$/i.test(raw)) {
+    return METRO_TONE_RGB.app;
+  }
+  return splitColorToken(raw).rgb;
+}
 
 /* ========================= 常量与预设 ========================= */
 
@@ -501,11 +512,12 @@ function applySeenToOverview(
   };
 }
 
-/** 选中态标签样式 */
-function tabClass(active: boolean): string {
-  return active
-    ? "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium bg-[var(--td-accent)] text-white"
-    : "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium td-surface-hover text-[var(--td-text-primary)] hover:td-surface-hover";
+/** 选中态标签属性（方案 A：统一语义微光 + 亮边外投影 + 实心当前态） */
+function tabProps(active: boolean) {
+  return {
+    "data-active": active ? "true" : "false",
+    className: "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium td-surface-tab",
+  } as const;
 }
 
 /* ========================= 组件 Props ========================= */
@@ -1422,12 +1434,14 @@ export function MailCard({
     const person = splitSender(personRaw);
     const displayPerson = isSentView ? `收件人：${person.name}` : person.name;
     const showUnreadMark = !isSentView && !message.seen;
+    const rowRgb = resolveMailRowRgb(account?.colorHex);
     return (
       <div
         key={`${message.accountId}-${message.folder ?? "inbox"}-${message.uid}`}
         data-testid={`mail-item-${message.accountId}-${message.uid}`}
         role="button"
         tabIndex={0}
+        style={{ "--tile-rgb": rowRgb } as CSSProperties}
         onClick={() => void handleOpenDetail(message)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -1435,7 +1449,7 @@ export function MailCard({
             void handleOpenDetail(message);
           }
         }}
-        className="group relative w-full cursor-pointer rounded-xl px-2 py-2 text-left td-surface-item hover:brightness-105 border td-border-soft transition"
+        className="group relative w-full cursor-pointer rounded-xl px-2 py-2 text-left td-surface-row td-surface-row-subtle"
       >
         {showUnreadMark && (
           <span
@@ -1544,39 +1558,42 @@ export function MailCard({
         type="button"
         data-testid="mail-account-tab-all"
         onClick={() => setSelectedAccountId(null)}
-        className={tabClass(activeAccountId === null)}
+        {...tabProps(activeAccountId === null)}
       >
         全部账号
       </button>
-      {overview.accounts.map((account) => (
-        <button
-          key={account.id}
-          type="button"
-          data-testid={`mail-account-tab-${account.id}`}
-          onClick={() => setSelectedAccountId(account.id)}
-          className={tabClass(activeAccountId === account.id)}
-          title={account.email}
-        >
-          <span className="inline-flex items-center gap-1">
-            <span
-              aria-hidden="true"
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: account.colorHex }}
-            />
-            <span className="max-w-[72px] truncate align-middle">{account.label}</span>
-            <AccountProtocolBadge account={account} />
-            {showUnreadCount && account.unreadCount > 0 && (
+      {overview.accounts.map((account) => {
+        const accountActive = activeAccountId === account.id;
+        return (
+          <button
+            key={account.id}
+            type="button"
+            data-testid={`mail-account-tab-${account.id}`}
+            onClick={() => setSelectedAccountId(account.id)}
+            {...tabProps(accountActive)}
+            title={account.email}
+          >
+            <span className="inline-flex items-center gap-1">
               <span
-                data-testid={`mail-account-unread-${account.id}`}
-                className="text-[10px] font-semibold"
-                style={{ color: "var(--td-accent)" }}
-              >
-                {account.unreadCount}
-              </span>
-            )}
-          </span>
-        </button>
-      ))}
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: account.colorHex }}
+              />
+              <span className="max-w-[72px] truncate align-middle">{account.label}</span>
+              <AccountProtocolBadge account={account} />
+              {showUnreadCount && account.unreadCount > 0 && (
+                <span
+                  data-testid={`mail-account-unread-${account.id}`}
+                  className="text-[10px] font-semibold"
+                  style={{ color: accountActive ? "#ffffff" : "var(--td-accent)" }}
+                >
+                  {account.unreadCount}
+                </span>
+              )}
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 
@@ -1765,7 +1782,7 @@ export function MailCard({
           </button>
         </div>
 
-        <div className="flex items-center gap-0.5 overflow-x-auto whitespace-nowrap">
+        <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap">
           {navItems.map((item) => {
             const active = activeNav === item.id;
             return (
@@ -1773,31 +1790,24 @@ export function MailCard({
                 key={item.id}
                 type="button"
                 data-testid={`mail-nav-${item.id}`}
+                data-active={active ? "true" : "false"}
                 onClick={() => handleSelectNav(item.id)}
-                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition shrink-0 ${
-                  active
-                    ? "font-semibold"
-                    : "text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
-                }`}
-                style={
-                  active
-                    ? {
-                        backgroundColor:
-                          "color-mix(in srgb, var(--td-accent) 14%, transparent)",
-                        color: "var(--td-accent)",
-                      }
-                    : undefined
-                }
+                className="td-surface-tab inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] shrink-0"
               >
                 {item.icon}
                 <span>{item.label}</span>
                 {item.count !== undefined && (
                   <span
-                    className="rounded-full px-1 text-[10px] font-semibold leading-tight"
-                    style={{
-                      backgroundColor: "color-mix(in srgb, var(--td-accent) 14%, transparent)",
-                      color: "var(--td-accent)",
-                    }}
+                    className="td-tab-count rounded-full px-1 text-[10px] font-semibold leading-tight"
+                    style={
+                      active
+                        ? undefined
+                        : {
+                            backgroundColor:
+                              "color-mix(in srgb, var(--td-accent) 14%, transparent)",
+                            color: "var(--td-accent)",
+                          }
+                    }
                   >
                     {item.count}
                   </span>
@@ -1838,12 +1848,14 @@ export function MailCard({
         {drafts.map((item) => {
           const account = accountsById[item.accountId];
           const recipientSummary = item.toAddrs.join(", ") || "未填收件人";
+          const rowRgb = resolveMailRowRgb(account?.colorHex);
           return (
             <div
               key={item.id}
               data-testid={`mail-draft-open-${item.id}`}
               role="button"
               tabIndex={0}
+              style={{ "--tile-rgb": rowRgb } as CSSProperties}
               onClick={() => {
                 setComposeDraft(item);
                 setSendTip(null);
@@ -1857,7 +1869,7 @@ export function MailCard({
                   setComposeOpen(true);
                 }
               }}
-              className="group relative flex items-start justify-between gap-2 rounded-xl px-2.5 py-2 cursor-pointer td-surface-item border td-border-soft hover:brightness-105 transition"
+              className="group relative flex items-start justify-between gap-2 rounded-xl px-2.5 py-2 cursor-pointer td-surface-row td-surface-row-subtle"
             >
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -1965,6 +1977,13 @@ export function MailCard({
                 key={contact.id}
                 type="button"
                 data-testid={`mail-contact-quick-compose-${contact.email}`}
+                style={
+                  {
+                    "--tile-rgb": resolveMailRowRgb(
+                      accountsById[targetAccountId]?.colorHex,
+                    ),
+                  } as CSSProperties
+                }
                 onClick={() => {
                   setComposeDraft({
                     id: "",
@@ -1981,7 +2000,7 @@ export function MailCard({
                   setSendTip(null);
                   setComposeOpen(true);
                 }}
-                className="w-full flex items-center gap-2 rounded-xl px-2 py-1.5 text-left td-surface-item border td-border-soft hover:brightness-105 transition"
+                className="w-full flex items-center gap-2 rounded-xl px-2 py-1.5 text-left td-surface-row td-surface-row-subtle td-row-pressable"
               >
                 <ContactAvatar
                   name={contact.displayName || contact.email}
@@ -2211,7 +2230,7 @@ export function MailCard({
                 type="button"
                 data-testid="mail-settings-tab-accounts"
                 onClick={() => setSettingsTab("accounts")}
-                className={tabClass(settingsTab === "accounts")}
+                {...tabProps(settingsTab === "accounts")}
               >
                 账户管理
               </button>
@@ -2219,7 +2238,7 @@ export function MailCard({
                 type="button"
                 data-testid="mail-settings-tab-card"
                 onClick={() => setSettingsTab("card")}
-                className={tabClass(settingsTab === "card")}
+                {...tabProps(settingsTab === "card")}
               >
                 卡片配置
               </button>
@@ -2227,7 +2246,7 @@ export function MailCard({
                 type="button"
                 data-testid="mail-settings-tab-contacts"
                 onClick={() => setSettingsTab("contacts")}
-                className={tabClass(settingsTab === "contacts")}
+                {...tabProps(settingsTab === "contacts")}
               >
                 通讯录
               </button>
@@ -2269,7 +2288,7 @@ export function MailCard({
                       onClick={() =>
                         handleApplyConfig({ allAccountsLayout: "grouped" })
                       }
-                      className={tabClass(mailConfig.allAccountsLayout === "grouped")}
+                      {...tabProps(mailConfig.allAccountsLayout === "grouped")}
                     >
                       按账号分段
                     </button>
@@ -2277,7 +2296,7 @@ export function MailCard({
                       type="button"
                       data-testid="mail-layout-mixed"
                       onClick={() => handleApplyConfig({ allAccountsLayout: "mixed" })}
-                      className={tabClass(mailConfig.allAccountsLayout === "mixed")}
+                      {...tabProps(mailConfig.allAccountsLayout === "mixed")}
                     >
                       按时间混排
                     </button>
@@ -2594,7 +2613,7 @@ export function MailCard({
                             type="button"
                             data-testid="mail-protocol-imap"
                             onClick={() => handleEnterpriseProtocolChange("imap")}
-                            className={tabClass(draft.protocol === "imap")}
+                            {...tabProps(draft.protocol === "imap")}
                           >
                             IMAP / SMTP
                           </button>
@@ -2602,7 +2621,7 @@ export function MailCard({
                             type="button"
                             data-testid="mail-protocol-exchange"
                             onClick={() => handleEnterpriseProtocolChange("exchange")}
-                            className={tabClass(draft.protocol === "exchange")}
+                            {...tabProps(draft.protocol === "exchange")}
                           >
                             Exchange (EWS)
                           </button>
