@@ -914,6 +914,98 @@ describe("CardShell 与 FloatingOrb 交互完善", () => {
       "显示全部卡片",
     );
   });
+
+  it("FloatingOrb 文字说明跟随当前悬停控制球或快捷按钮就近定位且贴边不溢出", () => {
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", {
+      value: 1080,
+      configurable: true,
+    });
+
+    try {
+      const { rerender } = render(
+        <FloatingOrb
+          xPct={0.9}
+          yPct={0.8}
+          onMove={vi.fn()}
+          onMoveEnd={vi.fn()}
+          onNewCard={vi.fn()}
+          onCycleTheme={vi.fn()}
+          onAlignDesktop={vi.fn()}
+          onToggleHideAllCards={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+
+      fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+      const orbTooltip = screen.getByTestId("floating-orb-tooltip");
+      expect(orbTooltip.style.top).toBe("calc(100% + 10px)");
+      expect(orbTooltip.style.right).toBe("0px");
+
+      fireEvent.mouseEnter(screen.getByTestId("orb-action-new-card"));
+      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent("新建卡片");
+      expect(screen.getByTestId("floating-orb-tooltip").style.right).toBe(
+        "calc(100% + 88px)",
+      );
+      expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("28px");
+
+      fireEvent.mouseEnter(screen.getByTestId("orb-action-cycle-theme"));
+      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
+        "切换主题外观",
+      );
+      expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("-13px");
+
+      fireEvent.mouseEnter(screen.getByTestId("orb-action-align-desktop"));
+      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
+        "重排紧凑布局",
+      );
+      expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("-48px");
+
+      fireEvent.mouseEnter(screen.getByTestId("orb-action-toggle-hide-all"));
+      expect(screen.getByTestId("floating-orb-tooltip").style.bottom).toBe(
+        "calc(100% + 88px)",
+      );
+
+      fireEvent.mouseEnter(screen.getByTestId("orb-action-open-settings"));
+      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
+        "设置与插件中心",
+      );
+      expect(screen.getByTestId("floating-orb-tooltip").style.bottom).toBe(
+        "calc(100% + 82px)",
+      );
+
+      // 离开按钮回到控制球，并移至贴底且贴左边缘场景验证翻转保护
+      fireEvent.mouseLeave(screen.getByTestId("orb-action-open-settings"), {
+        relatedTarget: screen.getByTestId("floating-orb-handle"),
+      });
+      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
+        "Deck Pane 控制球（拖拽可移动）",
+      );
+
+      rerender(
+        <FloatingOrb
+          xPct={0.05}
+          yPct={0.94}
+          onMove={vi.fn()}
+          onMoveEnd={vi.fn()}
+          onNewCard={vi.fn()}
+          onCycleTheme={vi.fn()}
+          onAlignDesktop={vi.fn()}
+          onToggleHideAllCards={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+
+      const edgeTooltip = screen.getByTestId("floating-orb-tooltip");
+      expect(edgeTooltip.style.bottom).toBe("calc(100% + 90px)");
+      expect(edgeTooltip.style.left).toBe("0px");
+    } finally {
+      Object.defineProperty(window, "innerHeight", {
+        value: origHeight,
+        configurable: true,
+      });
+    }
+  });
 });
 
 describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", () => {
