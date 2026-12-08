@@ -1,28 +1,12 @@
 {
   "name": "Deck Pane",
-  "version": "0.1.4",
-  "tag": "v0.1.4",
+  "version": "0.1.5",
+  "tag": "v0.1.5",
   "notes": [
-    "新增邮件发件与通讯录能力：TipTap 富文本写信、内嵌图片与 ≤10MB 附件、本地草稿、SMTP (PLAIN/LOGIN/NTLM) 与 LDAP 通讯录拼音检索",
-    "企业邮箱接入通用 Exchange (EWS) 协议子选项：参考 Foxmail 账号表单（支持 域\\账号、HTTPS 端口与 NTLM/Basic 验证），收发信/已读/内嵌图/GAL 实时检索一体打通，并支持可选忽略证书主机名校验",
-    "账号列表/发件人/分组新增 Exchange / OAuth2 / IMAP 协议徽标区分，补全隐私锁门禁与桌面/抽屉双态事件同步",
-    "修复 NTLMv2 客户端 Blob 缺失 Reserved2 4 字节导致的 SMTP 5.7.3 与 Exchange 401 认证拒收问题，补齐 IIS EPA TLS 通道绑定、MIC 与 AD 域/UPN 自动回退",
-    "修复桌面第 2 页及以上新建卡片左栏闪烁/重叠以及拖拽锁定在中间列只能上下移动的问题"
+    "分辨率与 DPI 切换自适应：显式拆分 desktopLayout.page 分页坐标、持久化按分辨率记忆的多套桌面几何档案，并监听 Windows WM_DISPLAYCHANGE / WM_DPICHANGED / SPI_SETWORKAREA 实时重对齐桌面、边缘手柄与抽屉",
+    "智能补空与满页自动流转：重构 MaxRects 二维空闲区查找与安全缩放兜底，支持当前页满自动顺延已有分页、自动新建至多 4 页及极限满屏提示防重叠",
+    "桌面整理圆角磨砂重构与极速右键菜单：接入 Win32 原生精简菜单 + 按需 IContextMenu 经典扩展菜单、支持磁贴流与方格墙尺寸可调、O(1) 高性能单击选中及默认双击打开开关",
+    "桌面置底层防遮挡与体验收敛：优化 Z-order 与 EnumWindows 穿透遮挡判定、收敛选中态对比度、插件弹窗切为 td-modal-surface 并在滑块拖动时做 160ms 防抖落盘"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v0.1.4-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "ada254e2737cdb5228b414c1729d162aa8b70c261d3a2ba1da457a36d0155876",
-      "size": 7813949,
-      "sizeText": "7.45 MiB"
-    },
-    {
-      "name": "DeckPane-v0.1.4-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "db2093947c67f4397ded8dc98757a97af5e9a31fb153c52bc65b71a1857fde8c",
-      "size": 6098114,
-      "sizeText": "5.82 MiB"
-    }
-  ]
+  "artifacts": []
 }
