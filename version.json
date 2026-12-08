@@ -5,23 +5,9 @@
   "notes": [
     "分辨率与 DPI 切换自适应：显式拆分 desktopLayout.page 分页坐标、持久化按分辨率记忆的多套桌面几何档案，并监听 Windows WM_DISPLAYCHANGE / WM_DPICHANGED / SPI_SETWORKAREA 实时重对齐桌面、边缘手柄与抽屉",
     "智能补空与满页自动流转：重构 MaxRects 二维空闲区查找与安全缩放兜底，支持当前页满自动顺延已有分页、自动新建至多 4 页及极限满屏提示防重叠",
-    "桌面整理圆角磨砂重构与极速右键菜单：接入 Win32 原生精简菜单 + 按需 IContextMenu 经典扩展菜单、支持磁贴流与方格墙尺寸可调、O(1) 高性能单击选中及默认双击打开开关",
-    "桌面置底层防遮挡与体验收敛：优化 Z-order 与 EnumWindows 穿透遮挡判定、收敛选中态对比度、插件弹窗切为 td-modal-surface 并在滑块拖动时做 160ms 防抖落盘"
+    "桌面整理圆角磨砂与极速右键菜单：接入 Win32 原生精简菜单 + 按需 IContextMenu 扩展菜单、统一卡片/标签/菜单微光主题样式、支持磁贴尺寸可调、O(1) 单击选中与默认双击打开",
+    "邮箱与快捷命令台增强：修复 Exchange 已发送占位重复与收件人通讯录显示名补全；快捷命令台支持切换 PowerShell / PowerShell 7 / CMD 并安全编码脚本参数",
+    "性能与工程体验收敛：精简后端依赖与原生化系统监控、修复剪贴板并发冲突、收敛滑块 160ms 防抖落盘并新增本地构建脚本 build_local.ps1"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v0.1.5-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "4a8e00882a18a4d0ced98cd2093f184d4905b6c557de65f540b4fb170ed712a0",
-      "size": 7992903,
-      "sizeText": "7.62 MiB"
-    },
-    {
-      "name": "DeckPane-v0.1.5-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "29b766b7d42b6f100d18f214b89c555a596155aa0903c410879b6c22ad4c9d38",
-      "size": 6220691,
-      "sizeText": "5.93 MiB"
-    }
-  ]
+  "artifacts": []
 }
