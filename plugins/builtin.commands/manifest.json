@@ -19,6 +19,16 @@
             "type": "string",
             "title": "默认工作目录",
             "default": ""
+          },
+          "shell": {
+            "type": "select",
+            "title": "执行终端",
+            "default": "powershell",
+            "options": [
+              { "label": "PowerShell", "value": "powershell" },
+              { "label": "PowerShell 7", "value": "pwsh" },
+              { "label": "CMD", "value": "cmd" }
+            ]
           }
         }
       }

@@ -136,6 +136,9 @@ export interface QuickCommandResult {
   launchedInTerminal: boolean;
 }
 
+/** 快捷命令执行终端：Windows PowerShell / PowerShell 7 / CMD */
+export type QuickCommandShell = "powershell" | "pwsh" | "cmd";
+
 /** 邮箱服务商标识（第 1 期内置四类预设） */
 export type MailProviderId = "qq" | "163" | "enterprise" | "gmail";
 
@@ -653,6 +656,7 @@ export function runQuickCommand(
   command: string,
   workingDir?: string | null,
   silent = true,
+  shell: QuickCommandShell = "powershell",
 ): Promise<QuickCommandResult> {
   return safeInvoke(
     "run_quick_command",
@@ -660,6 +664,7 @@ export function runQuickCommand(
       command,
       workingDir: workingDir ?? null,
       silent,
+      shell,
     },
     () => ({
       exitCode: 0,

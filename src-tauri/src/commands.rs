@@ -3984,9 +3984,10 @@ pub async fn run_quick_command(
     command: String,
     working_dir: Option<String>,
     silent: bool,
+    shell: Option<String>,
 ) -> Result<QuickCommandResult, String> {
     tokio::task::spawn_blocking(move || {
-        shell_ops::run_quick_command(&command, working_dir.as_deref(), silent)
+        shell_ops::run_quick_command(&command, working_dir.as_deref(), silent, shell.as_deref())
     })
     .await
     .map_err(|e| format!("快捷命令执行线程异常: {e}"))?

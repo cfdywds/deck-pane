@@ -32,6 +32,7 @@ import type { ClipboardEntry } from "../shared/ipc";
 import type { DesktopShortcut } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { QuickCommandResult } from "../shared/ipc";
+import type { QuickCommandShell } from "../shared/ipc";
 import { SchemaForm } from "../shared/schemaForm";
 import { useTodoSources } from "../shared/todoSources";
 import type { CardInstance, OrganizerTileSize } from "../shared/types";
@@ -1415,6 +1416,8 @@ interface QuickCommandItem {
   label: string;
   command: string;
   workingDir?: string;
+  /** 命令级终端覆盖；缺省时跟随卡片默认终端 */
+  shell?: QuickCommandShell;
 }
 
 const DEFAULT_COMMANDS: QuickCommandItem[] = [
@@ -1423,6 +1426,36 @@ const DEFAULT_COMMANDS: QuickCommandItem[] = [
   { id: "c-node", label: "Node 版本", command: "node -v" },
   { id: "c-cargo", label: "Cargo 版本", command: "cargo --version" },
 ];
+
+/** 快捷命令台可选的执行终端，默认 Windows PowerShell */
+const QUICK_SHELL_OPTIONS: { value: QuickCommandShell; label: string }[] = [
+  { value: "powershell", label: "PowerShell" },
+  { value: "pwsh", label: "PowerShell 7" },
+  { value: "cmd", label: "CMD" },
+];
+
+/** 读取卡片配置中的执行终端，非法值回落到 PowerShell */
+function resolveQuickShell(raw: unknown): QuickCommandShell {
+  return raw === "pwsh" || raw === "cmd" ? raw : "powershell";
+}
+
+/** 命令级终端优先，没有覆盖时跟随卡片默认 */
+function effectiveQuickShell(
+  item: QuickCommandItem,
+  cardShell: QuickCommandShell,
+): QuickCommandShell {
+  const own = item.shell;
+  return own === "powershell" || own === "pwsh" || own === "cmd"
+    ? own
+    : cardShell;
+}
+
+/** 命令行上的终端角标 */
+const QUICK_SHELL_BADGE: Record<QuickCommandShell, string> = {
+  powershell: "PS",
+  pwsh: "PS7",
+  cmd: "CMD",
+};
 
 /**
  * 原生快捷命令台卡片
@@ -1440,9 +1473,14 @@ function QuickCommandsNativeCard({
     : DEFAULT_COMMANDS;
   const defaultWorkDir =
     typeof cfg.defaultWorkDir === "string" ? cfg.defaultWorkDir : "";
+  const shell = resolveQuickShell(cfg.shell);
 
   const [cmdInput, setCmdInput] = useState("");
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftLabel, setDraftLabel] = useState("");
+  const [draftCommand, setDraftCommand] = useState("");
+  const [draftShell, setDraftShell] = useState<QuickCommandShell | "">("");
   const [output, setOutput] = useState<{
     title: string;
     exitCode: number;
@@ -1457,6 +1495,47 @@ function QuickCommandsNativeCard({
         commands: nextCmds,
       },
     });
+  };
+
+  const saveShell = (next: QuickCommandShell) => {
+    onUpdateCard({
+      ...card,
+      pluginConfig: {
+        ...(card.pluginConfig ?? {}),
+        shell: next,
+      },
+    });
+  };
+
+  const startEdit = (item: QuickCommandItem) => {
+    setEditingId(item.id);
+    setDraftLabel(item.label);
+    setDraftCommand(item.command);
+    setDraftShell(item.shell ?? "");
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+  };
+
+  const saveEdit = (id: string) => {
+    const command = draftCommand.trim();
+    if (!command) return;
+    const label =
+      draftLabel.trim() || command.split(/\s+/)[0] || "命令";
+    setEditingId(null);
+    saveCommands(
+      commands.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              label,
+              command,
+              shell: draftShell === "" ? undefined : draftShell,
+            }
+          : item,
+      ),
+    );
   };
 
   const addCommand = () => {
@@ -1482,6 +1561,7 @@ function QuickCommandsNativeCard({
         item.command,
         item.workingDir || defaultWorkDir || null,
         silent,
+        effectiveQuickShell(item, shell),
       );
       if (silent) {
         const merged = [res.stdout, res.stderr].filter(Boolean).join("\n");
@@ -1507,6 +1587,19 @@ function QuickCommandsNativeCard({
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
       <div className="flex gap-1 shrink-0">
+        <select
+          value={shell}
+          onChange={(e) => saveShell(resolveQuickShell(e.target.value))}
+          title="执行终端"
+          aria-label="执行终端"
+          className="shrink-0 px-1 py-1 rounded-lg border td-border-soft td-surface-item text-[10px] text-[var(--td-text-primary)] outline-none cursor-pointer"
+        >
+          {QUICK_SHELL_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
         <input
           type="text"
           value={cmdInput}
@@ -1527,50 +1620,129 @@ function QuickCommandsNativeCard({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
-        {commands.map((item) => (
-          <div
-            key={item.id}
-            style={{ "--tile-rgb": METRO_TONE_RGB.script } as CSSProperties}
-            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg td-surface-row"
-          >
-            <div className="flex-1 min-w-0">
-              <div className="text-[11px] font-semibold truncate">
-                {item.label || item.command}
-              </div>
-              <div className="text-[10px] font-mono text-[var(--td-text-muted)] truncate">
-                {item.command}
+        {commands.map((item) =>
+          editingId === item.id ? (
+            <div
+              key={item.id}
+              className="px-2 py-1.5 rounded-lg td-surface-row space-y-1"
+            >
+              <input
+                autoFocus
+                value={draftLabel}
+                onChange={(e) => setDraftLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") saveEdit(item.id);
+                  if (e.key === "Escape") cancelEdit();
+                }}
+                placeholder="显示名称"
+                aria-label="显示名称"
+                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent text-[11px] font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+              />
+              <input
+                value={draftCommand}
+                onChange={(e) => setDraftCommand(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") saveEdit(item.id);
+                  if (e.key === "Escape") cancelEdit();
+                }}
+                placeholder="要执行的命令"
+                aria-label="命令"
+                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[10px] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+              />
+              <div className="flex items-center gap-1">
+                <select
+                  value={draftShell}
+                  onChange={(e) =>
+                    setDraftShell(e.target.value as QuickCommandShell | "")
+                  }
+                  aria-label="命令终端"
+                  className="flex-1 min-w-0 px-1 py-0.5 rounded border td-border-soft td-surface-item text-[10px] text-[var(--td-text-primary)] outline-none"
+                >
+                  <option value="">
+                    跟随卡片（{QUICK_SHELL_BADGE[shell]}）
+                  </option>
+                  {QUICK_SHELL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => saveEdit(item.id)}
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px]"
+                >
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={cancelEdit}
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px]"
+                >
+                  取消
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+          ) : (
+            <div
+              key={item.id}
+              style={{ "--tile-rgb": METRO_TONE_RGB.script } as CSSProperties}
+              className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg td-surface-row"
+            >
               <button
                 type="button"
-                disabled={runningId === item.id}
-                onClick={() => void runItem(item, true)}
-                className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-60"
+                title="点击编辑名称、命令与终端"
+                onClick={() => startEdit(item)}
+                className="flex-1 min-w-0 text-left"
               >
-                {runningId === item.id ? "执行中" : "静默运行"}
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className="text-[11px] font-semibold truncate">
+                    {item.label || item.command}
+                  </span>
+                  <span
+                    title={`终端：${effectiveQuickShell(item, shell)}`}
+                    className="shrink-0 px-1 rounded border td-border-soft text-[9px] leading-3 text-[var(--td-text-muted)]"
+                  >
+                    {QUICK_SHELL_BADGE[effectiveQuickShell(item, shell)]}
+                  </span>
+                </div>
+                <div className="text-[10px] font-mono text-[var(--td-text-muted)] truncate">
+                  {item.command}
+                </div>
               </button>
-              <button
-                type="button"
-                title="在交互终端中打开运行"
-                onClick={() => void runItem(item, false)}
-                className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px]"
-              >
-                终端
-              </button>
-              <button
-                type="button"
-                title="移除"
-                onClick={() =>
-                  saveCommands(commands.filter((c) => c.id !== item.id))
-                }
-                className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px] hover:text-rose-500"
-              >
-                ×
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={runningId === item.id}
+                  onClick={() => void runItem(item, true)}
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-60"
+                >
+                  {runningId === item.id ? "执行中" : "静默运行"}
+                </button>
+                <button
+                  type="button"
+                  title="在交互终端中打开运行"
+                  onClick={() => void runItem(item, false)}
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px]"
+                >
+                  终端
+                </button>
+                <button
+                  type="button"
+                  title="移除"
+                  onClick={() =>
+                    saveCommands(commands.filter((c) => c.id !== item.id))
+                  }
+                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px] hover:text-rose-500"
+                >
+                  ×
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          ),
+        )}
       </div>
 
       {output && (

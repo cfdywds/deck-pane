@@ -1,4 +1,6 @@
 // Win32 Shell 启动、桌面图标崩溃保护、网页元数据抓取与保险箱剪贴板隔离模块
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -1383,39 +1385,143 @@ pub fn truncate_last_lines(text: &str, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
+/// 快捷命令使用的 Shell（由前端选择，默认 PowerShell）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickCommandShell {
+    PowerShell,
+    Pwsh,
+    Cmd,
+}
+
+impl QuickCommandShell {
+    /// 解析前端传入的 shell 标识，未知值统一回落到 Windows PowerShell
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("cmd") => Self::Cmd,
+            Some("pwsh") => Self::Pwsh,
+            _ => Self::PowerShell,
+        }
+    }
+
+    fn program(self) -> &'static str {
+        match self {
+            Self::PowerShell => "powershell.exe",
+            Self::Pwsh => "pwsh.exe",
+            Self::Cmd => "cmd.exe",
+        }
+    }
+
+    /// 交互终端下 -NoExit 的参数序列
+    ///
+    /// PowerShell 一律走 `-EncodedCommand`：wt 把 `;` 当作命令分隔符，
+    /// 直接把含分号的脚本塞进命令行会被拆成多条命令（表现为 0x80070002）。
+    fn interactive_args(self, command: &str) -> Vec<String> {
+        match self {
+            Self::Cmd => vec!["/K".to_string(), command.to_string()],
+            Self::Pwsh => vec![
+                "-NoProfile".to_string(),
+                "-NoExit".to_string(),
+                "-EncodedCommand".to_string(),
+                encode_powershell_command(command),
+            ],
+            Self::PowerShell => vec![
+                "-NoProfile".to_string(),
+                "-NoExit".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-EncodedCommand".to_string(),
+                encode_powershell_command(command),
+            ],
+        }
+    }
+}
+
+/// 把脚本文本编码成 PowerShell `-EncodedCommand` 需要的 UTF-16LE Base64
+fn encode_powershell_command(script: &str) -> String {
+    let utf16_bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    BASE64_STANDARD.encode(utf16_bytes)
+}
+
+/// 静默执行时按 shell 组装命令行（Windows 下无黑框）
+#[cfg(windows)]
+fn build_silent_command(
+    shell: QuickCommandShell,
+    command: &str,
+    working_dir: Option<&str>,
+) -> Command {
+    let mut cmd = Command::new(shell.program());
+    match shell {
+        QuickCommandShell::Cmd => {
+            cmd.args(["/C", command]);
+        }
+        QuickCommandShell::Pwsh => {
+            let encoded = encode_powershell_command(command);
+            cmd.args(["-NoProfile", "-EncodedCommand", encoded.as_str()]);
+        }
+        QuickCommandShell::PowerShell => {
+            let encoded = encode_powershell_command(command);
+            cmd.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded.as_str(),
+            ]);
+        }
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    if let Some(dir) = working_dir {
+        cmd.current_dir(dir);
+    }
+    cmd
+}
+
 /// 执行快捷 CLI 命令：silent=true 时无黑框静默执行并截取末尾 20 行；silent=false 时打开终端交互运行
 pub fn run_quick_command(
     command: &str,
     working_dir: Option<&str>,
     silent: bool,
+    shell: Option<&str>,
 ) -> Result<QuickCommandResult, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("命令不能为空".to_string());
     }
 
+    let shell = QuickCommandShell::parse(shell);
     let dir_opt = working_dir.map(str::trim).filter(|s| !s.is_empty());
 
     if silent {
         #[cfg(windows)]
-        let mut cmd = {
-            let mut c = Command::new("cmd.exe");
-            c.args(["/C", trimmed]);
-            c.creation_flags(CREATE_NO_WINDOW);
-            c
+        let output = match build_silent_command(shell, trimmed, dir_opt).output() {
+            Ok(output) => output,
+            // pwsh 未安装时静默回退到 Windows PowerShell
+            Err(err)
+                if shell == QuickCommandShell::Pwsh
+                    && err.kind() == std::io::ErrorKind::NotFound =>
+            {
+                build_silent_command(QuickCommandShell::PowerShell, trimmed, dir_opt)
+                    .output()
+                    .map_err(|fallback| format!("命令执行失败: {fallback}"))?
+            }
+            Err(err) => return Err(format!("命令执行失败: {err}")),
         };
         #[cfg(not(windows))]
-        let mut cmd = {
-            let mut c = Command::new("sh");
-            c.args(["-c", trimmed]);
-            c
+        let output = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", trimmed]);
+            if let Some(dir) = dir_opt {
+                cmd.current_dir(dir);
+            }
+            cmd.output().map_err(|e| format!("命令执行失败: {e}"))?
         };
 
-        if let Some(dir) = dir_opt {
-            cmd.current_dir(dir);
-        }
-
-        let output = cmd.output().map_err(|e| format!("命令执行失败: {e}"))?;
         let stdout = truncate_last_lines(&String::from_utf8_lossy(&output.stdout), 20);
         let stderr = truncate_last_lines(&String::from_utf8_lossy(&output.stderr), 20);
         return Ok(QuickCommandResult {
@@ -1428,11 +1534,31 @@ pub fn run_quick_command(
 
     #[cfg(windows)]
     {
+        // cmd 的 /K 参数可能带分号，而 wt 把分号当命令分隔符，故 cmd 直接拉起
+        if shell == QuickCommandShell::Cmd {
+            let mut direct = Command::new("cmd.exe");
+            direct.args(["/K", trimmed]);
+            if let Some(dir) = dir_opt {
+                direct.current_dir(dir);
+            }
+            direct
+                .spawn()
+                .map_err(|e| format!("在终端中启动命令失败: {e}"))?;
+            return Ok(QuickCommandResult {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                launched_in_terminal: true,
+            });
+        }
+
         let mut wt_cmd = Command::new("wt.exe");
         if let Some(dir) = dir_opt {
             wt_cmd.arg("-d").arg(dir);
         }
-        wt_cmd.args(["cmd.exe", "/K", trimmed]);
+        wt_cmd
+            .arg(shell.program())
+            .args(shell.interactive_args(trimmed));
         match wt_cmd.spawn() {
             Ok(_) => Ok(QuickCommandResult {
                 exit_code: 0,
@@ -1441,8 +1567,14 @@ pub fn run_quick_command(
                 launched_in_terminal: true,
             }),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let mut fallback = Command::new("cmd.exe");
-                fallback.args(["/K", trimmed]);
+                // 无 Windows Terminal 时直接启动所选 shell，pwsh 缺失则回落 powershell
+                let fallback_shell = if shell == QuickCommandShell::Pwsh {
+                    QuickCommandShell::PowerShell
+                } else {
+                    shell
+                };
+                let mut fallback = Command::new(fallback_shell.program());
+                fallback.args(fallback_shell.interactive_args(trimmed));
                 if let Some(dir) = dir_opt {
                     fallback.current_dir(dir);
                 }
@@ -1745,6 +1877,53 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn parses_quick_command_shell_values() {
+        assert_eq!(
+            QuickCommandShell::parse(None),
+            QuickCommandShell::PowerShell
+        );
+        assert_eq!(
+            QuickCommandShell::parse(Some("")),
+            QuickCommandShell::PowerShell
+        );
+        assert_eq!(
+            QuickCommandShell::parse(Some("powershell")),
+            QuickCommandShell::PowerShell
+        );
+        assert_eq!(
+            QuickCommandShell::parse(Some("PWSH")),
+            QuickCommandShell::Pwsh
+        );
+        assert_eq!(
+            QuickCommandShell::parse(Some(" cmd ")),
+            QuickCommandShell::Cmd
+        );
+        assert_eq!(
+            QuickCommandShell::parse(Some("bash")),
+            QuickCommandShell::PowerShell
+        );
+    }
+
+    #[test]
+    fn powershell_encoded_command_keeps_semicolons_inside_script() {
+        let command = r#"cd "D:\file_save\workspace\github\tool-dock"; .\scripts\build_local.ps1 -CleanRelease"#;
+        let encoded = encode_powershell_command(command);
+        assert!(!encoded.contains(';'));
+
+        let bytes = BASE64_STANDARD.decode(encoded.as_bytes()).unwrap();
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), command);
+
+        let args = QuickCommandShell::PowerShell.interactive_args(command);
+        assert!(args.iter().all(|arg| !arg.contains(';')));
+        assert!(args.contains(&"-EncodedCommand".to_string()));
+        assert_eq!(args.last().unwrap(), &encoded);
+    }
 
     #[test]
     fn tracks_and_clears_desktop_icon_hidden_dirty_flag() {

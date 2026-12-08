@@ -231,6 +231,15 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
       command: "echo ok",
       workingDir: "C:\\Work",
       silent: true,
+      shell: "powershell",
+    });
+
+    await runQuickCommand("dir", null, false, "cmd");
+    expect(mockInvoke).toHaveBeenCalledWith("run_quick_command", {
+      command: "dir",
+      workingDir: null,
+      silent: false,
+      shell: "cmd",
     });
 
     mockInvoke.mockResolvedValueOnce("<html></html>");
