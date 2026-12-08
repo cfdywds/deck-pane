@@ -595,10 +595,10 @@ export function SettingsApp({
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full text-left px-3 py-2 rounded-xl font-medium transition ${
+                  className={`w-full text-left px-3 py-2 rounded-xl font-medium border transition duration-150 ${
                     active
-                      ? "bg-blue-600 text-white shadow-xs"
-                      : "text-slate-700 hover:bg-slate-100"
+                      ? "bg-blue-600 border-blue-600 text-white shadow-[0_3px_10px_rgba(37,99,235,0.35)]"
+                      : "bg-gradient-to-r from-blue-500/[0.06] via-white to-white border-slate-200/90 text-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] hover:text-slate-900 hover:border-blue-500/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_4px_12px_rgba(15,23,42,0.08)]"
                   }`}
                 >
                   {tab.label}

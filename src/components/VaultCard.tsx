@@ -1,5 +1,6 @@
 // 密钥保险箱卡片：仅展示脱敏掩码条目，支持锁定解锁、点击安全复制与 30 秒倒计时提示
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { copyVaultSecretAndScheduleClear } from "../shared/ipc";
 import { deleteVaultEntry } from "../shared/ipc";
 import { listVaultEntries } from "../shared/ipc";
@@ -7,6 +8,7 @@ import { listenEvent } from "../shared/ipc";
 import { unlockVault } from "../shared/ipc";
 import { upsertVaultEntry } from "../shared/ipc";
 import type { VaultMaskedEntry } from "../shared/ipc";
+import { METRO_TONE_RGB } from "../shared/metroTileStyle";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { CardShell } from "./CardShell";
@@ -440,7 +442,14 @@ export function VaultCard({
                 return (
                   <div
                     key={entry.id}
-                    className="group relative rounded-xl td-surface-item border td-border-soft overflow-hidden"
+                    style={
+                      {
+                        "--tile-rgb": isMailEntry
+                          ? METRO_TONE_RGB.url
+                          : METRO_TONE_RGB.vault,
+                      } as CSSProperties
+                    }
+                    className="group relative rounded-xl td-surface-row overflow-hidden"
                   >
                     <div className="flex items-center">
                       <button
@@ -448,7 +457,7 @@ export function VaultCard({
                         data-testid={`vault-copy-${entry.id}`}
                         onClick={() => void handleCopyEntry(entry.id)}
                         title="复制为可读文本（名称 / 主机 / 账号 / 密码）"
-                        className="flex-1 min-w-0 text-left flex items-center gap-2 px-2.5 py-2 pr-9 hover:brightness-105 transition"
+                        className="flex-1 min-w-0 text-left flex items-center gap-2 px-2.5 py-2 pr-9"
                       >
                         <span className="text-amber-600 shrink-0">🛡️</span>
                         <div className="min-w-0">

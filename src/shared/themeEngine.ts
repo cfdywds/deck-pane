@@ -240,6 +240,12 @@ const SURFACE_TOKEN_MAP: Array<[string, string, string]> = [
   ["--td-card-border", "--td-border-rgb", "--td-border-base-alpha"],
 ];
 
+/** 强调色/语义色 → rgb 三元组映射，供方案 A 微光边框与投影使用 */
+const COLOR_RGB_MAP: Array<[string, string]> = [
+  ["--td-accent", "--td-accent-rgb"],
+  ["--td-danger", "--td-danger-rgb"],
+];
+
 /**
  * 把主题的 rgba 表面令牌补出 RGB 与基础 alpha 变量
  *
@@ -261,6 +267,13 @@ export function normalizeSurfaceTokens(
     const { rgb, alpha } = splitColorToken(raw);
     normalized[rgbKey] = normalized[rgbKey] ?? rgb;
     normalized[alphaKey] = normalized[alphaKey] ?? alpha;
+  }
+  for (const [source, rgbKey] of COLOR_RGB_MAP) {
+    const raw = tokens[source];
+    if (!raw || tokens[rgbKey]) {
+      continue;
+    }
+    normalized[rgbKey] = splitColorToken(raw).rgb;
   }
   return normalized;
 }

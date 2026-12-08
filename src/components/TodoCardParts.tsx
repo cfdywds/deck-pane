@@ -248,12 +248,9 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             key={tab.id}
             type="button"
             data-testid={`recurrence-mode-${tab.id}`}
+            data-active={mode === tab.id ? "true" : "false"}
             onClick={() => setMode(tab.id)}
-            className={`px-1.5 py-0.5 rounded-md text-[10px] ${
-              mode === tab.id
-                ? "bg-[var(--td-accent)] text-white"
-                : "td-surface-hover text-[var(--td-text-muted)]"
-            }`}
+            className="td-surface-tab px-1.5 py-0.5 rounded-md text-[10px]"
           >
             {tab.label}
           </button>
@@ -268,12 +265,9 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
                 key={item.id}
                 type="button"
                 data-testid={`recurrence-preset-${item.id}`}
+                data-active={preset === item.id ? "true" : "false"}
                 onClick={() => setPreset(item.id)}
-                className={`px-1.5 py-0.5 rounded-md text-[10px] ${
-                  preset === item.id
-                    ? "bg-[var(--td-accent)] text-white"
-                    : "td-surface-hover text-[var(--td-text-muted)]"
-                }`}
+                className="td-surface-tab px-1.5 py-0.5 rounded-md text-[10px]"
               >
                 {item.label}
               </button>
@@ -285,12 +279,9 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
                 <button
                   key={choice.value}
                   type="button"
+                  data-active={weeklyDays.includes(choice.value) ? "true" : "false"}
                   onClick={() => toggleWeekday(choice.value)}
-                  className={`w-5 h-5 rounded-md text-[10px] ${
-                    weeklyDays.includes(choice.value)
-                      ? "bg-[var(--td-accent)] text-white"
-                      : "td-surface-hover text-[var(--td-text-muted)]"
-                  }`}
+                  className="td-surface-tab w-5 h-5 rounded-md text-[10px]"
                 >
                   {choice.label}
                 </button>

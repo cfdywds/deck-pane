@@ -1,6 +1,6 @@
 // 桌面可拖拽悬浮球与五向扇形快捷菜单组件（56px 大号控制球 + 不遮挡主题化气泡提示 + 纯净桌面开关）
 import { useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 interface Props {
   xPct: number;
@@ -15,8 +15,17 @@ interface Props {
   onOpenSettings: () => void;
 }
 
+type RadialActionId =
+  | "new-card"
+  | "cycle-theme"
+  | "align-desktop"
+  | "toggle-hide-all"
+  | "open-settings";
+
+type HoverTarget = "orb" | RadialActionId;
+
 interface RadialActionItem {
-  id: string;
+  id: RadialActionId;
   label: string;
   left: string;
   top: string;
@@ -25,8 +34,118 @@ interface RadialActionItem {
   active?: boolean;
 }
 
+const ORB_TOOLTIP_LABEL = "Deck Pane 控制球（拖拽可移动）";
+
+const RADIAL_ACTION_COORDS: Record<
+  "leftEdge" | "rightSide",
+  Record<RadialActionId, { left: string; top: string }>
+> = {
+  leftEdge: {
+    "new-card": { left: "130px", top: "122px" },
+    "cycle-theme": { left: "118px", top: "81px" },
+    "align-desktop": { left: "88px", top: "49px" },
+    "toggle-hide-all": { left: "48px", top: "34px" },
+    "open-settings": { left: "6px", top: "40px" },
+  },
+  rightSide: {
+    "new-card": { left: "34px", top: "122px" },
+    "cycle-theme": { left: "44px", top: "81px" },
+    "align-desktop": { left: "73px", top: "49px" },
+    "toggle-hide-all": { left: "113px", top: "34px" },
+    "open-settings": { left: "155px", top: "40px" },
+  },
+};
+
+function getOrbHorizontalStyle(xPct: number): CSSProperties {
+  if (xPct > 0.82) {
+    return { right: "0px" };
+  }
+  if (xPct < 0.18) {
+    return { left: "0px" };
+  }
+  return { left: "50%", transform: "translateX(-50%)" };
+}
+
 /**
- * 56px 桌面自由悬浮球：悬停扇出 5 个快捷功能按钮与不遮挡主题气泡，拖拽释放后持久化坐标
+ * 按当前悬停目标计算提示胶囊位置，确保贴近目标自身且不遮挡相邻按钮或溢出屏幕边缘
+ */
+function getTooltipPlacementStyle(
+  target: HoverTarget,
+  isNearLeftEdge: boolean,
+  xPct: number,
+  yPct: number,
+): CSSProperties {
+  const vpH = typeof window !== "undefined" ? Math.max(window.innerHeight, 240) : 1080;
+  const isNearBottomEdge = (1 - yPct) * vpH - 56 < 44;
+
+  if (target === "orb") {
+    return {
+      ...(isNearBottomEdge
+        ? { bottom: "calc(100% + 90px)" }
+        : { top: "calc(100% + 10px)" }),
+      ...getOrbHorizontalStyle(xPct),
+    };
+  }
+
+  if (isNearLeftEdge) {
+    switch (target) {
+      case "new-card":
+        return { left: "152px", top: "28px", transform: "translateY(-50%)" };
+      case "cycle-theme":
+        return { left: "140px", top: "-13px", transform: "translateY(-50%)" };
+      case "align-desktop":
+        return { left: "110px", top: "-48px", transform: "translateY(-50%)" };
+      case "toggle-hide-all":
+        return {
+          bottom: "calc(100% + 88px)",
+          ...(xPct < 0.12
+            ? { left: "0px" }
+            : { left: "42px", transform: "translateX(-50%)" }),
+        };
+      case "open-settings":
+        return {
+          bottom: "calc(100% + 82px)",
+          left: xPct < 0.12 ? "0px" : "-18px",
+        };
+    }
+  }
+
+  switch (target) {
+    case "new-card":
+      return {
+        right: "calc(100% + 88px)",
+        top: "28px",
+        transform: "translateY(-50%)",
+      };
+    case "cycle-theme":
+      return {
+        right: "calc(100% + 78px)",
+        top: "-13px",
+        transform: "translateY(-50%)",
+      };
+    case "align-desktop":
+      return {
+        right: "calc(100% + 49px)",
+        top: "-48px",
+        transform: "translateY(-50%)",
+      };
+    case "toggle-hide-all":
+      return {
+        bottom: "calc(100% + 88px)",
+        ...(xPct > 0.85
+          ? { right: "0px" }
+          : { left: "19px", transform: "translateX(-50%)" }),
+      };
+    case "open-settings":
+      return {
+        bottom: "calc(100% + 82px)",
+        right: xPct > 0.85 ? "0px" : "-23px",
+      };
+  }
+}
+
+/**
+ * 56px 桌面自由悬浮球：悬停扇出 5 个快捷功能按钮与精准随动气泡，拖拽释放后持久化坐标
  */
 export function FloatingOrb({
   xPct,
@@ -41,7 +160,7 @@ export function FloatingOrb({
   onOpenSettings,
 }: Props) {
   const [hovered, setHovered] = useState(false);
-  const [tooltipText, setTooltipText] = useState<string | null>(null);
+  const [hoveredTarget, setHoveredTarget] = useState<HoverTarget | null>(null);
   const latestPosRef = useRef({ xPct, yPct });
   const isNearLeftEdge = xPct < 0.25;
 
@@ -83,172 +202,98 @@ export function FloatingOrb({
     window.addEventListener("mouseup", onMouseUp);
   };
 
-  // 以 56px 控制球中心为圆心，R = 88px 顺畅扇出 5 枚 36px 按钮
-  const actions: RadialActionItem[] = isNearLeftEdge
-    ? [
-        {
-          id: "new-card",
-          label: "新建卡片",
-          left: "130px",
-          top: "122px",
-          onClick: onNewCard,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          ),
-        },
-        {
-          id: "cycle-theme",
-          label: "切换主题外观",
-          left: "118px",
-          top: "81px",
-          onClick: onCycleTheme,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" />
-              <circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" />
-              <circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" />
-              <circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" />
-              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z" />
-            </svg>
-          ),
-        },
-        {
-          id: "align-desktop",
-          label: "重排紧凑布局",
-          left: "88px",
-          top: "49px",
-          onClick: onAlignDesktop,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="7" height="7" rx="1.5" />
-              <rect x="14" y="3" width="7" height="7" rx="1.5" />
-              <rect x="14" y="14" width="7" height="7" rx="1.5" />
-              <rect x="3" y="14" width="7" height="7" rx="1.5" />
-            </svg>
-          ),
-        },
-        {
-          id: "toggle-hide-all",
-          label: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
-          left: "48px",
-          top: "34px",
-          onClick: () => onToggleHideAllCards?.(),
-          active: allCardsHidden,
-          icon: allCardsHidden ? (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-              <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-              <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-              <line x1="2" y1="2" x2="22" y2="22" />
-            </svg>
-          ),
-        },
-        {
-          id: "open-settings",
-          label: "设置与插件中心",
-          left: "6px",
-          top: "40px",
-          onClick: onOpenSettings,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <circle cx="5" cy="12" r="1.5" fill="currentColor" />
-              <circle cx="12" cy="12" r="1.5" fill="currentColor" />
-              <circle cx="19" cy="12" r="1.5" fill="currentColor" />
-            </svg>
-          ),
-        },
-      ]
-    : [
-        {
-          id: "new-card",
-          label: "新建卡片",
-          left: "34px",
-          top: "122px",
-          onClick: onNewCard,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          ),
-        },
-        {
-          id: "cycle-theme",
-          label: "切换主题外观",
-          left: "44px",
-          top: "81px",
-          onClick: onCycleTheme,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" />
-              <circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" />
-              <circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" />
-              <circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" />
-              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z" />
-            </svg>
-          ),
-        },
-        {
-          id: "align-desktop",
-          label: "重排紧凑布局",
-          left: "73px",
-          top: "49px",
-          onClick: onAlignDesktop,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="7" height="7" rx="1.5" />
-              <rect x="14" y="3" width="7" height="7" rx="1.5" />
-              <rect x="14" y="14" width="7" height="7" rx="1.5" />
-              <rect x="3" y="14" width="7" height="7" rx="1.5" />
-            </svg>
-          ),
-        },
-        {
-          id: "toggle-hide-all",
-          label: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
-          left: "113px",
-          top: "34px",
-          onClick: () => onToggleHideAllCards?.(),
-          active: allCardsHidden,
-          icon: allCardsHidden ? (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-              <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-              <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-              <line x1="2" y1="2" x2="22" y2="22" />
-            </svg>
-          ),
-        },
-        {
-          id: "open-settings",
-          label: "设置与插件中心",
-          left: "155px",
-          top: "40px",
-          onClick: onOpenSettings,
-          icon: (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <circle cx="5" cy="12" r="1.5" fill="currentColor" />
-              <circle cx="12" cy="12" r="1.5" fill="currentColor" />
-              <circle cx="19" cy="12" r="1.5" fill="currentColor" />
-            </svg>
-          ),
-        },
-      ];
+  const coords = isNearLeftEdge
+    ? RADIAL_ACTION_COORDS.leftEdge
+    : RADIAL_ACTION_COORDS.rightSide;
 
-  const tooltipPlacementStyle = isNearLeftEdge
-    ? { left: hovered ? "calc(100% + 92px)" : "calc(100% + 14px)" }
-    : { right: hovered ? "calc(100% + 92px)" : "calc(100% + 14px)" };
+  // 以 56px 控制球中心为圆心，R = 88px 顺畅扇出 5 枚 36px 按钮
+  const actions: RadialActionItem[] = [
+    {
+      id: "new-card",
+      label: "新建卡片",
+      ...coords["new-card"],
+      onClick: onNewCard,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      ),
+    },
+    {
+      id: "cycle-theme",
+      label: "切换主题外观",
+      ...coords["cycle-theme"],
+      onClick: onCycleTheme,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" />
+          <circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" />
+          <circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" />
+          <circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" />
+          <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z" />
+        </svg>
+      ),
+    },
+    {
+      id: "align-desktop",
+      label: "重排紧凑布局",
+      ...coords["align-desktop"],
+      onClick: onAlignDesktop,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+      ),
+    },
+    {
+      id: "toggle-hide-all",
+      label: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
+      ...coords["toggle-hide-all"],
+      onClick: () => onToggleHideAllCards?.(),
+      active: allCardsHidden,
+      icon: allCardsHidden ? (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+          <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+          <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+          <line x1="2" y1="2" x2="22" y2="22" />
+        </svg>
+      ),
+    },
+    {
+      id: "open-settings",
+      label: "设置与插件中心",
+      ...coords["open-settings"],
+      onClick: onOpenSettings,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+        </svg>
+      ),
+    },
+  ];
+
+  const tooltipText =
+    hoveredTarget === null
+      ? null
+      : hoveredTarget === "orb"
+        ? ORB_TOOLTIP_LABEL
+        : (actions.find((item) => item.id === hoveredTarget)?.label ?? ORB_TOOLTIP_LABEL);
+
+  const tooltipPlacementStyle =
+    hoveredTarget === null
+      ? undefined
+      : getTooltipPlacementStyle(hoveredTarget, isNearLeftEdge, xPct, yPct);
 
   return (
     <div
@@ -256,11 +301,11 @@ export function FloatingOrb({
       data-hit-region="orb"
       onMouseEnter={() => {
         setHovered(true);
-        setTooltipText((prev) => prev ?? "Deck Pane 控制球（拖拽可移动）");
+        setHoveredTarget((prev) => prev ?? "orb");
       }}
       onMouseLeave={() => {
         setHovered(false);
-        setTooltipText(null);
+        setHoveredTarget(null);
       }}
       style={{
         left: `${xPct * 100}%`,
@@ -268,8 +313,8 @@ export function FloatingOrb({
       }}
       className="fixed z-[70] w-14 h-14"
     >
-      {/* 主题化毛玻璃悬浮提示胶囊：位于整圈放射按钮外侧 14px，确保绝不与 + 按钮互相遮挡 */}
-      {tooltipText && (
+      {/* 主题化毛玻璃悬浮提示胶囊：随当前悬停的控制球或放射按钮精准就近定位，不遮挡按钮 */}
+      {tooltipText && tooltipPlacementStyle && (
         <div
           data-testid="floating-orb-tooltip"
           style={{
@@ -278,7 +323,7 @@ export function FloatingOrb({
             borderColor: "var(--td-card-border)",
             color: "var(--td-text-primary)",
           }}
-          className="pointer-events-none absolute top-1/2 -translate-y-1/2 z-[75] px-3 py-1.5 rounded-xl border shadow-lg text-[11px] font-medium whitespace-nowrap"
+          className="pointer-events-none absolute z-[75] px-3 py-1.5 rounded-xl border shadow-lg text-[11px] font-medium whitespace-nowrap"
         >
           {tooltipText}
         </div>
@@ -303,8 +348,8 @@ export function FloatingOrb({
               data-hit-region="orb"
               aria-label={item.label}
               onClick={item.onClick}
-              onMouseEnter={() => setTooltipText(item.label)}
-              onMouseLeave={() => setTooltipText("Deck Pane 控制球（拖拽可移动）")}
+              onMouseEnter={() => setHoveredTarget(item.id)}
+              onMouseLeave={() => setHoveredTarget("orb")}
               style={{
                 left: item.left,
                 top: item.top,
@@ -326,7 +371,7 @@ export function FloatingOrb({
         data-testid="floating-orb-handle"
         aria-label="Deck Pane 悬浮控制球（拖拽可移动）"
         onMouseDown={handleMouseDown}
-        onMouseEnter={() => setTooltipText("Deck Pane 控制球（拖拽可移动）")}
+        onMouseEnter={() => setHoveredTarget("orb")}
         style={{
           backgroundColor: "var(--td-card-bg)",
           borderColor: "var(--td-card-border)",

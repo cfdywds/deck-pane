@@ -68,10 +68,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
-use sysinfo::CpuRefreshKind;
-use sysinfo::MemoryRefreshKind;
-use sysinfo::RefreshKind;
-use sysinfo::System;
 use tauri::AppHandle;
 use tauri::Emitter;
 use tauri::Manager;
@@ -297,7 +293,7 @@ pub struct AppState {
     pub notes: Mutex<NotesStore>,
     pub clipboard: Mutex<ClipboardDb>,
     pub mail_db: Mutex<MailDb>,
-    pub sys_monitor: Mutex<System>,
+    pub sys_monitor: Mutex<shell_ops::SystemMonitor>,
     pub vault: Mutex<VaultSession>,
     pub hit_tracker: HitRegionTracker,
     pub cards_write_lock: Mutex<()>,
@@ -321,11 +317,7 @@ impl AppState {
         plugins: Vec<LoadedPlugin>,
     ) -> Self {
         let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
-        let sys_monitor = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::everything())
-                .with_memory(MemoryRefreshKind::everything()),
-        );
+        let sys_monitor = shell_ops::SystemMonitor::new();
         Self {
             paths,
             bootstrap_file,
@@ -3911,23 +3903,13 @@ pub async fn get_system_stats(app: AppHandle) -> Result<SystemStats, String> {
             .sys_monitor
             .lock()
             .map_err(|_| "系统监控锁已损坏".to_string())?;
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-
-        let cpu_percent = (sys.global_cpu_usage() * 10.0).round() / 10.0;
-        let total_memory_mb = sys.total_memory() / (1024 * 1024);
-        let used_memory_mb = sys.used_memory() / (1024 * 1024);
-        let memory_percent = if total_memory_mb > 0 {
-            ((used_memory_mb as f32 / total_memory_mb as f32) * 1000.0).round() / 10.0
-        } else {
-            0.0
-        };
+        let sample = sys.sample();
 
         Ok(SystemStats {
-            cpu_percent,
-            used_memory_mb,
-            total_memory_mb,
-            memory_percent,
+            cpu_percent: sample.cpu_percent,
+            used_memory_mb: sample.used_memory_mb,
+            total_memory_mb: sample.total_memory_mb,
+            memory_percent: sample.memory_percent,
         })
     })
     .await

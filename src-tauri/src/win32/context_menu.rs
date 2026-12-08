@@ -166,6 +166,7 @@ mod win_impl {
     use windows::core::Interface;
     use windows::core::PCSTR;
     use windows::core::PCWSTR;
+    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Foundation::LPARAM;
@@ -756,6 +757,17 @@ mod win_impl {
         }
     }
 
+    /// 剪贴板会话自动关闭守卫（配合进程级剪贴板互斥锁使用）
+    struct ClipboardCloseGuard;
+
+    impl Drop for ClipboardCloseGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
     /// 将文件路径按标准 Windows CF_HDROP + Preferred DropEffect 写入系统剪贴板（支持在资源管理器直接粘贴/剪切）
     fn copy_path_to_shell_clipboard(
         hwnd: HWND,
@@ -766,15 +778,17 @@ mod win_impl {
         let header_size = std::mem::size_of::<DROPFILES>();
         let total_bytes = header_size + wide_double.len() * std::mem::size_of::<u16>();
 
+        let _clip_lock = shell_ops::lock_process_clipboard();
         unsafe {
             OpenClipboard(hwnd).map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
+            let _close_guard = ClipboardCloseGuard;
             let _ = EmptyClipboard();
 
             let hglobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes)
                 .map_err(|e| format!("分配剪贴板内存失败: {e}"))?;
             let ptr = GlobalLock(hglobal) as *mut u8;
             if ptr.is_null() {
-                let _ = CloseClipboard();
+                let _ = GlobalFree(hglobal);
                 return Err("锁定剪贴板内存失败".to_string());
             }
 
@@ -788,7 +802,10 @@ mod win_impl {
             );
             let _ = GlobalUnlock(hglobal);
 
-            let _ = SetClipboardData(CF_HDROP_FMT, HANDLE(hglobal.0));
+            if SetClipboardData(CF_HDROP_FMT, HANDLE(hglobal.0)).is_err() {
+                let _ = GlobalFree(hglobal);
+                return Err("写入剪贴板文件列表失败".to_string());
+            }
 
             // 写入 Preferred DropEffect 标记区分复制与剪切
             let fmt_name = to_wide_null("Preferred DropEffect");
@@ -805,12 +822,14 @@ mod win_impl {
                             DROPEFFECT_COPY
                         };
                         let _ = GlobalUnlock(heffect);
-                        let _ = SetClipboardData(drop_effect_fmt, HANDLE(heffect.0));
+                        if SetClipboardData(drop_effect_fmt, HANDLE(heffect.0)).is_err() {
+                            let _ = GlobalFree(heffect);
+                        }
+                    } else {
+                        let _ = GlobalFree(heffect);
                     }
                 }
             }
-
-            let _ = CloseClipboard();
         }
         Ok(())
     }
@@ -819,20 +838,24 @@ mod win_impl {
     fn copy_unicode_text_to_clipboard(hwnd: HWND, text: &str) -> Result<(), String> {
         let wide = to_wide_null(text);
         let bytes = wide.len() * std::mem::size_of::<u16>();
+        let _clip_lock = shell_ops::lock_process_clipboard();
         unsafe {
             OpenClipboard(hwnd).map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
+            let _close_guard = ClipboardCloseGuard;
             let _ = EmptyClipboard();
             let hglobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)
                 .map_err(|e| format!("分配剪贴板文本内存失败: {e}"))?;
             let ptr = GlobalLock(hglobal) as *mut u16;
             if ptr.is_null() {
-                let _ = CloseClipboard();
+                let _ = GlobalFree(hglobal);
                 return Err("锁定剪贴板文本内存失败".to_string());
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
             let _ = GlobalUnlock(hglobal);
-            let _ = SetClipboardData(CF_UNICODETEXT_FMT, HANDLE(hglobal.0));
-            let _ = CloseClipboard();
+            if SetClipboardData(CF_UNICODETEXT_FMT, HANDLE(hglobal.0)).is_err() {
+                let _ = GlobalFree(hglobal);
+                return Err("写入剪贴板文本失败".to_string());
+            }
         }
         Ok(())
     }

@@ -1,11 +1,13 @@
 // Markdown 随笔卡片：支持列表展示、回车快速记录、关键词搜索、双态实时同步与完整正文弹窗编辑
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { listNotes } from "../shared/ipc";
 import { listenEvent } from "../shared/ipc";
 import type { NoteMeta } from "../shared/ipc";
 import { readNote } from "../shared/ipc";
 import { saveNote } from "../shared/ipc";
 import { searchNotes } from "../shared/ipc";
+import { METRO_TONE_RGB } from "../shared/metroTileStyle";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { CardShell } from "./CardShell";
@@ -247,7 +249,8 @@ export function NotesCard({
                   type="button"
                   disabled={loadingNoteId === note.id}
                   onClick={() => void handleOpenNote(note)}
-                  className="w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 td-surface-item hover:brightness-105 border td-border-soft transition disabled:opacity-60"
+                  style={{ "--tile-rgb": METRO_TONE_RGB.note } as CSSProperties}
+                  className="w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 td-surface-row td-row-pressable disabled:opacity-60"
                 >
                   <span className="w-1 h-6 rounded-full bg-violet-500 shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">

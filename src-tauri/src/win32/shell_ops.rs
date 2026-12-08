@@ -667,7 +667,46 @@ unsafe fn alloc_hglobal_bytes(bytes: &[u8]) -> Result<windows::Win32::Foundation
     Ok(HANDLE(hmem.0))
 }
 
-/// 打开系统剪贴板（短暂重试以应对其他进程瞬时占用）
+/// 进程级 Win32 剪贴板互斥锁：Windows 下同进程多线程并发调用 OpenClipboard(NULL) 会同时成功，
+/// 若缺乏进程内互斥会导致 GetClipboardData 返回的临时 HGLOBAL 被另一线程的 CloseClipboard 提前释放，触发 STATUS_HEAP_CORRUPTION (0xc0000374)
+#[cfg(windows)]
+static CLIPBOARD_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 获取进程级 Win32 剪贴板互斥锁，串行化全进程所有 OpenClipboard~CloseClipboard 临界区
+#[cfg(windows)]
+pub(crate) fn lock_process_clipboard() -> std::sync::MutexGuard<'static, ()> {
+    CLIPBOARD_PROCESS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 持有进程级剪贴板互斥锁并自动调用 CloseClipboard 的 RAII 会话守卫
+#[cfg(windows)]
+struct ClipboardSession {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(windows)]
+impl ClipboardSession {
+    /// 先获取进程级锁再带重试打开系统剪贴板，离开作用域时先 CloseClipboard 再释放进程锁
+    unsafe fn open_with_retry() -> Result<Self, String> {
+        let lock = lock_process_clipboard();
+        open_clipboard_with_retry()?;
+        Ok(Self { _lock: lock })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ClipboardSession {
+    fn drop(&mut self) {
+        use windows::Win32::System::DataExchange::CloseClipboard;
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// 打开系统剪贴板（短暂重试以应对其他进程瞬时占用；调用前须已持有 CLIPBOARD_PROCESS_LOCK）
 #[cfg(windows)]
 unsafe fn open_clipboard_with_retry() -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
@@ -690,8 +729,7 @@ fn write_isolated_secret_to_clipboard(secret: &str) -> Result<u32, String> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, RegisterClipboardFormatW,
-        SetClipboardData,
+        EmptyClipboard, GetClipboardSequenceNumber, RegisterClipboardFormatW, SetClipboardData,
     };
 
     let wide = to_wide_null(secret);
@@ -708,9 +746,8 @@ fn write_isolated_secret_to_clipboard(secret: &str) -> Result<u32, String> {
             return Err("注册 Windows 剪贴板隔离格式失败".to_string());
         }
 
-        open_clipboard_with_retry()?;
-
-        let write_result = (|| -> Result<(), String> {
+        let seq = {
+            let _session = ClipboardSession::open_with_retry()?;
             EmptyClipboard().map_err(|e| format!("清空剪贴板失败: {e}"))?;
 
             let text_handle = alloc_hglobal_bytes(text_bytes)?;
@@ -735,21 +772,16 @@ fn write_isolated_secret_to_clipboard(secret: &str) -> Result<u32, String> {
                 return Err(format!("写入 CanIncludeInClipboardHistory 失败: {err}"));
             }
 
-            Ok(())
-        })();
-
-        let _ = CloseClipboard();
-        write_result?;
-        Ok(GetClipboardSequenceNumber())
+            GetClipboardSequenceNumber()
+        };
+        Ok(seq)
     }
 }
 
 /// 若系统剪贴板序列号仍等于预期值，则安全清空剪贴板
 #[cfg(windows)]
 fn clear_clipboard_if_sequence_matches(expected_seq: u32) {
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber,
-    };
+    use windows::Win32::System::DataExchange::{EmptyClipboard, GetClipboardSequenceNumber};
 
     if expected_seq == 0 {
         return;
@@ -759,13 +791,12 @@ fn clear_clipboard_if_sequence_matches(expected_seq: u32) {
         if GetClipboardSequenceNumber() != expected_seq {
             return;
         }
-        if open_clipboard_with_retry().is_err() {
+        let Ok(_session) = ClipboardSession::open_with_retry() else {
             return;
-        }
+        };
         if GetClipboardSequenceNumber() == expected_seq {
             let _ = EmptyClipboard();
         }
-        let _ = CloseClipboard();
     }
 }
 
@@ -1449,19 +1480,23 @@ unsafe fn is_clipboard_history_disabled_while_open(history_fmt: u32) -> bool {
     let Ok(hist_handle) = GetClipboardData(history_fmt) else {
         return false;
     };
+    if hist_handle.0.is_null() {
+        return false;
+    }
     let hist_hmem = HGLOBAL(hist_handle.0);
-    let hist_size = GlobalSize(hist_hmem);
     let hist_ptr = GlobalLock(hist_hmem);
+    if hist_ptr.is_null() {
+        return false;
+    }
+    let hist_size = GlobalSize(hist_hmem);
     let mut blocked = false;
-    if !hist_ptr.is_null() && hist_size >= 4 {
+    if hist_size >= 4 {
         let bytes = std::slice::from_raw_parts(hist_ptr.cast::<u8>(), 4);
         if u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0 {
             blocked = true;
         }
     }
-    if !hist_ptr.is_null() {
-        let _ = GlobalUnlock(hist_hmem);
-    }
+    let _ = GlobalUnlock(hist_hmem);
     blocked
 }
 
@@ -1471,7 +1506,7 @@ pub fn is_clipboard_excluded_from_monitor() -> bool {
     {
         use windows::core::PCWSTR;
         use windows::Win32::System::DataExchange::{
-            CloseClipboard, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+            IsClipboardFormatAvailable, RegisterClipboardFormatW,
         };
 
         let exclude_fmt_name = to_wide_null("ExcludeClipboardContentFromMonitorProcessing");
@@ -1483,13 +1518,10 @@ pub fn is_clipboard_excluded_from_monitor() -> bool {
             }
 
             let history_fmt = RegisterClipboardFormatW(PCWSTR(history_fmt_name.as_ptr()));
-            if history_fmt != 0
-                && IsClipboardFormatAvailable(history_fmt).is_ok()
-                && open_clipboard_with_retry().is_ok()
-            {
-                let blocked = is_clipboard_history_disabled_while_open(history_fmt);
-                let _ = CloseClipboard();
-                return blocked;
+            if history_fmt != 0 && IsClipboardFormatAvailable(history_fmt).is_ok() {
+                if let Ok(_session) = ClipboardSession::open_with_retry() {
+                    return is_clipboard_history_disabled_while_open(history_fmt);
+                }
             }
         }
         false
@@ -1506,27 +1538,21 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
-        use windows::Win32::System::DataExchange::{
-            CloseClipboard, EmptyClipboard, SetClipboardData,
-        };
+        use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
 
         let wide = to_wide_null(text);
         let text_bytes =
             unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
 
         unsafe {
-            open_clipboard_with_retry()?;
-            let write_res = (|| -> Result<(), String> {
-                EmptyClipboard().map_err(|e| format!("清空剪贴板失败: {e}"))?;
-                let text_handle = alloc_hglobal_bytes(text_bytes)?;
-                if let Err(err) = SetClipboardData(CF_UNICODETEXT_FMT, text_handle) {
-                    let _ = GlobalFree(HGLOBAL(text_handle.0));
-                    return Err(format!("写入 CF_UNICODETEXT 失败: {err}"));
-                }
-                Ok(())
-            })();
-            let _ = CloseClipboard();
-            write_res
+            let _session = ClipboardSession::open_with_retry()?;
+            EmptyClipboard().map_err(|e| format!("清空剪贴板失败: {e}"))?;
+            let text_handle = alloc_hglobal_bytes(text_bytes)?;
+            if let Err(err) = SetClipboardData(CF_UNICODETEXT_FMT, text_handle) {
+                let _ = GlobalFree(HGLOBAL(text_handle.0));
+                return Err(format!("写入 CF_UNICODETEXT 失败: {err}"));
+            }
+            Ok(())
         }
     }
 
@@ -1537,66 +1563,180 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     }
 }
 
-/// 安全读取系统剪贴板文本：若存在 ExcludeClipboardContentFromMonitorProcessing 或 CanIncludeInClipboardHistory == 0 则跳过返回 None
+/// 安全读取系统剪贴板文本：在单次进程互斥会话内检查隐私排除标记并读取 CF_UNICODETEXT
 pub fn read_clipboard_text_if_safe() -> Result<Option<String>, String> {
-    if is_clipboard_excluded_from_monitor() {
-        return Ok(None);
-    }
-
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::HGLOBAL;
         use windows::Win32::System::DataExchange::{
-            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+            GetClipboardData, IsClipboardFormatAvailable, RegisterClipboardFormatW,
         };
         use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
+        let exclude_fmt_name = to_wide_null("ExcludeClipboardContentFromMonitorProcessing");
         let history_fmt_name = to_wide_null("CanIncludeInClipboardHistory");
         unsafe {
             if IsClipboardFormatAvailable(CF_UNICODETEXT_FMT).is_err() {
                 return Ok(None);
             }
+            let exclude_fmt = RegisterClipboardFormatW(PCWSTR(exclude_fmt_name.as_ptr()));
+            if exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok() {
+                return Ok(None);
+            }
             let history_fmt = RegisterClipboardFormatW(PCWSTR(history_fmt_name.as_ptr()));
-            open_clipboard_with_retry()?;
 
-            let read_res = (|| -> Result<Option<String>, String> {
-                if is_clipboard_history_disabled_while_open(history_fmt) {
-                    return Ok(None);
-                }
+            let _session = ClipboardSession::open_with_retry()?;
 
-                let Ok(handle) = GetClipboardData(CF_UNICODETEXT_FMT) else {
-                    return Ok(None);
-                };
-                let hmem = HGLOBAL(handle.0);
-                let byte_size = GlobalSize(hmem);
-                let ptr = GlobalLock(hmem);
-                if ptr.is_null() || byte_size < 2 {
-                    if !ptr.is_null() {
-                        let _ = GlobalUnlock(hmem);
-                    }
-                    return Ok(None);
-                }
+            // 会话内二次复核，消除打开剪贴板前后的 TOCTOU 窗口
+            if exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok() {
+                return Ok(None);
+            }
+            if is_clipboard_history_disabled_while_open(history_fmt) {
+                return Ok(None);
+            }
 
-                let max_u16 = byte_size / 2;
-                let wide_slice = std::slice::from_raw_parts(ptr.cast::<u16>(), max_u16);
-                let nul_pos = wide_slice
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(wide_slice.len());
-                let text = String::from_utf16_lossy(&wide_slice[..nul_pos]);
+            let Ok(handle) = GetClipboardData(CF_UNICODETEXT_FMT) else {
+                return Ok(None);
+            };
+            if handle.0.is_null() {
+                return Ok(None);
+            }
+            let hmem = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                return Ok(None);
+            }
+            let byte_size = GlobalSize(hmem);
+            if byte_size < 2 {
                 let _ = GlobalUnlock(hmem);
-                Ok(Some(text))
-            })();
+                return Ok(None);
+            }
 
-            let _ = CloseClipboard();
-            read_res
+            let max_u16 = byte_size / 2;
+            let wide_slice = std::slice::from_raw_parts(ptr.cast::<u16>(), max_u16);
+            let nul_pos = wide_slice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(wide_slice.len());
+            let text = String::from_utf16_lossy(&wide_slice[..nul_pos]);
+            let _ = GlobalUnlock(hmem);
+            Ok(Some(text))
         }
     }
 
     #[cfg(not(windows))]
     {
         Ok(None)
+    }
+}
+
+/// 原生系统 CPU 与物理内存采样快照
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeSystemSample {
+    pub cpu_percent: f32,
+    pub used_memory_mb: u64,
+    pub total_memory_mb: u64,
+    pub memory_percent: f32,
+}
+
+/// 根据两次 (idle, kernel, user) 计数快照计算全局 CPU 占用百分比（保留 1 位小数；Windows 下 kernel 包含 idle）
+pub fn compute_cpu_usage_percent(prev: (u64, u64, u64), curr: (u64, u64, u64)) -> f32 {
+    let idle_delta = curr.0.saturating_sub(prev.0);
+    let kernel_delta = curr.1.saturating_sub(prev.1);
+    let user_delta = curr.2.saturating_sub(prev.2);
+    let total_delta = kernel_delta.saturating_add(user_delta);
+    if total_delta == 0 {
+        return 0.0;
+    }
+    let busy_delta = total_delta.saturating_sub(idle_delta);
+    let raw = ((busy_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    (raw * 10.0).round() / 10.0
+}
+
+#[cfg(windows)]
+fn read_windows_cpu_times() -> Option<(u64, u64, u64)> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+
+    fn ft_to_u64(ft: FILETIME) -> u64 {
+        (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
+    }
+
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    unsafe {
+        GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
+    }
+    Some((ft_to_u64(idle), ft_to_u64(kernel), ft_to_u64(user)))
+}
+
+/// 轻量级原生系统资源采样器（Windows 下直接调用 GetSystemTimes + GlobalMemoryStatusEx，免引入 sysinfo/rayon/windows 0.57）
+#[derive(Debug, Default)]
+pub struct SystemMonitor {
+    #[cfg(windows)]
+    prev_cpu_times: Option<(u64, u64, u64)>,
+}
+
+impl SystemMonitor {
+    /// 创建采样器并记录初始 CPU 时间基线
+    pub fn new() -> Self {
+        Self {
+            #[cfg(windows)]
+            prev_cpu_times: read_windows_cpu_times(),
+        }
+    }
+
+    /// 采样当前全局 CPU 与物理内存占用
+    pub fn sample(&mut self) -> NativeSystemSample {
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+            let cpu_percent = match (self.prev_cpu_times, read_windows_cpu_times()) {
+                (Some(prev), Some(curr)) => {
+                    self.prev_cpu_times = Some(curr);
+                    compute_cpu_usage_percent(prev, curr)
+                }
+                (None, Some(curr)) => {
+                    self.prev_cpu_times = Some(curr);
+                    0.0
+                }
+                _ => 0.0,
+            };
+
+            let mut mem = MEMORYSTATUSEX {
+                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+                ..Default::default()
+            };
+            let (total_memory_mb, used_memory_mb) = unsafe {
+                if GlobalMemoryStatusEx(&mut mem).is_ok() {
+                    let total_mb = mem.ullTotalPhys / (1024 * 1024);
+                    let used_mb = mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys) / (1024 * 1024);
+                    (total_mb, used_mb)
+                } else {
+                    (0, 0)
+                }
+            };
+            let memory_percent = if total_memory_mb > 0 {
+                ((used_memory_mb as f32 / total_memory_mb as f32) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+
+            NativeSystemSample {
+                cpu_percent,
+                used_memory_mb,
+                total_memory_mb,
+                memory_percent,
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            NativeSystemSample::default()
+        }
     }
 }
 
@@ -1803,5 +1943,53 @@ mod tests {
         assert_eq!(&png[16..20], &2u32.to_be_bytes());
         assert_eq!(&png[20..24], &2u32.to_be_bytes());
         assert!(encode_rgba_png(0, 2, &rgba).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_clipboard_reads_stay_serialized_without_heap_corruption() {
+        use std::sync::{Arc, Barrier};
+
+        let worker_count = 8;
+        let barrier = Arc::new(Barrier::new(worker_count));
+        let mut handles = Vec::with_capacity(worker_count);
+
+        for _ in 0..worker_count {
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for _ in 0..40 {
+                    let _ = is_clipboard_excluded_from_monitor();
+                    let _ = read_clipboard_text_if_safe();
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().expect("并发读取剪贴板线程不应 panic 或崩溃");
+        }
+    }
+
+    #[test]
+    fn computes_cpu_usage_percent_from_kernel_user_idle_deltas() {
+        // kernel_delta = 600 (含 idle 400), user_delta = 400 => total = 1000, busy = 600 => 60.0%
+        let pct = compute_cpu_usage_percent((1000, 2000, 3000), (1400, 2600, 3400));
+        assert!((pct - 60.0).abs() < f32::EPSILON);
+
+        // 无时间推进时安全返回 0.0
+        assert_eq!(
+            compute_cpu_usage_percent((100, 200, 300), (100, 200, 300)),
+            0.0
+        );
+
+        #[cfg(windows)]
+        {
+            let mut monitor = SystemMonitor::new();
+            let sample = monitor.sample();
+            assert!(sample.total_memory_mb > 0);
+            assert!(sample.used_memory_mb <= sample.total_memory_mb);
+            assert!((0.0..=100.0).contains(&sample.cpu_percent));
+            assert!((0.0..=100.0).contains(&sample.memory_percent));
+        }
     }
 }

@@ -68,6 +68,14 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Cargo build-dir cache (.b)
+        uses: actions/cache@v4
+        with:
+          path: .b
+          key: ${{ runner.os }}-cargo-build-dir-${{ hashFiles('src-tauri/Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-dir-
+
       - name: Install frontend dependencies (official registry)
         shell: pwsh
         run: npm ci --registry=https://registry.npmjs.org
