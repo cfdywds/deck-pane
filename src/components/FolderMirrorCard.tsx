@@ -5,8 +5,6 @@ import { launchTool } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
 import {
   METRO_TONE_RGB,
-  clampOrganizerTileSize,
-  resolveFlowTileMetrics,
 } from "../shared/metroTileStyle";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import type { CardInstance } from "../shared/types";
@@ -16,8 +14,9 @@ import { NATIVE_FILE_DROP_EVENT } from "../shared/useNativeFileDrop";
 import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { CardShell } from "./CardShell";
 import { CardSettingsModal } from "./CardSettingsModal";
-import { EntryRow } from "./EntryRow";
 import { MetroTileIcon } from "./MetroTileIcon";
+import { TileGrid, TileViewToggle } from "./TileGrid";
+import type { TileView } from "./TileGrid";
 
 interface Props {
   card: CardInstance;
@@ -47,6 +46,9 @@ export function FolderMirrorCard({
 }: Props) {
   const [editingPath, setEditingPath] = useState(!card.mirrorFolderPath);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 视图形态存在卡片配置里，缺省为磁贴流
+  const tileView: TileView =
+    card.pluginConfig?.tileView === "grid" ? "grid" : "flow";
   const [pathDraft, setPathDraft] = useState(card.mirrorFolderPath ?? "");
   const cardRef = useRef(card);
   cardRef.current = card;
@@ -169,7 +171,7 @@ export function FolderMirrorCard({
               <button
                 type="button"
                 onClick={saveFolderPath}
-                className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px]"
+                className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px] hover:brightness-110 active:scale-[0.98] transition"
               >
                 保存路径
               </button>
@@ -241,22 +243,33 @@ export function FolderMirrorCard({
         )}
 
         {card.items.length > 0 && (
-          <div
-            style={{
-              gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(card.tileSize).flow).minWidth}px, 100%), 1fr))`,
-            }}
-            className="grid gap-1.5"
-          >
-            {card.items.map((item) => (
-              <EntryRow
-                key={item.id}
-                item={item}
-                singleClickOpen={singleClickOpen}
-                onLaunch={handleLaunch}
-                onOpenTerminal={(p) => openFolderOrTerminal(p, true)}
-                onCopyVault={() => {}}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="px-0.5 text-[10px] text-[var(--td-text-muted)]">
+                {card.items.length} 个条目
+              </span>
+              <TileViewToggle
+                value={tileView}
+                onChange={(next) =>
+                  onUpdateCard({
+                    ...card,
+                    pluginConfig: {
+                      ...(card.pluginConfig ?? {}),
+                      tileView: next,
+                    },
+                  })
+                }
               />
-            ))}
+            </div>
+            <TileGrid
+              items={card.items}
+              tileView={tileView}
+              tileSize={card.tileSize}
+              singleClickOpen={singleClickOpen}
+              onLaunch={handleLaunch}
+              onOpenTerminal={(p) => openFolderOrTerminal(p, true)}
+              onCopyVault={() => {}}
+            />
           </div>
         )}
       </div>
@@ -267,7 +280,7 @@ export function FolderMirrorCard({
           card={card}
           withTileSize
           onClose={() => setSettingsOpen(false)}
-          onSave={(patch) => onUpdateCard({ ...card, ...patch })}
+          onChange={(patch) => onUpdateCard({ ...card, ...patch })}
         />
       )}
     </>

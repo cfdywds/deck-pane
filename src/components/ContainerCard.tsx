@@ -4,10 +4,6 @@ import { copyVaultSecretAndScheduleClear } from "../shared/ipc";
 import { fetchUrlMetadata } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
-import {
-  clampOrganizerTileSize,
-  resolveFlowTileMetrics,
-} from "../shared/metroTileStyle";
 import type { CardInstance } from "../shared/types";
 import type { CardItem } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
@@ -18,7 +14,8 @@ import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { AddEntryPopover } from "./AddEntryPopover";
 import { CardShell } from "./CardShell";
 import { CardSettingsModal } from "./CardSettingsModal";
-import { EntryRow } from "./EntryRow";
+import { TileGrid, TileViewToggle } from "./TileGrid";
+import type { TileView } from "./TileGrid";
 
 interface Props {
   card: CardInstance;
@@ -60,6 +57,9 @@ export function ContainerCard({
 }: Props) {
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 视图形态存在卡片配置里，缺省为磁贴流
+  const tileView: TileView =
+    card.pluginConfig?.tileView === "grid" ? "grid" : "flow";
   const [dragOver, setDragOver] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const cardRef = useRef(card);
@@ -276,7 +276,6 @@ export function ContainerCard({
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
-        onOpenAddEntry={() => setAddModalOpen(true)}
         extraHeaderActions={
           <button
             type="button"
@@ -310,38 +309,60 @@ export function ContainerCard({
             </div>
           )}
 
-          {card.items.length === 0 ? (
-            <div className="h-32 flex flex-col items-center justify-center text-center px-3 text-[11px] text-[var(--td-text-muted)] border border-dashed td-border-soft rounded-xl">
-              <span>暂无条目</span>
-              <span className="text-[10px] mt-1">
-                拖拽文件、目录或网址到此处，或悬停标题栏点击 + 添加
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="px-0.5 text-[10px] text-[var(--td-text-muted)]">
+                {card.items.length} 个条目
               </span>
-            </div>
-          ) : (
-            <div
-              style={{
-                gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(card.tileSize).flow).minWidth}px, 100%), 1fr))`,
-              }}
-              className="grid gap-1.5"
-            >
-              {card.items.map((item) => (
-                <EntryRow
-                  key={item.id}
-                  item={item}
-                  singleClickOpen={singleClickOpen}
-                  onLaunch={handleLaunchItem}
-                  onOpenTerminal={(path) => openFolderOrTerminal(path, true)}
-                  onCopyVault={handleCopyVault}
-                  onRemove={(itemId) =>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="container-add-entry"
+                  onClick={() => setAddModalOpen(true)}
+                  className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px]"
+                >
+                  ＋ 添加条目
+                </button>
+                <TileViewToggle
+                  value={tileView}
+                  onChange={(next) =>
                     onUpdateCard({
                       ...card,
-                      items: card.items.filter((i) => i.id !== itemId),
+                      pluginConfig: {
+                        ...(card.pluginConfig ?? {}),
+                        tileView: next,
+                      },
                     })
                   }
                 />
-              ))}
+              </div>
             </div>
-          )}
+
+            {card.items.length === 0 ? (
+              <div className="h-28 flex flex-col items-center justify-center text-center px-3 text-[11px] text-[var(--td-text-muted)] border border-dashed td-border-soft rounded-xl">
+                <span>暂无条目</span>
+                <span className="text-[10px] mt-1">
+                  拖拽文件、目录或网址到此处，或点击「＋ 添加条目」
+                </span>
+              </div>
+            ) : (
+              <TileGrid
+                items={card.items}
+                tileView={tileView}
+                tileSize={card.tileSize}
+                singleClickOpen={singleClickOpen}
+                onLaunch={handleLaunchItem}
+                onOpenTerminal={(path) => openFolderOrTerminal(path, true)}
+                onCopyVault={handleCopyVault}
+                onRemove={(itemId) =>
+                  onUpdateCard({
+                    ...card,
+                    items: card.items.filter((i) => i.id !== itemId),
+                  })
+                }
+              />
+            )}
+          </div>
         </div>
       </CardShell>
 
@@ -359,7 +380,7 @@ export function ContainerCard({
             setSettingsOpen(false);
             onModalOpenChange?.(false);
           }}
-          onSave={(patch) => onUpdateCard({ ...card, ...patch })}
+          onChange={(patch) => onUpdateCard({ ...card, ...patch })}
         />
       )}
     </>

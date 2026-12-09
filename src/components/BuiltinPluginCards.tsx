@@ -478,7 +478,7 @@ function DesktopOrganizerNativeCard({
                 : "切换为高密度磁贴流"
             }
             onClick={handleToggleTileView}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[10px] hover:brightness-105"
+            className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px]"
           >
             {tileView === "flow" ? (
               <>
@@ -496,7 +496,7 @@ function DesktopOrganizerNativeCard({
             type="button"
             onClick={() => void loadShortcuts()}
             disabled={loading}
-            className="px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[10px] hover:brightness-105 disabled:opacity-60"
+            className="td-surface-tab px-2 py-1 rounded-lg text-[10px] disabled:opacity-60"
           >
             {loading ? "扫描中" : "刷新"}
           </button>
@@ -1311,7 +1311,7 @@ function ClipboardHistoryNativeCard() {
           type="button"
           title="同步系统剪贴板"
           onClick={() => void refresh(true)}
-          className="px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] hover:brightness-105 shrink-0"
+          className="td-surface-tab px-2 py-1 rounded-lg text-[11px] shrink-0"
         >
           同步
         </button>
@@ -1604,7 +1604,7 @@ function QuickCommandsNativeCard({
         <button
           type="button"
           onClick={addCommand}
-          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] font-medium shrink-0"
+          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
         >
           添加
         </button>
@@ -1663,7 +1663,7 @@ function QuickCommandsNativeCard({
                 <button
                   type="button"
                   onClick={() => saveEdit(item.id)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px]"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] hover:brightness-110 active:scale-[0.98] transition"
                 >
                   保存
                 </button>
@@ -1708,7 +1708,7 @@ function QuickCommandsNativeCard({
                   type="button"
                   disabled={runningId === item.id}
                   onClick={() => void runItem(item, true)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-60"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-60 hover:brightness-110 active:scale-[0.98] transition"
                 >
                   {runningId === item.id ? "执行中" : "静默运行"}
                 </button>
@@ -2014,7 +2014,7 @@ function PomodoroTimerNativeCard({
         <button
           type="button"
           onClick={() => setRunning((prev) => !prev)}
-          className="px-3 py-1 rounded-full bg-[var(--td-accent)] text-white text-[11px] font-semibold"
+          className="px-3 py-1 rounded-full bg-[var(--td-accent)] text-white text-[11px] font-semibold hover:brightness-110 active:scale-[0.98] transition"
         >
           {running ? "暂停" : "开始"}
         </button>
@@ -2140,7 +2140,7 @@ export function BuiltinPluginCard({
           schema={hasSchema ? cardType?.configSchema : undefined}
           withTileSize={supportsTileSize}
           onClose={() => setConfigOpen(false)}
-          onSave={(patch) => onUpdateCard({ ...card, ...patch })}
+          onChange={(patch) => onUpdateCard({ ...card, ...patch })}
         />
       )}
     </>
