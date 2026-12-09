@@ -1775,7 +1775,7 @@ export function MailCard({
             aria-label={activeNav === "sent" ? "同步已发送" : "收件"}
             disabled={syncBusy}
             onClick={() => void handleSync(null)}
-            className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium td-surface-hover border td-border-subtle text-[var(--td-text-primary)] shrink-0 hover:brightness-105 disabled:opacity-60 transition"
+            className="td-surface-tab inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium shrink-0 disabled:opacity-60"
           >
             <RefreshCw size={11} className={syncBusy ? "animate-spin" : ""} />
             <span>{activeNav === "sent" ? "同步" : "收件"}</span>
@@ -2090,7 +2090,7 @@ export function MailCard({
             setFormTip(null);
             setSettingsOpen(true);
           }}
-          className="w-full rounded-xl px-3 py-6 border border-dashed td-border-soft td-surface-item text-center space-y-1 hover:brightness-105 transition"
+          className="td-surface-row w-full rounded-xl px-3 py-6 text-center space-y-1"
         >
           <div className="text-xs font-semibold text-[var(--td-text-primary)]">
             尚未绑定邮箱
@@ -2117,7 +2117,7 @@ export function MailCard({
                 type="button"
                 data-testid="mail-empty-sync"
                 onClick={() => void handleSync(null)}
-                className="w-full rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-[11px] text-[var(--td-text-muted)] hover:brightness-105 transition"
+                className="td-surface-row w-full rounded-xl px-3 py-5 text-[11px] text-[var(--td-text-muted)]"
               >
                 {activeNav === "sent"
                   ? "暂无已发送邮件，点击同步服务端已发送"

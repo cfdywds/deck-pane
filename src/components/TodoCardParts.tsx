@@ -47,7 +47,7 @@ export function ScheduleConfirmBar({
           data-testid="schedule-confirm"
           disabled={!parsed.ok || confirmed}
           onClick={onConfirm}
-          className="px-2 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-50"
+          className="px-2 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-50 hover:brightness-110 active:scale-[0.98] transition"
         >
           {confirmed ? "已保存" : "确认"}
         </button>
@@ -520,7 +520,7 @@ export function ReminderTimeField({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="rounded-md px-1.5 py-0.5 text-[9px] font-medium text-white bg-[var(--td-accent)]"
+              className="rounded-md px-1.5 py-0.5 text-[9px] font-medium text-white bg-[var(--td-accent)] hover:brightness-110 active:scale-[0.98] transition"
             >
               完成
             </button>

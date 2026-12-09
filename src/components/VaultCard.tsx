@@ -361,7 +361,7 @@ export function VaultCard({
             />
             <button
               type="submit"
-              className="w-full py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-xs font-medium"
+              className="w-full py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-xs font-medium hover:brightness-110 active:scale-[0.98] transition"
             >
               解锁保险箱
             </button>
@@ -422,7 +422,7 @@ export function VaultCard({
                   <button
                     type="submit"
                     data-testid="vault-form-submit"
-                    className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px]"
+                    className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px] hover:brightness-110 active:scale-[0.98] transition"
                   >
                     {editingId ? "保存修改" : "加密保存"}
                   </button>

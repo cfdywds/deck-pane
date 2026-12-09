@@ -131,7 +131,7 @@ export function CardGalleryModal({
                 <button
                   type="button"
                   onClick={onApplyRecommendedLayout}
-                  className="px-2.5 py-1 rounded-lg border td-border-soft td-surface text-[var(--td-text-primary)] text-[11px] font-medium hover:brightness-105 shrink-0"
+                  className="td-surface-tab px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0"
                 >
                   重排紧凑布局
                 </button>
@@ -139,7 +139,7 @@ export function CardGalleryModal({
               <button
                 type="button"
                 onClick={onAddStarterCards}
-                className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110 shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110 shrink-0 active:scale-[0.98] transition"
               >
                 一键补齐
               </button>
@@ -162,7 +162,7 @@ export function CardGalleryModal({
                   disabled={added}
                   title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
                   onClick={() => handleSelectBuiltin(tpl)}
-                  className="relative text-left rounded-xl p-3 border td-border-soft td-surface-item hover:brightness-105 transition space-y-1 disabled:opacity-55 disabled:cursor-not-allowed disabled:hover:brightness-100"
+                  className="td-surface-row relative text-left rounded-xl p-3 space-y-1 disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
                     <span>{tpl.icon}</span>
@@ -222,7 +222,7 @@ export function CardGalleryModal({
                     setCustomTitle("");
                     onClose();
                   }}
-                  className="relative text-left rounded-xl p-3 border td-border-soft td-surface-item hover:brightness-105 transition space-y-1 disabled:opacity-55 disabled:cursor-not-allowed disabled:hover:brightness-100"
+                  className="td-surface-row relative text-left rounded-xl p-3 space-y-1 disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold">{cardType.title}</span>
@@ -266,7 +266,7 @@ export function CardGalleryModal({
                   <button
                     type="button"
                     onClick={() => onRestoreCard?.(card.id)}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium shrink-0 hover:brightness-105"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
                   >
                     恢复显示
                   </button>

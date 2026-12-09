@@ -336,7 +336,7 @@ export function NotesCard({
               </button>
               <button
                 type="submit"
-                className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white font-medium"
+                className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white font-medium hover:brightness-110 active:scale-[0.98] transition"
               >
                 保存随笔
               </button>
