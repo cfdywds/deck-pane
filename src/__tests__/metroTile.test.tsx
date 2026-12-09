@@ -341,8 +341,8 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     );
   });
 
-  it("默认采用调大尺寸渲染磁贴流与方格墙，支持传入尺寸配置并在卡片设置弹窗实时调节", async () => {
-    const onUpdateTileSize = vi.fn();
+  it("默认采用调大尺寸渲染磁贴流与方格墙，按卡片尺寸配置渲染并可在标题栏弹层调节", async () => {
+    const onUpdateCard = vi.fn();
     const pluginWithSchema: LoadedPlugin = {
       ...organizerPlugin,
       manifest: {
@@ -372,8 +372,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
         dockEdge="right"
         themeTokens={{ "--td-card-bg": "#fff" }}
         layoutLocked={false}
-        onUpdateOrganizerTileSize={onUpdateTileSize}
-        onUpdateCard={vi.fn()}
+        onUpdateCard={onUpdateCard}
         onUpdateLayout={vi.fn()}
         onDeleteCard={vi.fn()}
       />,
@@ -387,6 +386,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       <CardContent
         card={{
           ...baseOrganizerCard,
+          tileSize: { flow: 208, grid: 136 },
           pluginConfig: { hideSystemIcons: true, tileView: "grid" },
         }}
         plugins={[pluginWithSchema]}
@@ -394,9 +394,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
         dockEdge="right"
         themeTokens={{ "--td-card-bg": "#fff" }}
         layoutLocked={false}
-        organizerTileSize={{ flow: 208, grid: 136 }}
-        onUpdateOrganizerTileSize={onUpdateTileSize}
-        onUpdateCard={vi.fn()}
+        onUpdateCard={onUpdateCard}
         onUpdateLayout={vi.fn()}
         onDeleteCard={vi.fn()}
       />,
@@ -406,15 +404,17 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(gridTileCustom).toHaveAttribute("data-metro-size", "136");
     expect(gridTileCustom.style.height).toBe("123px");
 
-    fireEvent.click(screen.getByTitle("插件配置"));
+    fireEvent.click(screen.getByTitle("磁贴外观"));
     const cardFlowSlider = (await screen.findByTestId(
-      "organizer-card-flow-slider",
+      "tile-flow-slider",
     )) as HTMLInputElement;
-    // 插件配置浮层必须挂载 td-modal-surface，确保通透主题下依然清晰可读
+    // 弹层必须挂载 td-modal-surface，确保通透主题下依然清晰可读
     expect(cardFlowSlider.closest(".td-modal-surface")).not.toBeNull();
     expect(cardFlowSlider.value).toBe("208");
     fireEvent.change(cardFlowSlider, { target: { value: "224" } });
-    expect(onUpdateTileSize).toHaveBeenCalledWith({ flow: 224, grid: 136 });
+    expect(onUpdateCard).toHaveBeenCalled();
+    const patched = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
+    expect(patched.tileSize).toEqual({ flow: 224, grid: 136 });
   });
 
   it("支持零重排 O(1) 单击选中与右键高亮切换，且不修改 class/style 触发桌面 MutationObserver", async () => {
@@ -491,7 +491,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     }
   });
 
-  it("通用容器卡条目网格随 organizerTileSize.flow 联动调整最小列宽", () => {
+  it("通用容器卡条目网格随卡片 tileSize.flow 联动调整最小列宽", () => {
     const containerCard: CardInstance = {
       id: "card-container-size",
       kind: "container",
@@ -514,13 +514,12 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
 
     const { rerender } = render(
       <CardContent
-        card={containerCard}
+        card={{ ...containerCard, tileSize: { flow: 216, grid: 108 } }}
         plugins={[]}
         enabledPluginIds={[]}
         dockEdge="right"
         themeTokens={{ "--td-card-bg": "#fff" }}
         layoutLocked={false}
-        organizerTileSize={{ flow: 216, grid: 108 }}
         onUpdateCard={vi.fn()}
         onUpdateLayout={vi.fn()}
         onDeleteCard={vi.fn()}
@@ -532,13 +531,12 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
 
     rerender(
       <CardContent
-        card={containerCard}
+        card={{ ...containerCard, tileSize: { flow: 144, grid: 108 } }}
         plugins={[]}
         enabledPluginIds={[]}
         dockEdge="right"
         themeTokens={{ "--td-card-bg": "#fff" }}
         layoutLocked={false}
-        organizerTileSize={{ flow: 144, grid: 108 }}
         onUpdateCard={vi.fn()}
         onUpdateLayout={vi.fn()}
         onDeleteCard={vi.fn()}

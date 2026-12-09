@@ -1,6 +1,6 @@
 // 内置卡片（容器/文件夹镜像/随笔/保险箱/邮箱）与插件卡片统一分发渲染组件（供桌面态与抽屉态复用）
 import type { LoadedPlugin } from "../shared/ipc";
-import type { CardInstance, OrganizerTileSize, TodoEntry } from "../shared/types";
+import type { CardInstance, TodoEntry } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import { BuiltinPluginCard, isBuiltinOfficialCard } from "./BuiltinPluginCards";
@@ -20,8 +20,6 @@ interface CardContentProps {
   themeTokens: Record<string, string>;
   layoutLocked: boolean;
   singleClickOpen?: boolean;
-  organizerTileSize?: OrganizerTileSize;
-  onUpdateOrganizerTileSize?: (next: OrganizerTileSize) => void;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -63,8 +61,6 @@ export function CardContent({
   themeTokens,
   layoutLocked,
   singleClickOpen = false,
-  organizerTileSize,
-  onUpdateOrganizerTileSize,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -80,7 +76,6 @@ export function CardContent({
         card={card}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
-        organizerTileSize={organizerTileSize}
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}
@@ -98,7 +93,6 @@ export function CardContent({
         card={card}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
-        organizerTileSize={organizerTileSize}
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}
@@ -212,8 +206,6 @@ export function CardContent({
         onPatchCard={onPatchCard}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
-        organizerTileSize={organizerTileSize}
-        onUpdateOrganizerTileSize={onUpdateOrganizerTileSize}
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}

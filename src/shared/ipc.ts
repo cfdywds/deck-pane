@@ -395,9 +395,6 @@ export function saveLayoutHistory(
 export function loadSettings(): Promise<DockSettings> {
   return safeInvoke("load_settings", undefined, () => ({
     ...DEFAULT_DOCK_SETTINGS,
-    organizerTileSize: DEFAULT_DOCK_SETTINGS.organizerTileSize
-      ? { ...DEFAULT_DOCK_SETTINGS.organizerTileSize }
-      : { flow: 176, grid: 108 },
     orbPosition: { ...DEFAULT_DOCK_SETTINGS.orbPosition },
     hotkeys: { ...DEFAULT_DOCK_SETTINGS.hotkeys },
     enabledPlugins: [...DEFAULT_DOCK_SETTINGS.enabledPlugins],

@@ -81,6 +81,8 @@ export interface CardInstance {
   desktopLayout: DesktopRect;
   /** 各逻辑工作区对应的独立桌面布局 */
   desktopLayoutsByViewport?: Record<string, DesktopRect>;
+  /** 卡片级磁贴尺寸（仅磁贴类卡片使用，缺省回退默认值） */
+  tileSize?: OrganizerTileSize;
   drawerOrder: number;
 }
 
@@ -116,8 +118,6 @@ export interface DockSettings {
   singleClickOpen: boolean;
   /** 卡片全局透明度（0.35 ~ 1，1 = 主题默认观感） */
   cardOpacity: number;
-  /** 桌面快捷整理「磁贴流」与「方格墙」尺寸设置 */
-  organizerTileSize?: OrganizerTileSize;
   /** 私密门禁设置（会话级，不落凭据） */
   privacy: PrivacySettings;
   customDataDir?: string;

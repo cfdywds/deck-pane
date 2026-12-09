@@ -728,53 +728,13 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     });
   });
 
-  it("在主题与外观设置中可分别调整磁贴流与方格墙大小并支持恢复默认", async () => {
+  it("主题与外观不再包含卡片级磁贴大小设置", async () => {
     render(<SettingsApp />);
-    const themeTabBtn = await screen.findByRole("button", {
-      name: "主题与外观",
-    });
-    fireEvent.click(themeTabBtn);
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
 
-    const flowSlider = (await screen.findByTestId(
-      "flow-tile-size-slider",
-    )) as HTMLInputElement;
-    const gridSlider = (await screen.findByTestId(
-      "grid-tile-size-slider",
-    )) as HTMLInputElement;
-    expect(flowSlider.value).toBe("176");
-    expect(gridSlider.value).toBe("108");
-
-    // 连续滑动时只防抖合并为最后一次落盘，不触发高频磁盘写入风暴
-    const beforeDragCalls = ipcMocks.saveSettings.mock.calls.length;
-    fireEvent.change(flowSlider, { target: { value: "192" } });
-    fireEvent.change(flowSlider, { target: { value: "208" } });
-    fireEvent.change(flowSlider, { target: { value: "216" } });
-    expect(ipcMocks.saveSettings.mock.calls.length).toBe(beforeDragCalls);
-    await waitFor(() => {
-      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          organizerTileSize: { flow: 216, grid: 108 },
-        }),
-      );
-    });
-    expect(ipcMocks.saveSettings.mock.calls.length).toBe(beforeDragCalls + 1);
-
-    fireEvent.click(screen.getByTestId("grid-tile-preset-128"));
-    await waitFor(() => {
-      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          organizerTileSize: { flow: 216, grid: 128 },
-        }),
-      );
-    });
-
-    fireEvent.click(screen.getByTestId("organizer-tile-size-reset"));
-    await waitFor(() => {
-      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          organizerTileSize: { flow: 176, grid: 108 },
-        }),
-      );
-    });
+    await screen.findByText(/风格 A/);
+    expect(screen.queryByText("桌面快捷整理 · 磁贴大小")).toBeNull();
+    expect(screen.queryByTestId("flow-tile-size-slider")).toBeNull();
+    expect(screen.queryByTestId("grid-tile-size-slider")).toBeNull();
   });
 });

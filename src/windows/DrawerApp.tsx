@@ -86,7 +86,6 @@ export function DrawerApp({
     handleAddStarterCards,
     handleCreateCard,
     handleCycleTheme,
-    handleUpdateOrganizerTileSize,
   } = useCardWorkspace({
     initialCards,
     initialSettings,
@@ -371,8 +370,6 @@ export function DrawerApp({
                 themeTokens={activeTheme.tokens}
                 layoutLocked={settings.layoutLocked}
                 singleClickOpen={Boolean(settings.singleClickOpen)}
-                organizerTileSize={settings.organizerTileSize}
-                onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
                 variant="drawer"
                 drawerAxis={drawerAxis}
                 onMoveInDrawer={(dir) => handleMoveCardInDrawer(card.id, dir)}
@@ -429,8 +426,6 @@ export function DrawerApp({
                   themeTokens={activeTheme.tokens}
                   layoutLocked={settings.layoutLocked}
                   singleClickOpen={Boolean(settings.singleClickOpen)}
-                  organizerTileSize={settings.organizerTileSize}
-                  onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
                   variant="drawer"
                   drawerAxis={drawerAxis}
                   onMoveInDrawer={(dir) => handleMoveCardInDrawer(card.id, dir)}

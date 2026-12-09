@@ -192,8 +192,6 @@ export function DesktopApp() {
 
     handleCycleTheme,
 
-    handleUpdateOrganizerTileSize,
-
   } = useCardWorkspace({
 
     autoApplyStarterBento: true,
@@ -1166,10 +1164,6 @@ export function DesktopApp() {
       layoutLocked={settings.layoutLocked}
 
       singleClickOpen={Boolean(settings.singleClickOpen)}
-
-      organizerTileSize={settings.organizerTileSize}
-
-      onUpdateOrganizerTileSize={handleUpdateOrganizerTileSize}
 
       onUpdateCard={(updated) => {
         const source = cards.find((item) => item.id === updated.id);

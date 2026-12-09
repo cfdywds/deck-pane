@@ -137,33 +137,6 @@ impl Default for PrivacySettingsData {
     }
 }
 
-/// 桌面快捷整理磁贴尺寸配置（分别控制磁贴流与方格墙的基准宽度像素）
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct OrganizerTileSizeData {
-    pub flow: u32,
-    pub grid: u32,
-}
-
-impl Default for OrganizerTileSizeData {
-    fn default() -> Self {
-        Self {
-            flow: 176,
-            grid: 108,
-        }
-    }
-}
-
-impl OrganizerTileSizeData {
-    /// 限制磁贴流与方格墙尺寸在合法像素区间内
-    pub fn clamped(self) -> Self {
-        Self {
-            flow: self.flow.clamp(120, 240),
-            grid: self.grid.clamp(76, 160),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
@@ -178,8 +151,6 @@ pub struct DockSettingsData {
     pub single_click_open: bool,
     /// 卡片全局透明度系数（0.35 ~ 1）
     pub card_opacity: f64,
-    /// 桌面快捷整理「磁贴流」与「方格墙」尺寸配置
-    pub organizer_tile_size: OrganizerTileSizeData,
     pub custom_data_dir: Option<String>,
     pub orb_position: OrbPositionData,
     pub hotkeys: HotkeyConfig,
@@ -199,7 +170,6 @@ impl Default for DockSettingsData {
             autostart: false,
             single_click_open: false,
             card_opacity: 0.66,
-            organizer_tile_size: OrganizerTileSizeData::default(),
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             hotkeys: HotkeyConfig::default(),
@@ -2843,7 +2813,6 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
         serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))?;
     // 透明度与磁贴尺寸做边界归一，防止手改配置文件后写入非法系数
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
-    settings.organizer_tile_size = settings.organizer_tile_size.clamped();
     Ok(settings)
 }
 
@@ -3511,7 +3480,6 @@ pub fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
-    settings.organizer_tile_size = settings.organizer_tile_size.clone().clamped();
     let prev_settings = load_settings_from_paths(&state.paths).unwrap_or_default();
     save_settings_to_paths(&state.paths, &settings)?;
     write_bootstrap_custom_dir(&state.bootstrap_file, settings.custom_data_dir.as_deref())?;
@@ -4102,63 +4070,22 @@ mod tests {
         assert_eq!(default_settings.dock_edge, DockEdge::Right);
         assert_eq!(default_settings.hotkeys.toggle_drawer, "Alt+\\");
         assert!(!default_settings.single_click_open);
-        assert_eq!(
-            default_settings.organizer_tile_size,
-            OrganizerTileSizeData {
-                flow: 176,
-                grid: 108,
-            }
-        );
 
         let mut updated = default_settings;
         updated.dock_edge = DockEdge::Left;
         updated.theme_id = "soft-mica".to_string();
         updated.single_click_open = true;
-        updated.organizer_tile_size = OrganizerTileSizeData {
-            flow: 224,
-            grid: 140,
-        };
         save_settings_to_paths(&paths, &updated).unwrap();
 
         let reloaded = load_settings_from_paths(&paths).unwrap();
         assert_eq!(reloaded.dock_edge, DockEdge::Left);
         assert_eq!(reloaded.theme_id, "soft-mica");
         assert!(reloaded.single_click_open);
-        assert_eq!(
-            reloaded.organizer_tile_size,
-            OrganizerTileSizeData {
-                flow: 224,
-                grid: 140,
-            }
-        );
 
-        // 越界尺寸加载时应自动夹取至安全范围
-        let mut clamped_candidate = reloaded;
-        clamped_candidate.organizer_tile_size = OrganizerTileSizeData {
-            flow: 40,
-            grid: 999,
-        };
-        save_settings_to_paths(&paths, &clamped_candidate).unwrap();
-        let clamped_reloaded = load_settings_from_paths(&paths).unwrap();
-        assert_eq!(
-            clamped_reloaded.organizer_tile_size,
-            OrganizerTileSizeData {
-                flow: 120,
-                grid: 160,
-            }
-        );
-
-        // 旧版 settings.json 缺省字段时，反序列化应默认回退新默认尺寸与双击打开
+        // 旧版 settings.json 缺省字段时，反序列化应默认回退双击打开
         let legacy_json = r#"{"themeId":"light-frosted","dockEdge":"right"}"#;
         let legacy_parsed: DockSettingsData = serde_json::from_str(legacy_json).unwrap();
         assert!(!legacy_parsed.single_click_open);
-        assert_eq!(
-            legacy_parsed.organizer_tile_size,
-            OrganizerTileSizeData {
-                flow: 176,
-                grid: 108,
-            }
-        );
 
         fs::remove_dir_all(&root).ok();
     }

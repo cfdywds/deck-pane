@@ -9,12 +9,13 @@ import {
   resolveFlowTileMetrics,
 } from "../shared/metroTileStyle";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
-import type { CardInstance, OrganizerTileSize } from "../shared/types";
+import type { CardInstance } from "../shared/types";
 import type { CardItem } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { NATIVE_FILE_DROP_EVENT } from "../shared/useNativeFileDrop";
 import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { CardShell } from "./CardShell";
+import { CardTileSizeMenu } from "./TileSizeEditor";
 import { EntryRow } from "./EntryRow";
 import { MetroTileIcon } from "./MetroTileIcon";
 
@@ -22,7 +23,6 @@ interface Props {
   card: CardInstance;
   layoutLocked: boolean;
   singleClickOpen?: boolean;
-  organizerTileSize?: OrganizerTileSize;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -38,7 +38,6 @@ export function FolderMirrorCard({
   card,
   layoutLocked,
   singleClickOpen = false,
-  organizerTileSize,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -108,17 +107,23 @@ export function FolderMirrorCard({
       onUpdateLayout={onUpdateLayout}
       onDeleteCard={onDeleteCard}
       extraHeaderActions={
-        <button
-          type="button"
-          title="修改绑定目录"
-          onClick={(e) => {
-            e.stopPropagation();
-            setEditingPath((prev) => !prev);
-          }}
-          className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-        >
-          ✎
-        </button>
+        <>
+          <CardTileSizeMenu
+            value={card.tileSize}
+            onChange={(tileSize) => onUpdateCard({ ...card, tileSize })}
+          />
+          <button
+            type="button"
+            title="修改绑定目录"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingPath((prev) => !prev);
+            }}
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+          >
+            ✎
+          </button>
+        </>
       }
     >
       <div className="space-y-2.5">
@@ -229,7 +234,7 @@ export function FolderMirrorCard({
         {card.items.length > 0 && (
           <div
             style={{
-              gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(organizerTileSize).flow).minWidth}px, 100%), 1fr))`,
+              gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(card.tileSize).flow).minWidth}px, 100%), 1fr))`,
             }}
             className="grid gap-1.5"
           >

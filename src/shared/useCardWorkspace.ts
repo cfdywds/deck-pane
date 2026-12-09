@@ -33,8 +33,7 @@ import { resolveAvailableThemes } from "./themeEngine";
 import { resolveThemeDefaultOpacity } from "./themeEngine";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
 import { privacyLockAll } from "./ipc";
-import { clampOrganizerTileSize } from "./metroTileStyle";
-import type { CardInstance, OrganizerTileSize } from "./types";
+import type { CardInstance } from "./types";
 import type { DesktopRect } from "./types";
 import type { DockSettings } from "./types";
 import type { LayoutHistoryEntry } from "./types";
@@ -990,32 +989,6 @@ export function useCardWorkspace({
     });
   }, [availableThemes]);
 
-  const handleUpdateOrganizerTileSize = useCallback(
-    (nextSize: OrganizerTileSize) => {
-      const clamped = clampOrganizerTileSize(nextSize);
-      setSettings((prev) => {
-        const next: DockSettings = {
-          ...prev,
-          organizerTileSize: clamped,
-        };
-        pendingSettingsSaveRef.current = next;
-        if (settingsSaveTimerRef.current !== null) {
-          window.clearTimeout(settingsSaveTimerRef.current);
-        }
-        settingsSaveTimerRef.current = window.setTimeout(() => {
-          settingsSaveTimerRef.current = null;
-          const target = pendingSettingsSaveRef.current;
-          pendingSettingsSaveRef.current = null;
-          if (target) {
-            void saveSettings(target);
-          }
-        }, 160);
-        return next;
-      });
-    },
-    [],
-  );
-
   return {
     cards,
     viewportError,
@@ -1041,7 +1014,6 @@ export function useCardWorkspace({
     handleApplyRecommendedLayout,
     handleCreateCard,
     handleCycleTheme,
-    handleUpdateOrganizerTileSize,
     refreshWorkspace,
   };
 }

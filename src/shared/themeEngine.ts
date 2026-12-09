@@ -1,7 +1,6 @@
 // 主题引擎：CSS 安全净化、--td-* 样式变量注入、内置主题兜底与插件主题合并
 import type { LoadedPlugin } from "./ipc";
 import type { LoadedTheme } from "./ipc";
-import { DEFAULT_ORGANIZER_TILE_SIZE } from "./metroTileStyle";
 import type { DockSettings } from "./types";
 
 /** 内置 3 套高颜主题兜底定义 */
@@ -91,7 +90,6 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   autostart: false,
   singleClickOpen: false,
   cardOpacity: 0.66,
-  organizerTileSize: { ...DEFAULT_ORGANIZER_TILE_SIZE },
   privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
   orbPosition: {
     xPct: 0.94,

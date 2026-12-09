@@ -3,18 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { LayoutGrid, Rows3 } from "lucide-react";
 import {
-  DEFAULT_ORGANIZER_TILE_SIZE,
   METRO_TONE_RGB,
-  ORGANIZER_FLOW_PRESETS,
-  ORGANIZER_FLOW_SIZE_RANGE,
-  ORGANIZER_GRID_PRESETS,
-  ORGANIZER_GRID_SIZE_RANGE,
   clampOrganizerTileSize,
   resolveFlowTileMetrics,
   resolveGridTileMetrics,
   resolveShortcutTileVisual,
 } from "../shared/metroTileStyle";
 import { MetroTileIcon } from "./MetroTileIcon";
+import { CardTileSizeMenu } from "./TileSizeEditor";
 import { getSystemStats } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
 import { listDesktopShortcuts } from "../shared/ipc";
@@ -35,7 +31,7 @@ import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
 import { SchemaForm } from "../shared/schemaForm";
 import { useTodoSources } from "../shared/todoSources";
-import type { CardInstance, OrganizerTileSize } from "../shared/types";
+import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
@@ -93,8 +89,6 @@ interface BuiltinCardProps {
   plugin: LoadedPlugin;
   layoutLocked: boolean;
   singleClickOpen?: boolean;
-  organizerTileSize?: OrganizerTileSize;
-  onUpdateOrganizerTileSize?: (next: OrganizerTileSize) => void;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -125,12 +119,10 @@ const ORGANIZER_GROUP_META: Record<
 function DesktopOrganizerNativeCard({
   card,
   singleClickOpen = false,
-  organizerTileSize,
   onUpdateCard,
 }: {
   card: CardInstance;
   singleClickOpen?: boolean;
-  organizerTileSize?: OrganizerTileSize;
   onUpdateCard: (next: CardInstance) => void;
 }) {
   const cfg = card.pluginConfig ?? {};
@@ -262,7 +254,7 @@ function DesktopOrganizerNativeCard({
   }, [shortcuts, activeKind]);
 
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
-  const resolvedTileSize = clampOrganizerTileSize(organizerTileSize);
+  const resolvedTileSize = clampOrganizerTileSize(card.tileSize);
   const flowMetrics = resolveFlowTileMetrics(resolvedTileSize.flow);
   const gridMetrics = resolveGridTileMetrics(resolvedTileSize.grid);
   const activeMetrics = tileView === "grid" ? gridMetrics : flowMetrics;
@@ -2051,8 +2043,6 @@ export function BuiltinPluginCard({
   plugin,
   layoutLocked,
   singleClickOpen = false,
-  organizerTileSize,
-  onUpdateOrganizerTileSize,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -2089,7 +2079,6 @@ export function BuiltinPluginCard({
           <DesktopOrganizerNativeCard
             card={card}
             singleClickOpen={singleClickOpen}
-            organizerTileSize={organizerTileSize}
             onUpdateCard={onUpdateCard}
           />
         );
@@ -2132,19 +2121,27 @@ export function BuiltinPluginCard({
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
         extraHeaderActions={
-          hasSchema ? (
-            <button
-              type="button"
-              title="插件配置"
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfigOpen(true);
-              }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-            >
-              ⚙
-            </button>
-          ) : null
+          <>
+            {card.pluginTypeId === "desktop-organizer" && (
+              <CardTileSizeMenu
+                value={card.tileSize}
+                onChange={(tileSize) => onUpdateCard({ ...card, tileSize })}
+              />
+            )}
+            {hasSchema ? (
+              <button
+                type="button"
+                title="插件配置"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfigOpen(true);
+                }}
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+              >
+                ⚙
+              </button>
+            ) : null}
+          </>
         }
       >
         <div className="h-full min-h-[120px]">{renderBody()}</div>
@@ -2176,136 +2173,6 @@ export function BuiltinPluginCard({
               value={configDraft}
               onChange={setConfigDraft}
             />
-
-            {card.pluginTypeId === "desktop-organizer" &&
-              onUpdateOrganizerTileSize &&
-              (() => {
-                const currentSize = clampOrganizerTileSize(organizerTileSize);
-                const flowPreview = resolveFlowTileMetrics(currentSize.flow);
-                const gridPreview = resolveGridTileMetrics(currentSize.grid);
-                const isDefault =
-                  currentSize.flow === DEFAULT_ORGANIZER_TILE_SIZE.flow &&
-                  currentSize.grid === DEFAULT_ORGANIZER_TILE_SIZE.grid;
-                return (
-                  <div className="rounded-xl border td-border-soft td-surface-item p-2.5 space-y-2.5 text-[11px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[var(--td-text-primary)]">
-                        磁贴尺寸（即时同步设置）
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isDefault}
-                        data-testid="organizer-card-tile-size-reset"
-                        onClick={() =>
-                          onUpdateOrganizerTileSize({
-                            ...DEFAULT_ORGANIZER_TILE_SIZE,
-                          })
-                        }
-                        className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-hover text-[10px] disabled:opacity-45"
-                      >
-                        恢复默认
-                      </button>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--td-text-muted)]">
-                          磁贴流（横向）
-                        </span>
-                        <span className="font-mono text-[10px] text-[var(--td-text-primary)]">
-                          {flowPreview.minWidth} × {flowPreview.height} px
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        aria-label="磁贴流大小"
-                        data-testid="organizer-card-flow-slider"
-                        min={ORGANIZER_FLOW_SIZE_RANGE.min}
-                        max={ORGANIZER_FLOW_SIZE_RANGE.max}
-                        step={ORGANIZER_FLOW_SIZE_RANGE.step}
-                        value={currentSize.flow}
-                        onChange={(e) =>
-                          onUpdateOrganizerTileSize({
-                            ...currentSize,
-                            flow: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-[var(--td-accent)]"
-                      />
-                      <div className="flex items-center gap-1">
-                        {ORGANIZER_FLOW_PRESETS.map((preset) => (
-                          <button
-                            key={preset.value}
-                            type="button"
-                            onClick={() =>
-                              onUpdateOrganizerTileSize({
-                                ...currentSize,
-                                flow: preset.value,
-                              })
-                            }
-                            className={`flex-1 py-0.5 rounded-md border td-border-soft text-[10px] ${
-                              currentSize.flow === preset.value
-                                ? "bg-[var(--td-accent)] text-white"
-                                : "td-surface-hover text-[var(--td-text-primary)]"
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--td-text-muted)]">
-                          方格墙（矩阵）
-                        </span>
-                        <span className="font-mono text-[10px] text-[var(--td-text-primary)]">
-                          {gridPreview.minWidth} × {gridPreview.height} px
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        aria-label="方格墙大小"
-                        data-testid="organizer-card-grid-slider"
-                        min={ORGANIZER_GRID_SIZE_RANGE.min}
-                        max={ORGANIZER_GRID_SIZE_RANGE.max}
-                        step={ORGANIZER_GRID_SIZE_RANGE.step}
-                        value={currentSize.grid}
-                        onChange={(e) =>
-                          onUpdateOrganizerTileSize({
-                            ...currentSize,
-                            grid: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-[var(--td-accent)]"
-                      />
-                      <div className="flex items-center gap-1">
-                        {ORGANIZER_GRID_PRESETS.map((preset) => (
-                          <button
-                            key={preset.value}
-                            type="button"
-                            onClick={() =>
-                              onUpdateOrganizerTileSize({
-                                ...currentSize,
-                                grid: preset.value,
-                              })
-                            }
-                            className={`flex-1 py-0.5 rounded-md border td-border-soft text-[10px] ${
-                              currentSize.grid === preset.value
-                                ? "bg-[var(--td-accent)] text-white"
-                                : "td-surface-hover text-[var(--td-text-primary)]"
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"

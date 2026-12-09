@@ -8,7 +8,7 @@ import {
   clampOrganizerTileSize,
   resolveFlowTileMetrics,
 } from "../shared/metroTileStyle";
-import type { CardInstance, OrganizerTileSize } from "../shared/types";
+import type { CardInstance } from "../shared/types";
 import type { CardItem } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { NATIVE_DRAG_HOVER_EVENT } from "../shared/useNativeFileDrop";
@@ -17,13 +17,13 @@ import type { NativeDragHoverDetail } from "../shared/useNativeFileDrop";
 import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { AddEntryPopover } from "./AddEntryPopover";
 import { CardShell } from "./CardShell";
+import { CardTileSizeMenu } from "./TileSizeEditor";
 import { EntryRow } from "./EntryRow";
 
 interface Props {
   card: CardInstance;
   layoutLocked: boolean;
   singleClickOpen?: boolean;
-  organizerTileSize?: OrganizerTileSize;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
@@ -50,7 +50,6 @@ export function ContainerCard({
   card,
   layoutLocked,
   singleClickOpen = false,
-  organizerTileSize,
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
@@ -277,6 +276,12 @@ export function ContainerCard({
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
         onOpenAddEntry={() => setAddModalOpen(true)}
+        extraHeaderActions={
+          <CardTileSizeMenu
+            value={card.tileSize}
+            onChange={(tileSize) => onUpdateCard({ ...card, tileSize })}
+          />
+        }
       >
         <div
           onDragOver={(e) => {
@@ -306,7 +311,7 @@ export function ContainerCard({
           ) : (
             <div
               style={{
-                gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(organizerTileSize).flow).minWidth}px, 100%), 1fr))`,
+                gridTemplateColumns: `repeat(auto-fill, minmax(min(${resolveFlowTileMetrics(clampOrganizerTileSize(card.tileSize).flow).minWidth}px, 100%), 1fr))`,
               }}
               className="grid gap-1.5"
             >
