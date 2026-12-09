@@ -1,6 +1,6 @@
 // Windows Phone Metro 磁贴样式映射、密度切换与快捷整理渲染测试
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CardContent } from "../components/CardContent";
 import type { LoadedPlugin } from "../shared/ipc";
@@ -412,9 +412,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(cardFlowSlider.closest(".td-modal-surface")).not.toBeNull();
     expect(cardFlowSlider.value).toBe("208");
     fireEvent.change(cardFlowSlider, { target: { value: "224" } });
-    expect(onUpdateCard).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("保存"));
-    expect(onUpdateCard).toHaveBeenCalled();
+    await waitFor(() => expect(onUpdateCard).toHaveBeenCalled());
     const patched = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
     expect(patched.tileSize).toEqual({ flow: 224, grid: 136 });
   });
@@ -547,7 +545,122 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(gridEl.style.gridTemplateColumns).toContain("minmax(min(144px, 100%), 1fr)");
   });
 
-  it("容器卡通过卡片设置弹窗调整磁贴尺寸并统一保存", async () => {
+  it("容器卡支持磁贴流/方格墙切换，条目尺寸随卡片 tileSize 缩放", () => {
+    const onUpdateCard = vi.fn();
+    const containerCard: CardInstance = {
+      id: "card-container-view",
+      kind: "container",
+      title: "常用入口",
+      items: [
+        {
+          id: "entry-1",
+          type: "url",
+          title: "内网导航",
+          url: "https://example.com",
+          createdAt: "2026-12-08T00:00:00Z",
+          updatedAt: "2026-12-08T00:00:00Z",
+        },
+      ],
+      hidden: false,
+      pinnedInDrawer: false,
+      desktopLayout: { page: 0, xPct: 0.5, yPct: 0.1, width: 320, height: 240 },
+      drawerOrder: 3,
+    };
+
+    const { rerender } = render(
+      <CardContent
+        card={containerCard}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const flowTile = screen.getByText("内网导航").closest(
+      "[data-metro-view]",
+    ) as HTMLElement;
+    expect(flowTile).toHaveAttribute("data-metro-view", "flow");
+    expect(flowTile.style.height).toBe("58px");
+
+    fireEvent.click(screen.getByTestId("tile-view-toggle"));
+    expect(onUpdateCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginConfig: expect.objectContaining({ tileView: "grid" }),
+      }),
+    );
+
+    rerender(
+      <CardContent
+        card={{
+          ...containerCard,
+          pluginConfig: { tileView: "grid" },
+          tileSize: { flow: 216, grid: 108 },
+        }}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const gridTile = screen.getByText("内网导航").closest(
+      "[data-metro-view]",
+    ) as HTMLElement;
+    expect(gridTile).toHaveAttribute("data-metro-view", "grid");
+    expect(gridTile.style.height).toBe("98px");
+  });
+
+  it("容器卡新增条目入口位于视图切换左侧，点击打开添加面板", () => {
+    const containerCard: CardInstance = {
+      id: "card-container-add",
+      kind: "container",
+      title: "常用入口",
+      items: [],
+      hidden: false,
+      pinnedInDrawer: false,
+      desktopLayout: { page: 0, xPct: 0.5, yPct: 0.1, width: 320, height: 240 },
+      drawerOrder: 4,
+    };
+
+    render(
+      <CardContent
+        card={containerCard}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const addButton = screen.getByTestId("container-add-entry");
+    const toggle = screen.getByTestId("tile-view-toggle");
+    // 两个按钮同处一行，且添加条目排在切换按钮左侧
+    expect(addButton.parentElement).toBe(toggle.parentElement);
+    expect(
+      addButton.compareDocumentPosition(toggle) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // 标题栏不再出现添加按钮，入口只保留在条目区
+    expect(screen.queryByTitle("添加条目")).toBeNull();
+
+    fireEvent.click(addButton);
+    expect(screen.getByTestId("add-entry-backdrop")).toBeInTheDocument();
+  });
+
+  it("容器卡通过卡片设置弹窗调整磁贴尺寸并即时写回", async () => {
     const onUpdateCard = vi.fn();
     const containerCard: CardInstance = {
       id: "card-container-settings",
@@ -579,11 +692,10 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       "tile-flow-slider",
     )) as HTMLInputElement;
     expect(flowSlider.value).toBe("176");
+    expect(screen.getByTestId("tile-size-preview-flow")).toBeInTheDocument();
+    expect(screen.getByTestId("tile-size-preview-grid")).toBeInTheDocument();
     fireEvent.change(flowSlider, { target: { value: "200" } });
-    expect(onUpdateCard).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByText("保存"));
-    expect(onUpdateCard).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onUpdateCard).toHaveBeenCalledTimes(1));
     const patched = onUpdateCard.mock.calls[0][0] as CardInstance;
     expect(patched.tileSize).toEqual({ flow: 200, grid: 108 });
   });
