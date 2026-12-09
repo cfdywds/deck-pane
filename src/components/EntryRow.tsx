@@ -1,17 +1,26 @@
 // 卡片内部异构条目 Metro 宽磁贴渲染组件（工具、文件夹、文件、网页、随笔、保险箱引用）
 import type { CSSProperties, MouseEvent } from "react";
-import { resolveCardItemTileVisual } from "../shared/metroTileStyle";
+import {
+  clampOrganizerTileSize,
+  resolveCardItemTileVisual,
+  resolveFlowTileMetrics,
+  resolveGridTileMetrics,
+} from "../shared/metroTileStyle";
 import {
   openDeckContextMenu,
   resolveCardItemLocalPath,
 } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
-import type { CardItem } from "../shared/types";
+import type { CardItem, OrganizerTileSize } from "../shared/types";
 import { MetroTileIcon } from "./MetroTileIcon";
 
 interface Props {
   item: CardItem;
   singleClickOpen?: boolean;
+  /** 卡片磁贴视图：磁贴流（宽条目）/ 方格墙（方形磁贴） */
+  tileView?: "flow" | "grid";
+  /** 卡片级磁贴尺寸，控制条目高度与图标字号缩放 */
+  tileSize?: OrganizerTileSize;
   onLaunch: (item: CardItem) => void;
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
@@ -25,6 +34,8 @@ interface Props {
 export function EntryRow({
   item,
   singleClickOpen = false,
+  tileView = "flow",
+  tileSize,
   onLaunch,
   onOpenTerminal,
   onCopyVault,
@@ -171,13 +182,65 @@ export function EntryRow({
         ? "单击打开"
         : "双击打开";
 
+  const resolvedSize = clampOrganizerTileSize(tileSize);
+  const flowMetrics = resolveFlowTileMetrics(resolvedSize.flow);
+  const gridMetrics = resolveGridTileMetrics(resolvedSize.grid);
+  const isGrid = tileView === "grid";
+
+  const actions = (
+    <>
+      {item.type === "folder" && item.targetPath && (
+        <button
+          type="button"
+          title="在终端打开"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenTerminal(item.targetPath ?? "");
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="px-1.5 py-0.5 rounded-lg td-surface-hover hover:td-backdrop text-[10px] font-mono text-[var(--td-text-primary)]"
+        >
+          &gt;_
+        </button>
+      )}
+
+      {onRemove && (
+        <button
+          type="button"
+          title="移除条目"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove(item.id);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="px-1.5 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-[10px] text-rose-700"
+        >
+          ×
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div
       tabIndex={0}
       title={actionTitle}
       data-selectable-tile="true"
       data-metro-tone={visual.tone}
-      style={{ "--tile-rgb": visual.rgb } as CSSProperties}
+      data-metro-view={tileView}
+      data-metro-size={String(isGrid ? gridMetrics.minWidth : flowMetrics.minWidth)}
+      style={
+        {
+          "--tile-rgb": visual.rgb,
+          height: `${isGrid ? gridMetrics.height : flowMetrics.height}px`,
+          padding: isGrid
+            ? `${gridMetrics.pad}px`
+            : `${flowMetrics.padY}px ${flowMetrics.padX}px`,
+          gap: isGrid ? undefined : `${flowMetrics.innerGap}px`,
+        } as CSSProperties
+      }
       onClick={(e) => {
         selectTileElement(e.currentTarget);
         if (singleClickOpen) {
@@ -192,63 +255,86 @@ export function EntryRow({
         }
       }}
       onContextMenu={handleContextMenu}
-      className="group td-metro-entry flex items-center justify-between gap-1.5 px-2 py-1.5 cursor-pointer select-none min-w-0"
+      className={`group td-metro-entry relative cursor-pointer select-none min-w-0 ${
+        isGrid
+          ? "flex flex-col justify-between"
+          : "flex items-center justify-between gap-1.5"
+      }`}
     >
-      <div className="flex items-center gap-2 min-w-0 flex-1">
-        <span
-          className={`w-7 h-7 td-metro-entry-icon ${iconShapeClass} flex items-center justify-center shrink-0`}
-        >
-          <MetroTileIcon kind={visual.iconKind} size={15} />
-        </span>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[11.5px] font-semibold leading-tight truncate text-[var(--td-text-primary)]">
-              {item.title}
+      {isGrid ? (
+        <>
+          <div className="flex items-start justify-between gap-1 w-full min-w-0">
+            <span
+              style={{
+                width: `${gridMetrics.iconBox}px`,
+                height: `${gridMetrics.iconBox}px`,
+              }}
+              className={`td-metro-entry-icon ${iconShapeClass} flex items-center justify-center shrink-0`}
+            >
+              <MetroTileIcon kind={visual.iconKind} size={gridMetrics.iconGlyph} />
             </span>
-            <span className="px-1.5 py-[1px] text-[9px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge">
+            <span
+              style={{ fontSize: `${gridMetrics.badgeSize}px` }}
+              className="px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
+            >
               {visual.badge}
             </span>
           </div>
-          <div className="text-[10px] leading-tight truncate text-[var(--td-text-muted)] mt-0.5">
-            {detailText}
+          <span
+            style={{ fontSize: `${gridMetrics.titleSize}px` }}
+            className="font-semibold leading-[1.2] line-clamp-2 break-words w-full text-[var(--td-text-primary)]"
+          >
+            {item.title}
+          </span>
+          <div className="absolute right-1 bottom-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            {actions}
           </div>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1 shrink-0">
-        {item.type === "folder" && item.targetPath && (
-          <button
-            type="button"
-            title="在终端打开"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenTerminal(item.targetPath ?? "");
-            }}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            className="opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 rounded-lg td-surface-hover hover:td-backdrop text-[10px] font-mono text-[var(--td-text-primary)]"
+        </>
+      ) : (
+        <>
+          <div
+            className="flex items-center min-w-0 flex-1"
+            style={{ gap: `${flowMetrics.innerGap}px` }}
           >
-            &gt;_
-          </button>
-        )}
+            <span
+              style={{
+                width: `${flowMetrics.iconBox}px`,
+                height: `${flowMetrics.iconBox}px`,
+              }}
+              className={`td-metro-entry-icon ${iconShapeClass} flex items-center justify-center shrink-0`}
+            >
+              <MetroTileIcon kind={visual.iconKind} size={flowMetrics.iconGlyph} />
+            </span>
 
-        {onRemove && (
-          <button
-            type="button"
-            title="移除条目"
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove(item.id);
-            }}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            className="opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-[10px] text-rose-700"
-          >
-            ×
-          </button>
-        )}
-      </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  style={{ fontSize: `${flowMetrics.titleSize}px` }}
+                  className="font-semibold leading-tight truncate text-[var(--td-text-primary)]"
+                >
+                  {item.title}
+                </span>
+                <span
+                  style={{ fontSize: `${flowMetrics.badgeSize}px` }}
+                  className="px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
+                >
+                  {visual.badge}
+                </span>
+              </div>
+              <div
+                style={{ fontSize: `${flowMetrics.metaSize}px` }}
+                className="leading-tight truncate text-[var(--td-text-muted)] mt-0.5"
+              >
+                {detailText}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+            {actions}
+          </div>
+        </>
+      )}
     </div>
   );
 }
