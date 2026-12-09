@@ -1,5 +1,4 @@
-// 卡片级磁贴尺寸编辑器：滑杆 + 预设 + 恢复默认，附带标题栏弹出入口
-import { useEffect, useRef, useState } from "react";
+// 卡片级磁贴尺寸编辑器：滑杆 + 预设 + 恢复默认，供卡片设置弹窗复用
 import type { OrganizerTileSize } from "../shared/types";
 import {
   DEFAULT_ORGANIZER_TILE_SIZE,
@@ -127,69 +126,6 @@ export function TileSizeEditor({ value, onChange }: TileSizeEditorProps) {
         testId="tile-grid"
         onChange={(next) => onChange({ ...size, grid: next })}
       />
-    </div>
-  );
-}
-
-interface CardTileSizeMenuProps {
-  value?: OrganizerTileSize;
-  onChange: (next: OrganizerTileSize) => void;
-}
-
-/**
- * 卡片标题栏的「磁贴外观」入口：按钮 + 浮层，浮层里是尺寸编辑器
- */
-export function CardTileSizeMenu({ value, onChange }: CardTileSizeMenuProps) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleOutsideMouseDown = (evt: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(evt.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (evt: KeyboardEvent) => {
-      if (evt.key === "Escape") {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideMouseDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideMouseDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
-
-  return (
-    <div ref={rootRef} className="relative">
-      <button
-        type="button"
-        title="磁贴外观"
-        aria-label="磁贴外观"
-        data-testid="card-tile-size-toggle"
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((prev) => !prev);
-        }}
-        className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-      >
-        ▦
-      </button>
-
-      {open && (
-        <div
-          data-hit-region="modal"
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-7 z-50 w-64 rounded-xl border td-border-soft td-modal-surface shadow-xl p-3 text-[var(--td-text-primary)]"
-        >
-          <TileSizeEditor value={value} onChange={onChange} />
-        </div>
-      )}
     </div>
   );
 }
