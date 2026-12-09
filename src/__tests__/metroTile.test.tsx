@@ -404,14 +404,16 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(gridTileCustom).toHaveAttribute("data-metro-size", "136");
     expect(gridTileCustom.style.height).toBe("123px");
 
-    fireEvent.click(screen.getByTitle("磁贴外观"));
+    fireEvent.click(screen.getByTitle("卡片设置"));
     const cardFlowSlider = (await screen.findByTestId(
       "tile-flow-slider",
     )) as HTMLInputElement;
-    // 弹层必须挂载 td-modal-surface，确保通透主题下依然清晰可读
+    // 设置弹窗必须挂载 td-modal-surface，确保通透主题下依然清晰可读
     expect(cardFlowSlider.closest(".td-modal-surface")).not.toBeNull();
     expect(cardFlowSlider.value).toBe("208");
     fireEvent.change(cardFlowSlider, { target: { value: "224" } });
+    expect(onUpdateCard).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("保存"));
     expect(onUpdateCard).toHaveBeenCalled();
     const patched = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
     expect(patched.tileSize).toEqual({ flow: 224, grid: 136 });
@@ -543,5 +545,46 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       />,
     );
     expect(gridEl.style.gridTemplateColumns).toContain("minmax(min(144px, 100%), 1fr)");
+  });
+
+  it("容器卡通过卡片设置弹窗调整磁贴尺寸并统一保存", async () => {
+    const onUpdateCard = vi.fn();
+    const containerCard: CardInstance = {
+      id: "card-container-settings",
+      kind: "container",
+      title: "常用入口",
+      items: [],
+      hidden: false,
+      pinnedInDrawer: false,
+      desktopLayout: { page: 0, xPct: 0.5, yPct: 0.1, width: 320, height: 240 },
+      drawerOrder: 2,
+    };
+
+    render(
+      <CardContent
+        card={containerCard}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle("卡片设置"));
+    const flowSlider = (await screen.findByTestId(
+      "tile-flow-slider",
+    )) as HTMLInputElement;
+    expect(flowSlider.value).toBe("176");
+    fireEvent.change(flowSlider, { target: { value: "200" } });
+    expect(onUpdateCard).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("保存"));
+    expect(onUpdateCard).toHaveBeenCalledTimes(1);
+    const patched = onUpdateCard.mock.calls[0][0] as CardInstance;
+    expect(patched.tileSize).toEqual({ flow: 200, grid: 108 });
   });
 });
