@@ -17,7 +17,7 @@ import type { NativeDragHoverDetail } from "../shared/useNativeFileDrop";
 import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { AddEntryPopover } from "./AddEntryPopover";
 import { CardShell } from "./CardShell";
-import { CardTileSizeMenu } from "./TileSizeEditor";
+import { CardSettingsModal } from "./CardSettingsModal";
 import { EntryRow } from "./EntryRow";
 
 interface Props {
@@ -59,6 +59,7 @@ export function ContainerCard({
   onDeleteCard,
 }: Props) {
   const [addOpen, setAddOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const cardRef = useRef(card);
@@ -277,10 +278,18 @@ export function ContainerCard({
         onDeleteCard={onDeleteCard}
         onOpenAddEntry={() => setAddModalOpen(true)}
         extraHeaderActions={
-          <CardTileSizeMenu
-            value={card.tileSize}
-            onChange={(tileSize) => onUpdateCard({ ...card, tileSize })}
-          />
+          <button
+            type="button"
+            title="卡片设置"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSettingsOpen(true);
+              onModalOpenChange?.(true);
+            }}
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+          >
+            ⚙
+          </button>
         }
       >
         <div
@@ -341,6 +350,18 @@ export function ContainerCard({
         onAddItem={(newItem) => appendItems([newItem])}
         onClose={() => setAddModalOpen(false)}
       />
+
+      {settingsOpen && (
+        <CardSettingsModal
+          card={card}
+          withTileSize
+          onClose={() => {
+            setSettingsOpen(false);
+            onModalOpenChange?.(false);
+          }}
+          onSave={(patch) => onUpdateCard({ ...card, ...patch })}
+        />
+      )}
     </>
   );
 }

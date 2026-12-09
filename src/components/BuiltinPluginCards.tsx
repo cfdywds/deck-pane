@@ -10,7 +10,7 @@ import {
   resolveShortcutTileVisual,
 } from "../shared/metroTileStyle";
 import { MetroTileIcon } from "./MetroTileIcon";
-import { CardTileSizeMenu } from "./TileSizeEditor";
+import { CardSettingsModal } from "./CardSettingsModal";
 import { getSystemStats } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
 import { listDesktopShortcuts } from "../shared/ipc";
@@ -29,7 +29,6 @@ import type { DesktopShortcut } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
-import { SchemaForm } from "../shared/schemaForm";
 import { useTodoSources } from "../shared/todoSources";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
@@ -2036,7 +2035,7 @@ function PomodoroTimerNativeCard({
 }
 
 /**
- * 官方内置插件原生 React 外壳组件（含 CardShell、SchemaForm ⚙ 配置弹窗）
+ * 官方内置插件原生 React 外壳组件（含 CardShell 与统一设置弹窗）
  */
 export function BuiltinPluginCard({
   card,
@@ -2053,9 +2052,6 @@ export function BuiltinPluginCard({
   onDeleteCard,
 }: BuiltinCardProps) {
   const [configOpen, setConfigOpen] = useState(false);
-  const [configDraft, setConfigDraft] = useState<Record<string, unknown>>(
-    card.pluginConfig ?? {},
-  );
 
   const cardType = plugin.manifest.contributes.cardTypes?.find(
     (ct) => ct.typeId === card.pluginTypeId,
@@ -2063,10 +2059,9 @@ export function BuiltinPluginCard({
   const hasSchema = Boolean(
     cardType?.configSchema && Object.keys(cardType.configSchema).length > 0,
   );
-
-  useEffect(() => {
-    setConfigDraft(card.pluginConfig ?? {});
-  }, [card.pluginConfig]);
+  // 磁贴类卡片即使没有 configSchema，也要提供设置入口来调磁贴尺寸
+  const supportsTileSize = card.pluginTypeId === "desktop-organizer";
+  const hasSettings = hasSchema || supportsTileSize;
 
   useEffect(() => {
     onModalOpenChange?.(configOpen);
@@ -2121,82 +2116,32 @@ export function BuiltinPluginCard({
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
         extraHeaderActions={
-          <>
-            {card.pluginTypeId === "desktop-organizer" && (
-              <CardTileSizeMenu
-                value={card.tileSize}
-                onChange={(tileSize) => onUpdateCard({ ...card, tileSize })}
-              />
-            )}
-            {hasSchema ? (
-              <button
-                type="button"
-                title="插件配置"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfigOpen(true);
-                }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-              >
-                ⚙
-              </button>
-            ) : null}
-          </>
+          hasSettings ? (
+            <button
+              type="button"
+              title="卡片设置"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfigOpen(true);
+              }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+            >
+              ⚙
+            </button>
+          ) : null
         }
       >
         <div className="h-full min-h-[120px]">{renderBody()}</div>
       </CardShell>
 
-      {configOpen && cardType?.configSchema && (
-        <div
-          data-hit-region="modal"
-          onClick={() => setConfigOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-80 rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{card.title} · 配置</h3>
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs"
-              >
-                ×
-              </button>
-            </div>
-
-            <SchemaForm
-              schema={cardType.configSchema}
-              value={configDraft}
-              onChange={setConfigDraft}
-            />
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                className="px-3 py-1.5 rounded-lg td-surface-hover text-xs"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateCard({
-                    ...card,
-                    pluginConfig: configDraft,
-                  });
-                  setConfigOpen(false);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-xs font-medium"
-              >
-                保存配置
-              </button>
-            </div>
-          </div>
-        </div>
+      {configOpen && hasSettings && (
+        <CardSettingsModal
+          card={card}
+          schema={hasSchema ? cardType?.configSchema : undefined}
+          withTileSize={supportsTileSize}
+          onClose={() => setConfigOpen(false)}
+          onSave={(patch) => onUpdateCard({ ...card, ...patch })}
+        />
       )}
     </>
   );

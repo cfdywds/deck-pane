@@ -15,7 +15,7 @@ import type { DesktopRect } from "../shared/types";
 import { NATIVE_FILE_DROP_EVENT } from "../shared/useNativeFileDrop";
 import type { NativeFileDropDetail } from "../shared/useNativeFileDrop";
 import { CardShell } from "./CardShell";
-import { CardTileSizeMenu } from "./TileSizeEditor";
+import { CardSettingsModal } from "./CardSettingsModal";
 import { EntryRow } from "./EntryRow";
 import { MetroTileIcon } from "./MetroTileIcon";
 
@@ -46,6 +46,7 @@ export function FolderMirrorCard({
   onDeleteCard,
 }: Props) {
   const [editingPath, setEditingPath] = useState(!card.mirrorFolderPath);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [pathDraft, setPathDraft] = useState(card.mirrorFolderPath ?? "");
   const cardRef = useRef(card);
   cardRef.current = card;
@@ -97,6 +98,7 @@ export function FolderMirrorCard({
   };
 
   return (
+    <>
     <CardShell
       card={card}
       layoutLocked={layoutLocked}
@@ -108,10 +110,6 @@ export function FolderMirrorCard({
       onDeleteCard={onDeleteCard}
       extraHeaderActions={
         <>
-          <CardTileSizeMenu
-            value={card.tileSize}
-            onChange={(tileSize) => onUpdateCard({ ...card, tileSize })}
-          />
           <button
             type="button"
             title="修改绑定目录"
@@ -122,6 +120,17 @@ export function FolderMirrorCard({
             className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
             ✎
+          </button>
+          <button
+            type="button"
+            title="卡片设置"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSettingsOpen(true);
+            }}
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+          >
+            ⚙
           </button>
         </>
       }
@@ -252,5 +261,15 @@ export function FolderMirrorCard({
         )}
       </div>
     </CardShell>
+
+      {settingsOpen && (
+        <CardSettingsModal
+          card={card}
+          withTileSize
+          onClose={() => setSettingsOpen(false)}
+          onSave={(patch) => onUpdateCard({ ...card, ...patch })}
+        />
+      )}
+    </>
   );
 }
