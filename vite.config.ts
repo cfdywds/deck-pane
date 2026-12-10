@@ -17,6 +17,7 @@ export default defineConfig({
         desktop: resolve(__dirname, "index.html"),
         drawer: resolve(__dirname, "drawer.html"),
         settings: resolve(__dirname, "settings.html"),
+        capsule: resolve(__dirname, "capsule.html"),
       },
     },
   },
