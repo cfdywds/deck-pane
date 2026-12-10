@@ -236,3 +236,112 @@ describe("待办卡提醒", () => {
     });
   });
 });
+
+describe("待办卡四项改造", () => {
+  function renderTodo(todos: unknown[], onUpdateCard = vi.fn()) {
+    render(
+      <BuiltinPluginCard
+        card={card(todos)}
+        plugin={plugin}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    return onUpdateCard;
+  }
+
+  it("默认只显示未完成，切「全部」时已完成灰化追加在尾部", () => {
+    renderTodo([
+      {
+        id: "done-1",
+        text: "已完成的旧事",
+        priority: "medium",
+        done: true,
+        completedAt: "2026-12-08T02:00:00.000Z",
+      },
+      { id: "active-1", text: "还没做的事", priority: "medium", done: false },
+    ]);
+
+    expect(screen.queryByText("已完成的旧事")).toBeNull();
+    expect(screen.getByText("还没做的事")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("todo-filter-all"));
+    const texts = screen
+      .getAllByText(/已完成的旧事|还没做的事/)
+      .map((node) => node.textContent);
+    expect(texts).toEqual(["还没做的事", "已完成的旧事"]);
+    expect(screen.getByText("已完成的旧事").className).toContain("line-through");
+  });
+
+  it("勾选一次性条目写入 completedAt，取消勾选时清空", () => {
+    const onUpdateCard = renderTodo([
+      { id: "a", text: "交材料", priority: "medium", done: false },
+    ]);
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    const done = onUpdateCard.mock.calls[0][0].pluginConfig.todos[0];
+    expect(done.done).toBe(true);
+    expect(typeof done.completedAt).toBe("string");
+    expect(Number.isNaN(Date.parse(done.completedAt))).toBe(false);
+
+    cleanup();
+    const onUpdateCardAgain = renderTodo([
+      {
+        id: "a",
+        text: "交材料",
+        priority: "medium",
+        done: true,
+        completedAt: "2026-12-08T02:00:00.000Z",
+      },
+    ]);
+    fireEvent.click(screen.getByTestId("todo-filter-all"));
+    fireEvent.click(screen.getByRole("checkbox"));
+    const undone = onUpdateCardAgain.mock.calls[0][0].pluginConfig.todos[0];
+    expect(undone.done).toBe(false);
+    expect(undone.completedAt).toBeUndefined();
+  });
+
+  it("新建条目追加到数组末尾而不是插到最前", () => {
+    const onUpdateCard = renderTodo([
+      { id: "a", text: "已有条目", priority: "medium", done: false },
+    ]);
+
+    fireEvent.change(screen.getByPlaceholderText("输入待办后按 Enter 添加..."), {
+      target: { value: "新加的条目" },
+    });
+    fireEvent.keyDown(screen.getByPlaceholderText("输入待办后按 Enter 添加..."), {
+      key: "Enter",
+    });
+
+    const todos = onUpdateCard.mock.calls[0][0].pluginConfig.todos;
+    expect(todos).toHaveLength(2);
+    expect(todos[0].id).toBe("a");
+    expect(todos[1].text).toBe("新加的条目");
+  });
+
+  it("周期 Tab 不再有 checkbox，行首是「完成本次」且完成只标今天", async () => {
+    const onUpdateCard = renderTodo([
+      {
+        id: "r1",
+        text: "打卡",
+        priority: "medium",
+        done: false,
+        kind: "recurring",
+        recurrence: { mode: "cron", cron: "0 9 * * *", time: "09:00", human: "每天 09:00" },
+      },
+    ]);
+
+    fireEvent.click(screen.getByTestId("todo-tab-recurring"));
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const doneButton = screen.getByTestId("reminder-action-done");
+    expect(doneButton.getAttribute("aria-label")).toContain("完成本次");
+
+    fireEvent.click(doneButton);
+    await waitFor(() => expect(onUpdateCard).toHaveBeenCalled());
+    const next = onUpdateCard.mock.calls[0][0].pluginConfig.todos[0];
+    expect(next.lastDoneDate).toBeTruthy();
+    expect(next.done).toBe(false);
+  });
+});

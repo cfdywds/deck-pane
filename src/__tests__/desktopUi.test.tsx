@@ -51,8 +51,14 @@ const ipcMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../shared/ipc", () => ({
+  listenReminderActed: async () => () => {},
+  listenRemindersUpdated: async () => () => {},
+  reminderDeleteBySource: async () => {},
+  reminderQuery: async () => [],
+  capsuleShow: async () => {},
   isTauriRuntime: () => false,
   listenReminderDue: async () => () => {},
+  listenCardReveal: async () => () => {},
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
   loadLayoutHistory: ipcMocks.loadLayoutHistory,
@@ -1299,6 +1305,8 @@ describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", (
     const builtinTodoDoneCard: CardInstance = {
       ...pluginCard,
       pluginConfig: {
+        // 默认筛选是「未完成」，这条例行要看到已完成样式必须切到「全部」
+        defaultFilter: "all",
         todos: [{ id: "done-1", text: "xxx", priority: "medium", done: true }],
       },
     };

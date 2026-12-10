@@ -37,8 +37,14 @@ const ipcMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../shared/ipc", () => ({
+  listenReminderActed: async () => () => {},
+  listenRemindersUpdated: async () => () => {},
+  reminderDeleteBySource: async () => {},
+  reminderQuery: async () => [],
+  capsuleShow: async () => {},
   isTauriRuntime: () => false,
   listenReminderDue: async () => () => {},
+  listenCardReveal: async () => () => {},
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
   loadLayoutHistory: ipcMocks.loadLayoutHistory,

@@ -49,11 +49,18 @@ const ipcMocks = vi.hoisted(() => ({
   listenLayoutHistoryUpdated: vi.fn(),
   listenSettingsNavigateTab: vi.fn(),
   listenEvent: vi.fn(),
+  reminderCreateTest: vi.fn(async () => "rem-test"),
 }));
 
 vi.mock("../shared/ipc", () => ({
+  listenReminderActed: async () => () => {},
+  listenRemindersUpdated: async () => () => {},
+  reminderDeleteBySource: async () => {},
+  reminderQuery: async () => [],
+  capsuleShow: async () => {},
   isTauriRuntime: () => false,
   listenReminderDue: async () => () => {},
+  listenCardReveal: async () => () => {},
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
   loadLayoutHistory: ipcMocks.loadLayoutHistory,
@@ -87,6 +94,7 @@ vi.mock("../shared/ipc", () => ({
   listenLayoutHistoryUpdated: ipcMocks.listenLayoutHistoryUpdated,
   listenSettingsNavigateTab: ipcMocks.listenSettingsNavigateTab,
   listenEvent: ipcMocks.listenEvent,
+  reminderCreateTest: ipcMocks.reminderCreateTest,
 }));
 
 const baseSettings: DockSettings = {
@@ -111,6 +119,7 @@ const baseSettings: DockSettings = {
     globalSearch: "Ctrl+Alt+F",
   },
   enabledPlugins: ["plugin.demo"],
+    reminders: { migratedAt: null, defaultDelivery: "auto", quietHours: null },
 };
 
 const sampleCards: CardInstance[] = [
@@ -737,4 +746,30 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(screen.queryByTestId("flow-tile-size-slider")).toBeNull();
     expect(screen.queryByTestId("grid-tile-size-slider")).toBeNull();
   });
+  it("提醒页签可切换通道并立即保存", async () => {
+    render(<SettingsApp />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "提醒" }));
+    expect(await screen.findByText("提醒通道")).toBeInTheDocument();
+    expect(screen.getByText("勿扰时段")).toBeInTheDocument();
+    expect(screen.getByTestId("reminder-send-test")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("reminder-channel-system"));
+
+    await waitFor(() => expect(ipcMocks.saveSettings).toHaveBeenCalled());
+
+    // 胶囊常驻开关：勾选后立即保存 capsulePinned = true
+    const pinnedSwitch = screen.getByTestId("reminder-capsule-pinned");
+    expect(pinnedSwitch).not.toBeChecked();
+    ipcMocks.saveSettings.mockClear();
+    fireEvent.click(pinnedSwitch);
+    await waitFor(() => expect(ipcMocks.saveSettings).toHaveBeenCalled());
+    const savedSettings = ipcMocks.saveSettings.mock.calls.at(-1)?.[0] as {
+      reminders?: { capsulePinned?: boolean };
+    };
+    expect(savedSettings.reminders?.capsulePinned).toBe(true);
+    const saved = ipcMocks.saveSettings.mock.calls.at(-1)?.[0] as DockSettings;
+    expect(saved.reminders?.defaultDelivery).toBe("system");
+  });
+
 });
