@@ -95,7 +95,10 @@ pub struct DataPaths {
     pub notes_dir: PathBuf,
     pub vault_file: PathBuf,
     pub db_file: PathBuf,
+    /// 内置插件目录（随应用安装，只读；覆盖安装会被重写）
     pub plugins_dir: PathBuf,
+    /// 用户插件目录（数据根下，可写；市场安装、更新的插件落在这里）
+    pub user_plugins_dir: PathBuf,
     pub cache_dir: PathBuf,
 }
 
@@ -123,6 +126,7 @@ impl DataPaths {
             vault_file: root.join("vault").join("secrets.enc"),
             db_file,
             plugins_dir: exe_dir.join("plugins"),
+            user_plugins_dir: root.join("plugins"),
             cache_dir: root.join("cache"),
             config_dir,
             root,
@@ -138,6 +142,7 @@ impl DataPaths {
             &self.snapshots_dir,
             &self.notes_dir,
             vault_parent,
+            &self.user_plugins_dir,
             &self.cache_dir,
         ];
 
@@ -189,12 +194,14 @@ mod tests {
         );
         assert_eq!(resolved.db_file, custom_root.join(DB_FILE_NAME));
         assert_eq!(resolved.plugins_dir, exe_dir.join("plugins"));
+        assert_eq!(resolved.user_plugins_dir, custom_root.join("plugins"));
         assert_eq!(resolved.cache_dir, custom_root.join("cache"));
 
         resolved.ensure_dirs().unwrap();
         assert!(resolved.snapshots_dir.exists());
         assert!(resolved.notes_dir.exists());
         assert!(resolved.vault_file.parent().unwrap().exists());
+        assert!(resolved.user_plugins_dir.exists());
         assert!(resolved.cache_dir.exists());
 
         fs::remove_dir_all(&root).ok();

@@ -210,17 +210,16 @@ fn load_plugin_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Vec<Loade
     themes
 }
 
-/// 扫描插件根目录，跳过不合法清单并加载所有合规插件
-pub fn scan_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
-    if !plugins_dir.exists() || !plugins_dir.is_dir() {
-        return Vec::new();
+/// 扫描单个插件目录（不递归），把合法插件追加到 out
+fn scan_one_dir(dir: &Path, out: &mut Vec<LoadedPlugin>) {
+    if !dir.exists() || !dir.is_dir() {
+        return;
     }
 
-    let Ok(entries) = fs::read_dir(plugins_dir) else {
-        return Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
 
-    let mut plugins = Vec::new();
     for entry in entries.flatten() {
         let plugin_dir = entry.path();
         if !plugin_dir.is_dir() {
@@ -241,13 +240,37 @@ pub fn scan_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
         };
 
         let themes = load_plugin_themes(&plugin_dir, &manifest);
-        plugins.push(LoadedPlugin {
+        out.push(LoadedPlugin {
             manifest,
             plugin_dir: plugin_dir.to_string_lossy().into_owned(),
             themes,
         });
     }
+}
 
+/// 扫描插件根目录，跳过不合法清单并加载所有合规插件
+pub fn scan_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
+    let mut plugins = Vec::new();
+    scan_one_dir(plugins_dir, &mut plugins);
+    plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+    plugins
+}
+
+/// 按优先级扫描多个插件目录：**靠后的目录覆盖靠前的同名插件 id**。
+///
+/// 典型用法是 `[内置目录（程序目录，只读）, 用户目录（数据目录，可写）]`，
+/// 这样市场安装/更新的插件放在用户目录，既不会被覆盖安装抹掉，也能顶替同 id 的内置插件。
+pub fn scan_plugin_dirs(dirs: &[PathBuf]) -> Vec<LoadedPlugin> {
+    let mut by_id: HashMap<String, LoadedPlugin> = HashMap::new();
+    for dir in dirs {
+        let mut found = Vec::new();
+        scan_one_dir(dir, &mut found);
+        for plugin in found {
+            by_id.insert(plugin.manifest.id.clone(), plugin);
+        }
+    }
+
+    let mut plugins: Vec<LoadedPlugin> = by_id.into_values().collect();
     plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     plugins
 }
@@ -268,6 +291,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("deckpane_plugin_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn user_dir_overrides_builtin_plugin_with_same_id() {
+        let root = create_temp_dir("multi_dir");
+        let builtin = root.join("builtin");
+        let user = root.join("user");
+
+        for (base, name) in [(&builtin, "内置版"), (&user, "用户版")] {
+            let dir = base.join("demo.theme");
+            fs::create_dir_all(&dir).unwrap();
+            let manifest = format!(
+                r#"{{"apiVersion":"1.0","id":"demo.theme","name":"{name}","version":"1.0.0","permissions":[],"contributes":{{"themes":[]}}}}"#
+            );
+            fs::write(dir.join("manifest.json"), manifest).unwrap();
+        }
+
+        // 用户目录在后 → 覆盖同 id 的内置插件
+        let loaded = scan_plugin_dirs(&[builtin.clone(), user.clone()]);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].manifest.name, "用户版");
+        assert!(loaded[0].plugin_dir.contains("user"));
+
+        // 顺序反过来时内置版生效，证明规则是「后者覆盖前者」而不是「用户目录优先」
+        let reversed = scan_plugin_dirs(&[user, builtin]);
+        assert_eq!(reversed.len(), 1);
+        assert_eq!(reversed[0].manifest.name, "内置版");
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

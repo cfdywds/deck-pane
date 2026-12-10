@@ -19,7 +19,7 @@ use crate::mail::smtp_client::SmtpCredential;
 use crate::mail::smtp_client::SmtpTarget;
 use crate::mail::MailCredentials;
 use crate::plugins::loader::read_plugin_entry_from_plugins;
-use crate::plugins::loader::scan_plugins;
+use crate::plugins::loader::scan_plugin_dirs;
 use crate::plugins::loader::LoadedPlugin;
 use crate::storage::atomic_json::atomic_write_with_snapshots;
 use crate::storage::clipboard_db::ClipboardDb;
@@ -2844,7 +2844,10 @@ pub fn reload_plugins_state(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<Vec<LoadedPlugin>, String> {
-    let scanned = scan_plugins(&state.paths.plugins_dir);
+    let scanned = scan_plugin_dirs(&[
+        state.paths.plugins_dir.clone(),
+        state.paths.user_plugins_dir.clone(),
+    ]);
     let mut guard = state
         .plugins
         .lock()

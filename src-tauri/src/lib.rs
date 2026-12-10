@@ -9,7 +9,7 @@ pub mod win32;
 use crate::commands::AppState;
 use crate::commands::DockSettingsData;
 use crate::commands::VaultSession;
-use crate::plugins::loader::scan_plugins;
+use crate::plugins::loader::scan_plugin_dirs;
 use crate::storage::clipboard_db::ClipboardDb;
 use crate::storage::mail_db::MailDb;
 use crate::storage::notes::NotesStore;
@@ -476,7 +476,8 @@ pub fn run() {
             let clipboard = ClipboardDb::open(&paths.db_file)?;
             let mail_db = MailDb::open(&paths.db_file)?;
             let vault_session = VaultSession::open(&paths.vault_file, None);
-            let loaded_plugins = scan_plugins(&paths.plugins_dir);
+            let loaded_plugins =
+                scan_plugin_dirs(&[paths.plugins_dir.clone(), paths.user_plugins_dir.clone()]);
             let hit_tracker = HitRegionTracker::default();
 
             // 打开提醒存储；调度器每 30 秒查表，不再依赖内存计划表
