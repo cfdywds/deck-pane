@@ -33,6 +33,8 @@ import { resolveAvailableThemes } from "./themeEngine";
 import { resolveThemeDefaultOpacity } from "./themeEngine";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
 import { privacyLockAll } from "./ipc";
+import { listenReminderActed, reminderDeleteBySource } from "./ipc";
+import { applyReminderActed } from "./reminderWriteBack";
 import type { CardInstance } from "./types";
 import type { DesktopRect } from "./types";
 import type { DockSettings } from "./types";
@@ -276,6 +278,9 @@ export interface LayoutNoticeState {
 /**
  * 封装双态画布共享的卡片增删改、随笔速记呼出、主题合并注入、布局记录与事件同步状态
  */
+/** 新建后默认隐藏的卡片类型（提醒卡由胶囊呈现，桌面不占位） */
+const REMINDER_HIDDEN_TYPES = new Set<string>(["reminder-board"]);
+
 export function useCardWorkspace({
   initialCards,
   initialSettings,
@@ -704,6 +709,10 @@ export function useCardWorkspace({
 
   const handleDeleteCard = useCallback(
     (cardId: string) => {
+      // 删卡即归档该卡产出的全部提醒，避免留下孤儿提醒（EXTENSION-GUIDE 的约定）
+      void reminderDeleteBySource(cardId).catch(() => {
+        // 提醒服务不可用时不影响删卡
+      });
       const prev = cardsRef.current;
       const next = removeCardWithoutReflow(prev, cardId);
       cardsRef.current = next;
@@ -713,6 +722,26 @@ export function useCardWorkspace({
     },
     [commitHistorySnapshot],
   );
+
+  /**
+   * 胶囊点「完成 / 跳过」后，把结果回写到来源待办卡（宿主层统一订阅，
+   * 避免桌面态与抽屉态各挂一个待办卡导致重复回写）。
+   */
+  useEffect(() => {
+    const unlisten = listenReminderActed((payload) => {
+      // 纯函数算好新卡片；null 表示非待办来源或状态已一致，不写盘
+      const next = applyReminderActed(cardsRef.current, payload);
+      if (!next) {
+        return;
+      }
+      cardsRef.current = next;
+      setCards(next);
+      void saveCards(next);
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [saveCards]);
 
   // 恢复已隐藏卡片的显示状态并持久化
   const handleRestoreCard = useCallback(
@@ -926,7 +955,8 @@ export function useCardWorkspace({
         pluginTypeId: draft.pluginTypeId,
         pluginConfig: draft.pluginConfig,
         items: [],
-        hidden: false,
+        // 提醒卡默认隐藏：桌面只看胶囊，管理入口在胶囊齿轮与设置窗
+        hidden: REMINDER_HIDDEN_TYPES.has(draft.pluginTypeId ?? ""),
         hiddenInDrawer: draft.pluginTypeId === "desktop-organizer",
         pinnedInDrawer: false,
         desktopLayout: slot,

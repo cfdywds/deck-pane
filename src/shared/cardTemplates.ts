@@ -94,15 +94,21 @@ export function isDuplicateUniqueCard(
  * 载入时归一可保证旧 `cards.json` 无需手工改数据。
  */
 export function normalizeLegacyCards(cards: CardInstance[]): CardInstance[] {
-  return cards.map((card) =>
-    card.kind === "mail"
-      ? {
-          ...card,
-          kind: "plugin" as CardKind,
-          pluginTypeId: card.pluginTypeId ?? "mail",
-        }
-      : card,
-  );
+  return cards.map((card) => {
+    const migrated =
+      card.kind === "mail"
+        ? {
+            ...card,
+            kind: "plugin" as CardKind,
+            pluginTypeId: card.pluginTypeId ?? "mail",
+          }
+        : card;
+    // 提醒板由胶囊/设置窗承载，桌面上不该占位：老版本建出来的卡要补上 hidden
+    if (migrated.pluginTypeId === "reminder-board" && !migrated.hidden) {
+      return { ...migrated, hidden: true };
+    }
+    return migrated;
+  });
 }
 
 /** 历史卡片依赖的插件：用于补全 `settings.enabledPlugins` */

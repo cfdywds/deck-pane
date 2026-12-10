@@ -23,7 +23,7 @@ import {
 
   isTauriRuntime,
 
-  listenReminderDue,
+  listenCardReveal,
 
   openSettingsWindow,
 
@@ -1084,47 +1084,26 @@ export function DesktopApp() {
 
 
 
-  // 提醒到点：应用内可见兜底（Toast 失败或被系统静音时仍能看到）
 
-  const [reminderFlash, setReminderFlash] = useState<{ title: string } | null>(null);
 
+  // 胶囊里点「打开来源」：置顶并翻页到来源卡
   useEffect(() => {
-
-    const unlisten = listenReminderDue((payload) => {
-
-      setReminderFlash({ title: payload.title });
-
-      const target = cards.find((c) => c.id === payload.cardId);
-
-      if (target) {
-
-        // 置顶并翻到该卡所在页，否则提醒了也看不见
-
-        bringToFront(target.id);
-
-        const centerX = target.desktopLayout.xPct * window.innerWidth + target.desktopLayout.width / 2;
-
-        const targetPage = Math.floor(Math.max(0, centerX - paneLeftPx) / Math.max(1, pageWidthPx));
-
-        if (targetPage > 0) {
-
-          setPage(targetPage);
-
-        }
-
+    const unlisten = listenCardReveal(({ cardId }) => {
+      const target = cards.find((c) => c.id === cardId);
+      if (!target) {
+        return;
       }
-
-      window.setTimeout(() => setReminderFlash(null), 8000);
-
+      bringToFront(target.id);
+      const centerX = target.desktopLayout.xPct * window.innerWidth + target.desktopLayout.width / 2;
+      const targetPage = Math.floor(Math.max(0, centerX - paneLeftPx) / Math.max(1, pageWidthPx));
+      if (targetPage > 0) {
+        setPage(targetPage);
+      }
     });
-
     return () => {
-
       void unlisten.then((fn) => fn());
-
     };
-
-  }, []);
+  }, [cards, paneLeftPx, pageWidthPx, bringToFront]);
 
 
 
@@ -1284,31 +1263,7 @@ export function DesktopApp() {
 
 
 
-      {reminderFlash && (
 
-        <div
-
-          data-testid="reminder-flash"
-
-          data-hit-region="modal"
-
-          onClick={() => setReminderFlash(null)}
-
-          style={{ borderColor: "var(--td-accent)", color: "var(--td-text-primary)" }}
-
-          className="fixed top-16 left-1/2 -translate-x-1/2 z-[79] flex items-center gap-2 px-3.5 py-2 rounded-2xl border td-modal-surface shadow-xl text-xs cursor-pointer"
-
-        >
-
-          <span aria-hidden>⏰</span>
-
-          <span className="font-medium">{reminderFlash.title}</span>
-
-          <span className="text-[var(--td-text-muted)]">到时间了</span>
-
-        </div>
-
-      )}
 
 
 
@@ -1582,5 +1537,3 @@ export function DesktopApp() {
   );
 
 }
-
-

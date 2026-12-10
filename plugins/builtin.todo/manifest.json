@@ -24,13 +24,63 @@
               { "label": "中优先级", "value": "medium" },
               { "label": "低优先级", "value": "low" }
             ]
+          },
+          "defaultTab": {
+            "type": "select",
+            "title": "默认 Tab",
+            "default": "once",
+            "options": [
+              { "label": "待办", "value": "once" },
+              { "label": "周期", "value": "recurring" },
+              { "label": "日历", "value": "calendar" }
+            ]
+          },
+          "defaultFilter": {
+            "type": "select",
+            "title": "默认筛选",
+            "default": "active",
+            "options": [
+              { "label": "未完成", "value": "active" },
+              { "label": "全部", "value": "all" }
+            ]
+          },
+          "defaultReminderLead": {
+            "type": "select",
+            "title": "默认提醒提前量",
+            "default": "none",
+            "options": [
+              { "label": "不提前", "value": "none" },
+              { "label": "提前 0 分钟", "value": "0" },
+              { "label": "提前 5 分钟", "value": "5" },
+              { "label": "提前 10 分钟", "value": "10" },
+              { "label": "提前 30 分钟", "value": "30" }
+            ]
+          },
+          "weekStartsOn": {
+            "type": "select",
+            "title": "周起始日",
+            "default": "monday",
+            "options": [
+              { "label": "周一", "value": "monday" },
+              { "label": "周日", "value": "sunday" }
+            ]
+          },
+          "reminderDelivery": {
+            "type": "select",
+            "title": "提醒通道",
+            "default": "auto",
+            "options": [
+              { "label": "自动", "value": "auto" },
+              { "label": "胶囊", "value": "capsule" },
+              { "label": "系统通知", "value": "system" }
+            ]
           }
         }
       },
       {
         "typeId": "reminder-board",
-        "title": "提醒",
-        "description": "按今天 / 明天 / 未来 7 天聚合待办与周期提醒",
+        "title": "提醒 · 管理",
+        "description": "查看全部提醒规则：来源、下次触发、暂停与删除；到点提醒由胶囊或系统通知呈现",
         "entry": "",
         "rendering": "native",
         "unique": true,

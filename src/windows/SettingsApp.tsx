@@ -10,6 +10,7 @@ import { listenEvent } from "../shared/ipc";
 import { listenLayoutHistoryUpdated } from "../shared/ipc";
 import { listenPluginsUpdated } from "../shared/ipc";
 import { listenSettingsNavigateTab } from "../shared/ipc";
+import { reminderCreateTest } from "../shared/ipc";
 import { listenSettingsUpdated } from "../shared/ipc";
 import { loadCards } from "../shared/ipc";
 import { loadLayoutHistory } from "../shared/ipc";
@@ -47,6 +48,7 @@ type SettingsTabId =
   | "themes"
   | "plugins"
   | "data"
+  | "reminders"
   | "privacy";
 
 type HotkeyField = keyof HotkeyConfig;
@@ -59,6 +61,7 @@ interface SettingsAppProps {
 
 const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: "general", label: "通用与双态" },
+  { id: "reminders", label: "提醒" },
   { id: "edge", label: "边缘与热区" },
   { id: "hotkeys", label: "全局快捷键" },
   { id: "themes", label: "主题与外观" },
@@ -176,7 +179,8 @@ function isValidSettingsTab(value: string | null | undefined): value is Settings
     value === "themes" ||
     value === "plugins" ||
     value === "data" ||
-    value === "privacy"
+    value === "privacy" ||
+    value === "reminders"
   );
 }
 
@@ -220,6 +224,7 @@ export function SettingsApp({
     initialSettings?.customDataDir ?? "",
   );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [reminderTestNotice, setReminderTestNotice] = useState<string | null>(null);
   const [reloadingPlugins, setReloadingPlugins] = useState(false);
 
   const settingsRef = useRef<DockSettings>(settings);
@@ -771,6 +776,285 @@ export function SettingsApp({
           </section>
         )}
 
+        {activeTab === "reminders" && (
+          <>
+            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold">提醒通道</h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  到点提醒走哪条路；卡片自己的设置优先级更高，这里是全局默认
+                </p>
+              </div>
+              <div className="space-y-2">
+                {[
+                  {
+                    value: "auto" as const,
+                    label: "自动",
+                    desc: "能用胶囊就走胶囊；全屏、勿扰或胶囊不可用时退回 Windows 通知中心",
+                    recommended: true,
+                  },
+                  {
+                    value: "capsule" as const,
+                    label: "只走胶囊",
+                    desc: "不弹系统通知；胶囊暂时不可用时记成未读，恢复后显示",
+                    recommended: false,
+                  },
+                  {
+                    value: "system" as const,
+                    label: "只走系统通知",
+                    desc: "完全不弹胶囊，所有提醒进通知中心",
+                    recommended: false,
+                  },
+                ].map((option) => {
+                  const active =
+                    (settings.reminders?.defaultDelivery ?? "auto") === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-testid={`reminder-channel-${option.value}`}
+                      onClick={() =>
+                        void updateAndSaveSettings({
+                          ...settings,
+                          reminders: {
+                            ...(settings.reminders ?? {}),
+                            defaultDelivery: option.value,
+                          },
+                        })
+                      }
+                      className={`w-full text-left flex items-start gap-2.5 rounded-xl border px-3 py-2.5 ${
+                        active
+                          ? "border-blue-600 bg-blue-600/[0.04]"
+                          : "border-slate-200 hover:border-blue-500/45"
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border ${
+                          active ? "border-[4px] border-blue-600" : "border-slate-400"
+                        }`}
+                      />
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5 font-semibold">
+                          {option.label}
+                          {option.recommended && (
+                            <span className="rounded-full bg-blue-600/10 px-1.5 py-0.5 text-[9px] font-semibold text-blue-600">
+                              推荐
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-0.5 block text-[11px] text-slate-500">
+                          {option.desc}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold">勿扰时段</h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    时段内的提醒只进通知中心；结束后胶囊会带着未读角标回来
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  className="td-switch"
+                  data-testid="reminder-quiet-toggle"
+                  checked={settings.reminders?.quietHours?.enabled ?? false}
+                  onChange={(e) =>
+                    void updateAndSaveSettings({
+                      ...settings,
+                      reminders: {
+                        ...(settings.reminders ?? {}),
+                        quietHours: {
+                          enabled: e.target.checked,
+                          start: settings.reminders?.quietHours?.start ?? "22:00",
+                          end: settings.reminders?.quietHours?.end ?? "07:00",
+                        },
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+                <div>
+                  <div className="font-medium">时段</div>
+                  <div className="text-[11px] text-slate-500">支持跨零点，例如 22:00 — 07:00</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="time"
+                    className="rounded-lg border border-slate-200 px-2 py-1"
+                    value={settings.reminders?.quietHours?.start ?? "22:00"}
+                    onChange={(e) =>
+                      void updateAndSaveSettings({
+                        ...settings,
+                        reminders: {
+                          ...(settings.reminders ?? {}),
+                          quietHours: {
+                            enabled: settings.reminders?.quietHours?.enabled ?? false,
+                            start: e.target.value,
+                            end: settings.reminders?.quietHours?.end ?? "07:00",
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <span className="text-slate-400">—</span>
+                  <input
+                    type="time"
+                    className="rounded-lg border border-slate-200 px-2 py-1"
+                    value={settings.reminders?.quietHours?.end ?? "07:00"}
+                    onChange={(e) =>
+                      void updateAndSaveSettings({
+                        ...settings,
+                        reminders: {
+                          ...(settings.reminders ?? {}),
+                          quietHours: {
+                            enabled: settings.reminders?.quietHours?.enabled ?? false,
+                            start: settings.reminders?.quietHours?.start ?? "22:00",
+                            end: e.target.value,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold">新建提醒的默认值</h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  卡片里没有单独设置时用它；已有提醒不会被改写
+                </p>
+              </div>
+              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+                <div>
+                  <div className="font-medium">默认提前量</div>
+                  <div className="text-[11px] text-slate-500">在设定的时间点之前多少分钟提醒</div>
+                </div>
+                <select
+                  className="rounded-lg border border-slate-200 px-2 py-1"
+                  data-testid="reminder-lead"
+                  value={String(settings.reminders?.defaultLeadMinutes ?? 0)}
+                  onChange={(e) =>
+                    void updateAndSaveSettings({
+                      ...settings,
+                      reminders: {
+                        ...(settings.reminders ?? {}),
+                        defaultLeadMinutes: Number(e.target.value),
+                      },
+                    })
+                  }
+                >
+                  <option value="0">不提前</option>
+                  <option value="5">提前 5 分钟</option>
+                  <option value="10">提前 10 分钟</option>
+                  <option value="30">提前 30 分钟</option>
+                </select>
+              </div>
+            </section>
+
+            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold">胶囊</h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    屏幕顶部居中的那条提醒，不抢焦点、不占任务栏
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  className="td-switch"
+                  data-testid="reminder-capsule-toggle"
+                  checked={settings.reminders?.capsuleEnabled ?? true}
+                  onChange={(e) =>
+                    void updateAndSaveSettings({
+                      ...settings,
+                      reminders: {
+                        ...(settings.reminders ?? {}),
+                        capsuleEnabled: e.target.checked,
+                      },
+                    })
+                  }
+                />
+              </div>
+                <label className="mt-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">胶囊常驻显示</div>
+                    <div className="text-[11px] text-slate-500">
+                      开启后胶囊一直挂在屏幕顶部；没有待提醒时保持折叠态，显示「没有待提醒」
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="reminder-capsule-pinned"
+                    checked={settings.reminders?.capsulePinned ?? false}
+                    onChange={(event) =>
+                      void updateAndSaveSettings({
+                        ...settings,
+                        reminders: {
+                          ...(settings.reminders ?? {}),
+                          capsulePinned: event.target.checked,
+                        },
+                      })
+                    }
+                    className="td-switch"
+                  />
+                </label>
+              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+                <div>
+                  <div className="font-medium">隐藏 5 分钟后自动回收</div>
+                  <div className="text-[11px] text-slate-500">
+                    下次到点重新创建；常驻会一直占着屏幕顶部一条，所以不做成开关
+                  </div>
+                </div>
+                <span className="rounded-full bg-blue-600/10 px-2 py-0.5 text-[9px] font-semibold text-blue-600">
+                  固定行为
+                </span>
+              </div>
+            </section>
+
+            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold">验证一下</h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  生成一条 15 秒后的提醒，用来确认从数据到弹出的整条链路是通的
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  data-testid="reminder-send-test"
+                  onClick={() => {
+                    setReminderTestNotice("已发送，15 秒后到点");
+                    void reminderCreateTest()
+                      .then(() => setReminderTestNotice("已发送，15 秒后到点，留意屏幕顶部"))
+                      .catch((err: unknown) =>
+                        setReminderTestNotice(
+                          err instanceof Error ? err.message : "发送测试提醒失败",
+                        ),
+                      );
+                  }}
+                  className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white"
+                  style={{ background: "var(--td-accent)" }}
+                >
+                  发送测试提醒
+                </button>
+                <span className="text-[11px] text-slate-500">
+                  {reminderTestNotice ?? "测试提醒不会进入待办，也不会被统计"}
+                </span>
+              </div>
+            </section>
+          </>
+        )}
+
         {activeTab === "edge" && (
           <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-5">
             <div>
@@ -900,6 +1184,7 @@ export function SettingsApp({
                   className="w-full rounded-xl px-3 py-2 border border-slate-200 bg-slate-50 font-mono"
                 />
               </label>
+
 
               <label className="block space-y-1.5">
                 <span className="font-medium text-slate-700">

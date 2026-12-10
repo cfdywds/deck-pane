@@ -24,19 +24,35 @@ import { setDesktopIconsHidden } from "../shared/ipc";
 import { syncSystemClipboard } from "../shared/ipc";
 import { toggleClipboardPin } from "../shared/ipc";
 import { writeSystemClipboard } from "../shared/ipc";
+import { reminderAct } from "../shared/ipc";
+import { reminderDeleteBySource } from "../shared/ipc";
+import { reminderPreview } from "../shared/ipc";
+import { reminderPut } from "../shared/ipc";
+import { reminderQuery } from "../shared/ipc";
+import { capsuleShow } from "../shared/ipc";
+import { listenRemindersUpdated } from "../shared/ipc";
+import { loadSettings } from "../shared/ipc";
+import { openSettingsWindow } from "../shared/ipc";
+import { sortTodos } from "../shared/todoSort";
 import type { ClipboardEntry } from "../shared/ipc";
+import type { ReminderView } from "../shared/ipc";
 import type { DesktopShortcut } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
-import { useTodoSources } from "../shared/todoSources";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
 import type { Recurrence } from "../shared/reminderTypes";
-import { ThemeSelect } from "./ThemeSelect";
-import { RecurrenceEditor, ReminderTimeField } from "./TodoCardParts";
+import {
+  formatRemindLabel,
+  RecurrenceEditor,
+  ReminderTimeField,
+} from "./TodoCardParts";
+import { ReminderActions } from "./ReminderActions";
+import { ReminderManagerPanel } from "./ReminderManagerPanel";
+import TodoCalendar from "./TodoCalendar";
 
 const BUILTIN_NATIVE_TYPES = new Set<string>([
   "desktop-organizer",
@@ -590,6 +606,9 @@ const TODO_PRIORITIES: Array<"high" | "medium" | "low"> = [
   "medium",
   "low",
 ];
+
+/** 待办卡顶层筛选：只有「未完成 / 全部」两个（「全部」= 已完成灰化追加在尾部） */
+type TodoFilter = "active" | "all";
 const TODO_PRIORITY_DOT: Record<"high" | "medium" | "low", string> = {
   high: "bg-red-500",
   medium: "bg-amber-500",
@@ -605,12 +624,6 @@ const TODO_PRIORITY_RGB: Record<"high" | "medium" | "low", string> = {
   medium: METRO_TONE_RGB.folder,
   low: METRO_TONE_RGB.app,
 };
-const REMINDER_GROUP_RGB: Record<string, string> = {
-  overdue: METRO_TONE_RGB["file-pdf"],
-  today: METRO_TONE_RGB.folder,
-  tomorrow: METRO_TONE_RGB.app,
-  week: METRO_TONE_RGB.app,
-};
 
 /** 本地日期戳 YYYY-MM-DD，用于周期条目的「今天已完成」判断 */
 function todayStamp(): string {
@@ -620,11 +633,6 @@ function todayStamp(): string {
 
 
 /** 本地当天零点的毫秒时间戳 */
-function startOfDay(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-const DAY_MS = 86_400_000;
 
 /**
  * 原生快捷待办清单卡片（与 cards.json 实时双态双向同步）
@@ -646,13 +654,24 @@ function TodoListNativeCard({
       ? (cfg.defaultPriority as TodoEntry["priority"])
       : "medium";
 
-  const [filter, setFilter] = useState<"all" | "active" | "done">("all");
-  const [tab, setTab] = useState<"once" | "recurring">("once");
+  // 卡级设置：默认 Tab 与默认筛选只在挂载时生效（「默认值」语义，不跟随设置实时改）；
+  const defaultTab: "once" | "recurring" | "calendar" =
+    cfg.defaultTab === "recurring"
+      ? "recurring"
+      : cfg.defaultTab === "calendar"
+        ? "calendar"
+        : "once";
+  const defaultFilter: TodoFilter = cfg.defaultFilter === "all" ? "all" : "active";
+
+  const [filter, setFilter] = useState<TodoFilter>(defaultFilter);
+  const [tab, setTab] = useState<"once" | "recurring" | "calendar">(defaultTab);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<{ id: string; recurrence: Recurrence } | null>(null);
   const [draftPriority, setDraftPriority] =
     useState<TodoEntry["priority"]>(defaultPriority);
   const [draftText, setDraftText] = useState("");
+  // 周期条目的「下次触发」由后端按规则算：按条目缓存，供「完成本次」的提示文案用
+  const [nextFire, setNextFire] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setDraftPriority(defaultPriority);
@@ -675,42 +694,291 @@ function TodoListNativeCard({
     return () => window.clearInterval(timer);
   }, []);
   const today = useMemo(() => todayStamp(), [dayTick]);
-  const onceItems = todos.filter((t) => (t.kind ?? "once") === "once");
-  const recurringItems = todos.filter((t) => t.kind === "recurring");
-  const scoped = tab === "once" ? onceItems : recurringItems;
-  // 周期条目没有 done 概念，勾选只写 lastDoneDate == 今天，次日自动复活
-  const isFinished = (todo: TodoEntry) =>
+
+  // 列表顺序统一交给 sortTodos：新建只往数组末尾 push，显示顺序不在写入时插队
+  const { active: activeOnce, done: doneOnce } = useMemo(
+    () => sortTodos(todos),
+    [todos],
+  );
+  const recurringItems = useMemo(
+    () => todos.filter((item) => item.kind === "recurring"),
+    [todos],
+  );
+  // 默认筛选只显示未完成；切到「全部」时说明完成项灰化追加在尾部（不折叠、不分段）
+  const visibleOnce: TodoEntry[] =
+    filter === "all" ? [...activeOnce, ...doneOnce] : activeOnce;
+
+  const pendingCount =
     tab === "recurring"
-      ? todo.lastDoneDate === today
-      : Boolean(todo.done);
-
-  const pendingCount = scoped.filter((t) => !isFinished(t)).length;
-  const visible = scoped.filter((t) => {
-    if (filter === "active") return !isFinished(t);
-    if (filter === "done") return isFinished(t);
-    return true;
-  });
-
-  /** 周期条目勾选只影响当天；一次性条目按 done 翻转 */
-  const toggle = (todo: TodoEntry) => {
-    updateTodos(
-      todos.map((t) => {
-        if (t.id !== todo.id) return t;
-        if (t.kind === "recurring") {
-          return {
-            ...t,
-            lastDoneDate: t.lastDoneDate === today ? undefined : today,
-          };
-        }
-        return { ...t, done: !t.done };
-      }),
-    );
-  };
+      ? recurringItems.filter((item) => item.lastDoneDate !== today).length
+      : activeOnce.length;
 
   const emptyHint =
     tab === "recurring"
       ? "暂无周期提醒，点下方按钮新建"
-      : "暂无待办事项，输入后回车添加";
+      : filter === "all"
+        ? "暂无待办事项，输入后回车添加"
+        : "暂无未完成待办，输入后回车添加";
+
+  /** 一次性条目：done 翻转时同步写 / 清 completedAt（灰化与排序都依赖它） */
+  const toggleOnce = (todo: TodoEntry) => {
+    updateTodos(
+      todos.map((t) => {
+        if (t.id !== todo.id) return t;
+        if (t.done) {
+          return { ...t, done: false, completedAt: undefined };
+        }
+        return { ...t, done: true, completedAt: new Date().toISOString() };
+      }),
+    );
+  };
+
+  /** 一次性条目删除：连带清掉提醒表里的记录，避免删了还弹 */
+  const deleteOnce = (todo: TodoEntry) => {
+    void reminderDeleteBySource(card.id, todo.id).catch(() => {
+      // 提醒表未就绪时忽略：本地条目照删
+    });
+    updateTodos(todos.filter((t) => t.id !== todo.id));
+  };
+
+  /**
+   * 周期条目动作：本地状态先落地，再按 producerEntryId 找到 reminder 行，用它的真实
+   * nextFireAt 作为 occurrenceAt，后端才能把 done / skip 精确落到这一次触发上。
+   */
+  const actRecurring = async (
+    todo: TodoEntry,
+    action: "done" | "skip" | "pause",
+  ) => {
+    try {
+      const rows = await reminderQuery({ producerCardId: card.id });
+      const row = rows.find((item) => item.producerEntryId === todo.id);
+      if (row) {
+        await reminderAct({
+          id: row.id,
+          occurrenceAt: row.nextFireAt ?? new Date().toISOString(),
+          action,
+        });
+      }
+    } catch {
+      // 提醒表未就绪时不打扰用户：本地状态照旧生效
+    }
+    if (action === "pause") {
+      // 暂停落在提醒表的 state=paused，卡片侧不再冗余一个本地字段
+      return;
+    }
+    updateTodos(
+      todos.map((t) => {
+        if (t.id !== todo.id) return t;
+        if (action === "done") {
+          // 完成本次：只标今天完成，明天照常复活，不进「已完成」段
+          return { ...t, lastDoneDate: today };
+        }
+        // 跳过本次：把今天压过去，但不计数（不写 lastDoneDate）
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        tomorrow.setHours(0, 0, 0, 0);
+        return { ...t, snoozedUntil: tomorrow.toISOString() };
+      }),
+    );
+  };
+
+  /** 删除周期条目：连带清理提醒表记录 */
+  const deleteRecurring = (todo: TodoEntry) => {
+    void reminderDeleteBySource(card.id, todo.id).catch(() => {
+      // 同上：提醒表失败不影响本地删除
+    });
+    updateTodos(todos.filter((t) => t.id !== todo.id));
+  };
+
+  // 「下次触发」问后端要：只有规则签名变了才重算，避免每次渲染都打 IPC
+  const recurringKey = recurringItems
+    .map(
+      (item) =>
+        `${item.id}|${item.recurrence?.mode ?? ""}|${item.recurrence?.cron ?? item.recurrence?.everyN?.n ?? ""}|${item.recurrence?.time ?? ""}`,
+    )
+    .join(";");
+  useEffect(() => {
+    const targets = recurringItems.filter((item) => item.recurrence);
+    if (targets.length === 0) {
+      return;
+    }
+    let mounted = true;
+    void Promise.all(
+      targets.map(async (item) => {
+        const iso = await reminderPreview(item.recurrence as Recurrence).catch(
+          () => null,
+        );
+        return [item.id, iso] as const;
+      }),
+    ).then((entries) => {
+      if (!mounted) {
+        return;
+      }
+      const next: Record<string, string> = {};
+      entries.forEach(([id, iso]) => {
+        if (iso) {
+          next[id] = iso;
+        }
+      });
+      setNextFire(next);
+    });
+    return () => {
+      mounted = false;
+    };
+    // 只依赖「规则签名」：todos 数组每次渲染都是新引用
+  }, [recurringKey]);
+
+  // 提醒提前量：卡片级显式设置优先（"none" = 跟随全局），否则用全局 defaultLeadMinutes
+  const cardLeadRaw =
+    typeof cfg.defaultReminderLead === "string" ? cfg.defaultReminderLead : "none";
+  const [globalLeadMinutes, setGlobalLeadMinutes] = useState(0);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const next = await loadSettings();
+        setGlobalLeadMinutes(next.reminders?.defaultLeadMinutes ?? 0);
+      } catch {
+        setGlobalLeadMinutes(0);
+      }
+    })();
+  }, []);
+  const reminderLeadMinutes =
+    cardLeadRaw === "none" ? globalLeadMinutes : Number.parseInt(cardLeadRaw, 10) || 0;
+
+  /** 每条待办「已经写进提醒服务」的签名：没变就不再 put，避免把日历改期冲回旧时间 */
+  const reminderSyncRef = useRef<Map<string, string>>(new Map());
+  const reminderSeededRef = useRef(false);
+  const todosRef = useRef(todos);
+  const updateTodosRef = useRef(updateTodos);
+  useEffect(() => {
+    todosRef.current = todos;
+    updateTodosRef.current = updateTodos;
+  });
+
+  const reminderSignature = todos
+    .map(
+      (t) =>
+        `${t.id}|${t.done ? "1" : "0"}|${t.remindAt ?? ""}|${t.recurrence ? JSON.stringify(t.recurrence) : ""}|${t.text}`,
+    )
+    .join(";");
+
+  /** 提醒服务里应存的触发时刻（已扣掉提前量） */
+  const desiredFireAt = (todo: TodoEntry) =>
+    todo.recurrence
+      ? undefined
+      : todo.remindAt
+        ? new Date(
+            Date.parse(todo.remindAt) - reminderLeadMinutes * 60_000,
+          ).toISOString()
+        : undefined;
+
+  const syncSignature = (todo: TodoEntry) =>
+    `${todo.remindAt ?? ""}|${todo.recurrence ? JSON.stringify(todo.recurrence) : ""}|${reminderLeadMinutes}|${todo.text}`;
+
+  // 把带提醒的条目同步进提醒服务：首次以库里为准（只补缺失），之后只在用户改动该条时 upsert
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      let rows: ReminderView[] = [];
+      try {
+        rows = await reminderQuery({ producerCardId: card.id });
+      } catch {
+        rows = [];
+      }
+      const existing = new Set(rows.map((row) => row.producerEntryId));
+      for (const todo of todos) {
+        if (cancelled) {
+          return;
+        }
+        const hasReminder = Boolean(todo.remindAt ?? todo.recurrence);
+        if (!hasReminder || (todo.done && !todo.recurrence)) {
+          if (existing.has(todo.id)) {
+            await reminderDeleteBySource(card.id, todo.id).catch(() => {});
+            existing.delete(todo.id);
+          }
+          reminderSyncRef.current.set(todo.id, "none");
+          continue;
+        }
+        const signature = syncSignature(todo);
+        if (reminderSeededRef.current && existing.has(todo.id)) {
+          // 用户没改这条 → 保持库里的时间（日历可能已经改过）
+          if (reminderSyncRef.current.get(todo.id) === signature) {
+            continue;
+          }
+        }
+        if (!reminderSeededRef.current && existing.has(todo.id)) {
+          reminderSyncRef.current.set(todo.id, signature);
+          continue;
+        }
+        try {
+          await reminderPut({
+            producerCardId: card.id,
+            entryId: todo.id,
+            title: todo.text || "待办提醒",
+            kind: todo.recurrence ? "recurring" : "once",
+            fireAt: desiredFireAt(todo),
+            recurrence: todo.recurrence as unknown as Record<string, unknown> | undefined,
+            payload: {
+              onAct: "mark-done",
+              reveal: { cardId: card.id, entryId: todo.id },
+            },
+          });
+          reminderSyncRef.current.set(todo.id, signature);
+          existing.add(todo.id);
+        } catch {
+          // 提醒服务不可用时不影响本地待办
+        }
+      }
+      reminderSeededRef.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // 只看「提醒相关字段」的签名，避免每次输入都打 IPC
+  }, [reminderSignature, reminderLeadMinutes, card.id]);
+
+  // 日历改期写在 reminders 表里：把外部改期回写到 todo.remindAt，列表与日历不再互相打架
+  useEffect(() => {
+    const unlisten = listenRemindersUpdated(() => {
+      void (async () => {
+        let rows: ReminderView[] = [];
+        try {
+          rows = await reminderQuery({ producerCardId: card.id });
+        } catch {
+          return;
+        }
+        const byEntry = new Map(rows.map((row) => [row.producerEntryId, row]));
+        let changed = false;
+        const nextTodos = todosRef.current.map((todo) => {
+          const row = byEntry.get(todo.id);
+          if (!row || todo.recurrence || !row.nextFireAt) {
+            return todo;
+          }
+          const fireAt = Date.parse(row.nextFireAt);
+          if (!Number.isFinite(fireAt)) {
+            return todo;
+          }
+          const expected = fireAt + reminderLeadMinutes * 60_000;
+          const current = todo.remindAt ? Date.parse(todo.remindAt) : Number.NaN;
+          if (Number.isFinite(current) && Math.abs(current - expected) < 1000) {
+            return todo;
+          }
+          changed = true;
+          const nextRemindAt = new Date(expected).toISOString();
+          // 记下新签名，避免正向同步立刻把它改回去
+          reminderSyncRef.current.set(todo.id, `${nextRemindAt}|${todo.recurrence ? JSON.stringify(todo.recurrence) : ""}|${reminderLeadMinutes}|${todo.text}`);
+          return { ...todo, remindAt: nextRemindAt };
+        });
+        if (changed) {
+          updateTodosRef.current(nextTodos);
+        }
+      })();
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [card.id, reminderLeadMinutes]);
+
 
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
@@ -720,6 +988,7 @@ function TodoListNativeCard({
             [
               { id: "once", label: "待办" },
               { id: "recurring", label: "周期" },
+              { id: "calendar", label: "日历" },
             ] as const
           ).map((option) => (
             <button
@@ -742,14 +1011,14 @@ function TodoListNativeCard({
       <div className="flex items-center gap-1 shrink-0">
         {(
           [
-            { id: "all", label: "全部" },
             { id: "active", label: "未完成" },
-            { id: "done", label: "已完成" },
+            { id: "all", label: "全部" },
           ] as const
         ).map((option) => (
           <button
             key={option.id}
             type="button"
+            data-testid={`todo-filter-${option.id}`}
             data-active={filter === option.id ? "true" : "false"}
             onClick={() => setFilter(option.id)}
             className="td-surface-tab px-2 py-0.5 rounded-md text-[11px]"
@@ -787,14 +1056,15 @@ function TodoListNativeCard({
               return;
             }
             setDraftText("");
+            // 新建只 push 到末尾：显示顺序由 sortTodos 决定，写入时不再插队到最前
             updateTodos([
+              ...todos,
               {
                 id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
                 text,
                 priority: draftPriority,
                 done: false,
               },
-              ...todos,
             ]);
           }}
           placeholder="输入待办后按 Enter 添加..."
@@ -803,18 +1073,102 @@ function TodoListNativeCard({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
-        {visible.length === 0 ? (
+        {tab === "calendar" ? (
+          <TodoCalendar weekStartsOn={cfg.weekStartsOn === "sunday" ? "sunday" : "monday"} />
+        ) : tab === "recurring" ? (
+          recurringItems.length === 0 ? (
+            <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+              {emptyHint}
+            </div>
+          ) : (
+            recurringItems.map((item) => {
+              const doneToday = item.lastDoneDate === today;
+              const skipped =
+                !doneToday &&
+                Boolean(item.snoozedUntil) &&
+                new Date(item.snoozedUntil as string).getTime() > Date.now();
+              const nextIso = nextFire[item.id];
+              const metaTail = doneToday
+                ? "本次已完成"
+                : skipped
+                  ? "已跳过本次"
+                  : nextIso
+                    ? `下次 ${formatRemindLabel(nextIso)}`
+                    : "下次触发待计算";
+              return (
+                <div
+                  key={item.id}
+                  style={{ "--tile-rgb": METRO_TONE_RGB.app } as CSSProperties}
+                  className={`flex items-center gap-2 px-2 py-1.5 rounded-lg td-surface-row ${
+                    doneToday ? "td-surface-row-subtle" : ""
+                  }`}
+                >
+                  {/* 周期条目没有「永久完成」：行首是「完成本次」，跳过 / 暂停 / 编辑 / 删除收进 ⋯ */}
+                  <ReminderActions
+                    variant="row"
+                    nextFireLabel={
+                      nextIso ? formatRemindLabel(nextIso) : undefined
+                    }
+                    onDone={() => actRecurring(item, "done")}
+                    onSkip={() => actRecurring(item, "skip")}
+                    onPause={() => actRecurring(item, "pause")}
+                    onEdit={() =>
+                      setEditing({
+                        id: item.id,
+                        recurrence: item.recurrence as Recurrence,
+                      })
+                    }
+                    onDelete={() => deleteRecurring(item)}
+                  >
+                    <div
+                      style={
+                        doneToday
+                          ? {
+                              textDecorationLine: "line-through",
+                              textDecorationThickness: "1.6px",
+                              textDecorationColor: "currentColor",
+                            }
+                          : undefined
+                      }
+                      className={`text-[11px] break-words ${
+                        doneToday
+                          ? "line-through opacity-65 text-[var(--td-text-muted)]"
+                          : "text-[var(--td-text-primary)]"
+                      }`}
+                    >
+                      {item.text}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`todo-edit-recurring-${item.id}`}
+                      title="点击修改周期规则"
+                      onClick={() =>
+                        setEditing({
+                          id: item.id,
+                          recurrence: item.recurrence as Recurrence,
+                        })
+                      }
+                      className="mt-0.5 block max-w-full truncate rounded-md px-1 text-left text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+                    >
+                      {item.recurrence?.human ?? "周期"} · {metaTail} ✎
+                    </button>
+                  </ReminderActions>
+                </div>
+              );
+            })
+          )
+        ) : visibleOnce.length === 0 ? (
           <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
             {emptyHint}
           </div>
         ) : (
-          visible.map((item) => {
+          visibleOnce.map((item) => {
             const p: TodoEntry["priority"] = TODO_PRIORITIES.includes(
               item.priority,
             )
               ? item.priority
               : "medium";
-            const finished = isFinished(item);
+            const finished = Boolean(item.done);
             const rowRgb = finished
               ? METRO_TONE_RGB["file-default"]
               : TODO_PRIORITY_RGB[p];
@@ -829,7 +1183,8 @@ function TodoListNativeCard({
                 <input
                   type="checkbox"
                   checked={finished}
-                  onChange={() => toggle(item)}
+                  aria-label={finished ? "标记为未完成" : "标记为已完成"}
+                  onChange={() => toggleOnce(item)}
                   className="td-checkbox"
                 />
                 <button
@@ -865,39 +1220,34 @@ function TodoListNativeCard({
                 >
                   {item.text}
                 </span>
-                {item.kind === "recurring" ? (
-                    <button
-                      type="button"
-                      data-testid={`todo-edit-recurring-${item.id}`}
-                      title="点击修改周期"
-                      onClick={() => setEditing({ id: item.id, recurrence: item.recurrence as Recurrence })}
-                      className="shrink-0 max-w-[45%] truncate rounded-md px-1 py-0.5 text-right text-[9px] td-surface-hover text-[var(--td-text-muted)]"
-                    >
-                      {item.recurrence?.human ?? "周期"} ✎
-                    </button>
-                  ) : (
-                    <>
-                  <ReminderTimeField
-                    value={item.remindAt}
-                    onChange={(iso) =>
-                      updateTodos(
-                        todos.map((t) => (t.id === item.id ? { ...t, remindAt: iso } : t)),
-                      )
-                    }
-                  />
-                  {item.snoozedUntil && new Date(item.snoozedUntil).getTime() > Date.now() && (
-                    <span className="shrink-0 text-[9px] text-[var(--td-text-muted)]">
-                      已稍后 {new Date(item.snoozedUntil).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
-                    </span>
-                  )}
-                    </>
+                {!finished && (
+                  <>
+                    <ReminderTimeField
+                      value={item.remindAt}
+                      onChange={(iso) =>
+                        updateTodos(
+                          todos.map((t) =>
+                            t.id === item.id ? { ...t, remindAt: iso } : t,
+                          ),
+                        )
+                      }
+                    />
+                    {item.snoozedUntil &&
+                      new Date(item.snoozedUntil).getTime() > Date.now() && (
+                        <span className="shrink-0 text-[9px] text-[var(--td-text-muted)]">
+                          已稍后{" "}
+                          {new Date(item.snoozedUntil).toLocaleTimeString(
+                            "zh-CN",
+                            { hour: "2-digit", minute: "2-digit" },
+                          )}
+                        </span>
+                      )}
+                  </>
                 )}
                 <button
                   type="button"
                   title="删除"
-                  onClick={() =>
-                    updateTodos(todos.filter((t) => t.id !== item.id))
-                  }
+                  onClick={() => deleteOnce(item)}
                   className="text-xs text-[var(--td-text-muted)] hover:text-rose-500 px-1 leading-none"
                 >
                   ×
@@ -954,277 +1304,29 @@ function TodoListNativeCard({
   );
 }
 
-/** 聚合后的一行：待办数据 + 来源卡片（编辑必须写回来源卡，不能写错卡） */
-interface ReminderRow {
-  todo: TodoEntry;
-  sourceCardId: string;
-  sourceCardTitle: string;
-  isOwn: boolean;
-}
-
 /**
- * 原生提醒卡片：把待办与周期提醒按「已过期 / 今天 / 明天 / 未来 7 天」聚合
- * 数据优先取跨卡上下文（提醒来自待办卡，本卡通常为空），未提供时回退自身 pluginConfig；
- * 勾选只影响当天（周期条目写 lastDoneDate），并支持稍后 10 分钟与今天跳过
+ * 原生提醒卡：只保留管理面板（完整列表、暂停、删除、查看来源）
+ * 到点提醒由胶囊或系统通知承担；本卡默认隐藏，入口在胶囊齿轮与设置窗
  */
 function ReminderBoardNativeCard({
   card,
-  onUpdateCard,
-  onPatchCard,
+  onUpdateCard: _onUpdateCard,
+  onPatchCard: _onPatchCard,
 }: {
   card: CardInstance;
   onUpdateCard: (next: CardInstance) => void;
-  /** 写回非本卡的来源卡片；未提供时来源卡片只读展示 */
   onPatchCard?: (cardId: string, todos: TodoEntry[]) => void;
 }) {
-  const cfg = card.pluginConfig ?? {};
-  const ownTodos: TodoEntry[] = Array.isArray(cfg.todos)
-    ? (cfg.todos as TodoEntry[])
-    : [];
-  const sources = useTodoSources();
-
-  // 跨零点后分组与「今天已完成」需要自行刷新：每 60 秒推进一次 tick
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => setTick((n) => n + 1), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const today = useMemo(() => startOfDay(new Date()), [tick]);
-  const todayStampValue = useMemo(() => todayStamp(), [tick]);
-
-  const rows: ReminderRow[] = [];
-  if (sources && sources.length > 0) {
-    for (const source of sources) {
-      for (const todo of source.todos) {
-        rows.push({
-          todo,
-          sourceCardId: source.cardId,
-          sourceCardTitle: source.cardTitle,
-          isOwn: source.cardId === card.id,
-        });
-      }
-    }
-    // 上下文没覆盖本卡时补上自身数据，避免本卡配置里的待办被吞掉
-    if (ownTodos.length > 0 && !sources.some((s) => s.cardId === card.id)) {
-      for (const todo of ownTodos) {
-        rows.push({
-          todo,
-          sourceCardId: card.id,
-          sourceCardTitle: card.title,
-          isOwn: true,
-        });
-      }
-    }
-  } else {
-    for (const todo of ownTodos) {
-      rows.push({
-        todo,
-        sourceCardId: card.id,
-        sourceCardTitle: card.title,
-        isOwn: true,
-      });
-    }
-  }
-
-  const buckets = {
-    overdue: [] as ReminderRow[],
-    today: [] as ReminderRow[],
-    tomorrow: [] as ReminderRow[],
-    week: [] as ReminderRow[],
-  };
-  for (const row of rows) {
-    const todo = row.todo;
-    if (todo.kind === "recurring") {
-      // 周期条目每天都要提醒，固定归入「今天」
-      buckets.today.push(row);
-      continue;
-    }
-    if (!todo.remindAt) continue;
-    const day = startOfDay(new Date(todo.remindAt));
-    if (day < today) buckets.overdue.push(row);
-    else if (day === today) buckets.today.push(row);
-    else if (day === today + DAY_MS) buckets.tomorrow.push(row);
-    else if (day <= today + 7 * DAY_MS) buckets.week.push(row);
-  }
-
-  /** 本卡永远可写；跨卡需要上层提供写回回调，否则只读 */
-  const canEdit = (row: ReminderRow) => row.isOwn || Boolean(onPatchCard);
-
-  /** 把变更写回来源卡片：本卡走 onUpdateCard，跨卡走 onPatchCard */
-  const patchSource = (
-    row: ReminderRow,
-    map: (todos: TodoEntry[]) => TodoEntry[],
-  ) => {
-    if (!canEdit(row)) return;
-    if (row.isOwn) {
-      onUpdateCard({ ...card, pluginConfig: { ...cfg, todos: map(ownTodos) } });
-      return;
-    }
-    const sourceTodos =
-      sources?.find((source) => source.cardId === row.sourceCardId)?.todos ?? [];
-    onPatchCard?.(row.sourceCardId, map(sourceTodos));
-  };
-
-  /** 周期条目勾选只影响当天；一次性条目按 done 翻转 */
-  const toggle = (row: ReminderRow) => {
-    patchSource(row, (list) =>
-      list.map((t) => {
-        if (t.id !== row.todo.id) return t;
-        if (t.kind === "recurring") {
-          return {
-            ...t,
-            lastDoneDate:
-              t.lastDoneDate === todayStampValue ? undefined : todayStampValue,
-          };
-        }
-        return { ...t, done: !t.done };
-      }),
-    );
-  };
-
-  /** 稍后提醒：写到 snoozedUntil，调度器取更晚的那个时间点 */
-  const snooze = (row: ReminderRow, minutes: number) => {
-    const until = new Date(Date.now() + minutes * 60_000).toISOString();
-    patchSource(row, (list) =>
-      list.map((t) =>
-        t.id === row.todo.id ? { ...t, snoozedUntil: until } : t,
-      ),
-    );
-  };
-
-  /** 今天跳过：周期条目写 lastDoneDate，一次性条目顺延到次日同一时刻 */
-  const skipToday = (row: ReminderRow) => {
-    patchSource(row, (list) =>
-      list.map((t) => {
-        if (t.id !== row.todo.id) return t;
-        if (t.kind === "recurring") {
-            const tomorrow = new Date();
-            tomorrow.setDate(tomorrow.getDate() + 1);
-            tomorrow.setHours(0, 0, 0, 0);
-            return { ...t, snoozedUntil: tomorrow.toISOString() };
-        }
-        const base = t.remindAt ? new Date(t.remindAt) : new Date();
-        base.setDate(base.getDate() + 1);
-        return { ...t, remindAt: base.toISOString() };
-      }),
-    );
-  };
-
-  const groups: Array<{ key: string; label: string; list: ReminderRow[] }> = [
-    { key: "overdue", label: "已过期", list: buckets.overdue },
-    { key: "today", label: "今天", list: buckets.today },
-    { key: "tomorrow", label: "明天", list: buckets.tomorrow },
-    { key: "week", label: "未来 7 天", list: buckets.week },
-  ];
-  const nonEmpty = groups.filter((group) => group.list.length > 0);
-
   return (
-    <div className="h-full flex flex-col gap-1.5 min-h-0 overflow-y-auto pr-0.5">
-      {nonEmpty.map((group) => (
-        <div
-          key={group.key}
-          data-testid={`reminder-group-${group.key}`}
-          className="space-y-0.5"
-        >
-          <div className="text-[10px] font-semibold text-[var(--td-text-muted)]">
-            {group.label}
-          </div>
-          {group.list.map((row) => {
-            const todo = row.todo;
-            const finished =
-              todo.kind === "recurring"
-                ? todo.lastDoneDate === todayStampValue
-                : Boolean(todo.done);
-            const timeLabel = todo.remindAt
-              ? new Date(todo.remindAt).toLocaleTimeString("zh-CN", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })
-              : null;
-            const editable = canEdit(row);
-            const rowRgb = finished
-              ? METRO_TONE_RGB["file-default"]
-              : (REMINDER_GROUP_RGB[group.key] ?? METRO_TONE_RGB.app);
-            return (
-              <div
-                key={`${row.sourceCardId}-${todo.id}`}
-                style={{ "--tile-rgb": rowRgb } as CSSProperties}
-                className={`flex items-center gap-1 px-2 py-1 rounded-lg td-surface-row ${
-                  finished ? "td-surface-row-subtle" : ""
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={!editable}
-                  onClick={() => toggle(row)}
-                  className="flex-1 min-w-0 text-left text-[11px] text-[var(--td-text-primary)] disabled:opacity-70"
-                >
-                  <span className={finished ? "line-through opacity-60" : ""}>
-                    {todo.text}
-                  </span>
-                  {todo.recurrence && (
-                    <span className="ml-1 text-[9px] text-[var(--td-text-muted)]">
-                      {todo.recurrence.human}
-                    </span>
-                  )}
-                  {timeLabel && (
-                    <span className="ml-1 text-[9px] text-[var(--td-text-muted)]">
-                      {timeLabel}
-                    </span>
-                  )}
-                  {!row.isOwn && (
-                    <span className="ml-1 text-[9px] text-[var(--td-text-muted)] opacity-80">
-                      · {row.sourceCardTitle}
-                    </span>
-                  )}
-                </button>
-                <ThemeSelect
-                label="稍后"
-                testId={`reminder-snooze-${row.todo.id}`}
-                title="稍后提醒"
-                disabled={!editable}
-                placement="up"
-                items={[
-                  { value: "5", label: "5 分钟" },
-                  { value: "10", label: "10 分钟" },
-                  { value: "30", label: "30 分钟" },
-                  { value: "60", label: "1 小时" },
-                ]}
-                onSelect={(value) => snooze(row, Number(value))}
-              />
-                <button
-                  type="button"
-                  data-testid={`reminder-skip-${todo.id}`}
-                  title={editable ? "今天跳过" : "未接线跨卡写回，暂不可改"}
-                  disabled={!editable}
-                  onClick={() => skipToday(row)}
-                  className="text-[9px] px-1 py-0.5 rounded-md td-surface-hover shrink-0 disabled:opacity-40"
-                >
-                  跳过
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ))}
-      {rows.length === 0 && (
-        <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
-          今天没有需要提醒的事
-        </div>
-      )}
-      {rows.length > 0 && nonEmpty.length === 0 && (
-        <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
-          未来 7 天没有提醒
-        </div>
-      )}
-    </div>
+    <ReminderManagerPanel
+          onOpenCapsule={() => {
+            void capsuleShow().catch(() => {});
+          }}
+      card={card}
+      onOpenSettings={() => void openSettingsWindow("reminders")}
+    />
   );
 }
-
-/**
- * 原生剪贴板历史卡片（支持双态同步刷新、星标置顶与防保险箱泄密跳过）
- */
 function ClipboardHistoryNativeCard() {
   const [activeKind, setActiveKind] = useState<"all" | "text" | "image" | "link">(
     "all",
