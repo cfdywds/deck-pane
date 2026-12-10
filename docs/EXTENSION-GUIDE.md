@@ -151,6 +151,29 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 - `themeTokens` 是当前主题的 `--td-*` 变量快照，切换主题会重新推送；
 - 卡片尺寸变化通过 `onResize` 推送，插件应做成响应式而不是固定像素。
 
+## 6.1 插件提交提醒（reminders）
+
+插件不直接写数据库，统一通过宿主命令提交；宿主负责去重、补发与通道选择。
+
+| 命令 | 入参 | 说明 |
+| :--- | :--- | :--- |
+| `reminder_put` | `{ payload: { producerCardId, sourceEntryId, title, kind, fireAt?, recurrence?, delivery?, payload? } }` | 提交或更新；幂等键 `producerCardId + sourceEntryId`，返回 `{ id, nextFireAt }` |
+| `reminder_patch` | `{ id, patch }` | 局部改期/改标题；日历拖拽只改 `fireAt` |
+| `reminder_query` | `{ query: { from?, to?, producerCardId?, includeArchived? } }` | 读列表，含 `occurrences` 与 `nextFireAt` |
+| `reminder_expand` | `{ from, to }` | 展开区间内触发点，日历月视图用 |
+| `reminder_act` | `{ act: { id, occurrenceAt, action, note? } }` | `done` / `skip` / `snooze` / `pause` / `resume` |
+| `reminder_delete` | `{ id }` | 物理删单条 |
+| `reminder_delete_by_source` | `{ producerCardId, entryId? }` | 带 `entryId` 删该条；不带则整卡归档 |
+
+要点：
+
+- **当前仅对宿主与内置卡开放**：提醒命令走的是 Tauri IPC（`src/shared/ipc.ts`），沙箱 iframe 插件的 `postMessage` 通道里**还没有** `reminders.*` 权限；`src-tauri/src/plugins/manifest.rs` 的 `ALLOWED_PERMISSIONS` 与 `src/shared/pluginBridge.ts` 也都没有这两个权限名，manifest 里写它们是无效的（会被白名单忽略）。要开放给第三方，需要同时补白名单、`pluginBridge` 转发与权限测试。
+- `title` 1~200 字符、`payload` ≤ 4KB；超过直接返回错误，不会入库。
+- 周期规则只接受 5 字段 cron（分 时 日 月 周）或 `everyN` 两种形态，与 `src/shared/reminderTypes.ts` 的形状保持一致。
+- 用户点击胶囊的「打开来源」会收到 `card:reveal` 事件，插件可用它把自己的卡片置顶并翻页。
+- 插件卸载或卡片被删时，宿主自动调用归档，不会留下孤儿提醒。
+
+
 ## 7. 样式规范
 
 - **只用设计令牌**：`--td-card-bg`、`--td-item-bg`、`--td-card-border`、`--td-text-primary`、`--td-text-muted`、`--td-accent`、`--td-card-radius`，以及头像/语义色 `--td-avatar-1`…`--td-avatar-6`、`--td-danger`、`--td-success`。禁止写死颜色。

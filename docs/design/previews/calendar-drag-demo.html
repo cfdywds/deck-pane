@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>日历拖拽改期 · 可操作演示</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color-scheme: light; }
+  body {
+    margin: 0; padding: 24px 28px 70px;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--td-text-primary);
+    background:
+      radial-gradient(900px 520px at 12% 0%, var(--wall-a), transparent 62%),
+      radial-gradient(760px 520px at 88% 6%, var(--wall-b), transparent 60%),
+      radial-gradient(900px 600px at 50% 100%, var(--wall-c), transparent 65%),
+      linear-gradient(160deg, var(--wall-d), var(--wall-e) 45%, var(--wall-f));
+    min-height: 100vh; -webkit-font-smoothing: antialiased;
+  }
+  html[data-td-scheme="light"] { --wall-a:#cfe0f5; --wall-b:#e9d9f2; --wall-c:#d6ebe4; --wall-d:#eef2f8; --wall-e:#e7edf6; --wall-f:#f4f1f6; }
+  html[data-td-scheme="dark"] { color-scheme: dark; --wall-a:#1b2436; --wall-b:#2a2233; --wall-c:#17282a; --wall-d:#0d1117; --wall-e:#121722; --wall-f:#101620; }
+  body.dragging { cursor: grabbing; user-select: none; }
+
+  h1 { font-size: 19px; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01em; }
+  .sub { margin: 0 0 18px; font-size: 12px; color: var(--td-text-muted); line-height: 1.7; max-width: 900px; }
+
+  .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 18px; border-radius: 12px; border: 1px solid var(--td-card-border); background: var(--td-item-bg); }
+  .controls label { font-size: 11.5px; color: var(--td-text-muted); display: flex; align-items: center; gap: 6px; }
+  .controls select { font: inherit; font-size: 11.5px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--td-card-border); background: var(--td-card-bg); color: var(--td-text-primary); }
+  .controls input[type="range"] { width: 130px; accent-color: var(--td-accent); }
+  .hud { margin-left: auto; font-size: 11px; color: var(--td-text-muted); }
+  .hud b { color: var(--td-text-primary); }
+  .seg { display: flex; gap: 3px; padding: 2px; border-radius: 9px; background: var(--td-card-bg); border: 1px solid var(--td-card-border); }
+  .seg button { font: inherit; font-size: 10.5px; padding: 3px 9px; border-radius: 7px; border: 0; background: transparent; color: var(--td-text-muted); cursor: pointer; }
+  .seg button[data-active="true"] { background: var(--td-item-bg); color: var(--td-text-primary); font-weight: 600; }
+
+  .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 900px; margin-bottom: 22px; }
+  .step { border-radius: 12px; padding: 11px 13px; background: var(--td-item-bg); border: 1px solid var(--td-card-border); }
+  .step .n { font-size: 10px; color: var(--td-accent); font-weight: 700; margin-bottom: 4px; }
+  .step .t { font-size: 11.5px; font-weight: 600; margin-bottom: 3px; }
+  .step .d { font-size: 10.5px; color: var(--td-text-muted); line-height: 1.65; }
+
+  .stage { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; }
+  .card {
+    width: 300px; border-radius: 14px; padding: 10px;
+    background: var(--td-card-bg); border: 1px solid var(--td-card-border);
+    box-shadow: 0 10px 30px rgb(var(--td-scrim-rgb) / calc(var(--td-scrim-base-alpha) * 1.6));
+    backdrop-filter: blur(14px);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; }
+  .card-head .t { font-size: 12px; font-weight: 650; }
+  .card-head .tools { display: flex; gap: 2px; }
+  .icon-btn { width: 22px; height: 22px; border-radius: 7px; border: 0; background: transparent; color: var(--td-text-muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-btn:hover { background: var(--td-item-bg); color: var(--td-text-primary); }
+
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+  .cal .wd { text-align: center; font-size: 8.5px; color: var(--td-text-muted); padding: 2px 0; }
+  .day {
+    position: relative; height: 32px; border-radius: 7px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 2px; font-size: 9px; cursor: pointer;
+    transition: background .12s ease, box-shadow .12s ease;
+  }
+  .day.muted { color: var(--td-text-muted); opacity: .45; }
+  .day.today { box-shadow: inset 0 0 0 1px var(--td-accent); }
+  .day.selected { background: rgb(var(--td-accent-rgb) / .16); color: var(--td-accent); font-weight: 600; }
+  .day.drop { background: rgb(var(--td-accent-rgb) / .22); box-shadow: inset 0 0 0 1.5px var(--td-accent); }
+  .day.flash { animation: flash .5s ease; }
+  @keyframes flash { 0% { background: rgb(var(--td-accent-rgb) / .38); } 100% { background: transparent; } }
+  .day .dots { display: flex; gap: 1.5px; height: 4px; }
+  .day .dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--td-accent); display: block; }
+  .day .dots i.warn { background: var(--td-danger); }
+  .day .dots i.done { background: var(--td-success); }
+
+  .divider { height: 1px; background: var(--td-card-border); margin: 2px 0; }
+  .detail-head { display: flex; align-items: baseline; justify-content: space-between; font-size: 10.5px; }
+  .detail-head .n { color: var(--td-text-muted); font-size: 9.5px; }
+  .list { display: flex; flex-direction: column; gap: 3px; min-height: 92px; }
+  .item { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 9px; background: var(--td-item-bg); }
+  .item.dragging-src { opacity: .35; }
+  .grip {
+    color: var(--td-text-muted); font-size: 9px; letter-spacing: 1px; cursor: grab;
+    padding: 1px 2px; border-radius: 4px; flex: none; touch-action: none;
+  }
+  .grip:hover { color: var(--td-accent); background: rgb(var(--td-accent-rgb) / .1); }
+  .grip:active { cursor: grabbing; }
+  .cbox { width: 13px; height: 13px; border-radius: 4px; border: 1.4px solid var(--td-text-muted); flex: none; }
+  .item .txt { flex: 1; min-width: 0; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .meta { font-size: 9px; color: var(--td-text-muted); flex: none; }
+  .item.rec { background: transparent; }
+  .item.rec .tag { font-size: 8.5px; padding: 1px 5px; border-radius: 5px; background: rgb(var(--td-accent-rgb) / .12); color: var(--td-accent); flex: none; }
+  .item.rec .txt { color: var(--td-text-muted); }
+
+  .ghost {
+    position: fixed; z-index: 999; pointer-events: none;
+    padding: 4px 9px; border-radius: 7px; font-size: 10.5px; font-weight: 600;
+    background: var(--td-accent); color: #fff; box-shadow: 0 8px 20px rgb(0 0 0 / .28);
+    transform: translate(0, 0) rotate(-1.5deg);
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(16px);
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px;
+    background: rgb(32 38 48 / .94); color: #f8fafc; font-size: 11px;
+    box-shadow: 0 12px 30px rgb(0 0 0 / .3); opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+  .toast button { font: inherit; font-size: 10.5px; border: 0; background: rgb(255 255 255 / .16); color: #fff; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+
+  .side { width: 330px; display: flex; flex-direction: column; gap: 12px; }
+  .note { border-radius: 12px; padding: 11px 13px; background: var(--td-item-bg); border: 1px solid var(--td-card-border); font-size: 11px; line-height: 1.8; color: var(--td-text-muted); }
+  .note b { color: var(--td-text-primary); }
+  .note.warn { border-left: 3px solid var(--td-danger); }
+  .note code { font-family: "Cascadia Code", Consolas, monospace; font-size: 10px; }
+</style>
+</head>
+<body>
+  <div id="err" style="display:none;margin:0 0 16px;padding:10px 14px;border-radius:10px;background:#fee2e2;color:#991b1b;font-size:12px;line-height:1.6"></div>
+  <h1>日历拖拽改期 · 可以真的拖</h1>
+  <p class="sub">这是「拖拽」具体指什么：拿住一条待办左侧的手柄，拖到月网格的另一天，松手。改的只是日期，时刻不变；卡片的桌面位置不会动。</p>
+
+  <div class="controls">
+    <div class="seg" id="modeSeg">
+      <button data-mode="handle" data-active="true">手柄拖</button>
+      <button data-mode="longpress">长按 300ms</button>
+      <button data-mode="readonly">只读</button>
+    </div>
+    <label>主题
+      <select id="themeSelect">
+        <option value="light-frosted">浅色磨砂</option>
+        <option value="adaptive-clear">自适应清透</option>
+        <option value="soft-mica">深邃云母</option>
+      </select>
+    </label>
+    <label>透明度
+      <input id="alphaRange" type="range" min="0.3" max="1" step="0.05" value="0.66" />
+      <span id="alphaVal">66%</span>
+    </label>
+    <div class="hud">明暗 <b id="hudScheme">light</b></div>
+  </div>
+
+  <div class="steps">
+    <div class="step"><div class="n">01</div><div class="t">按住手柄</div><div class="d">只有条目最左侧的 ⋮⋮ 能起拖，其它区域仍然是拖动整张卡片。</div></div>
+    <div class="step"><div class="n">02</div><div class="t">拖到目标日</div><div class="d">鼠标下的日期格会高亮；松手前随时可以移到别的日子。</div></div>
+    <div class="step"><div class="n">03</div><div class="t">松手改期</div><div class="d">提醒日期变成目标日、时刻不变；底部出现「已改期」提示，可撤销。</div></div>
+  </div>
+
+  <div class="stage">
+    <div class="card">
+      <div class="card-head">
+        <span class="t">日历 · 2026 年 12 月</span>
+        <span class="tools"><button class="icon-btn">‹</button><button class="icon-btn">›</button></span>
+      </div>
+      <div class="cal" id="cal"></div>
+      <div class="divider"></div>
+      <div class="detail-head"><span id="detailTitle">12 月 9 日</span><span class="n" id="detailCount">3 条</span></div>
+      <div class="list" id="list"></div>
+    </div>
+
+    <div class="side">
+      <div class="note"><b>拖拽只改一件事</b><br />条目原来的时刻（10:00 / 17:00）保持不变，只把「哪一天」换掉；提醒会按新日期重新排程。<br /><br />如果拖回原来那天，等于没改。</div>
+      <div class="note warn" id="modeNote"><b>手柄拖（当前）</b><br />整张卡片仍然可以随意拖动，只有按住 ⋮⋮ 才进入改期。这是三个方案里最不容易误触的。</div>
+      <div class="note"><b>周期条目</b><br />「工作日打卡」这类规则化提醒在日历上只读、标「预期」，不能拖——因为它们每天都要出现，拖一天没有对应的语义。</div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"><span id="toastText"></span><button id="undo">撤销</button></div>
+
+<script>
+window.addEventListener("error", (e) => {
+  const el = document.getElementById("err");
+  if (!el) return;
+  el.style.display = "block";
+  el.textContent = "脚本错误：" + (e.message || e.type) + " — 请把这句话发给我";
+});
+/* ---------- 主题（与 themeEngine 对齐的最小实现） ---------- */
+const THEMES = {
+  "light-frosted": {
+    "--td-card-bg": "rgba(255, 255, 255, 0.66)", "--td-card-border": "rgba(255, 255, 255, 0.78)",
+    "--td-text-primary": "#0f172a", "--td-text-muted": "#475569",
+    "--td-item-bg": "rgba(255, 255, 255, 0.56)", "--td-accent": "#2563eb",
+    "--td-danger": "#e11d48", "--td-success": "#0f766e",
+    "--td-scrim-rgb": "15 23 42", "--td-scrim-base-alpha": "0.1"
+  },
+  "adaptive-clear": {
+    "--td-card-bg": "rgba(255, 255, 255, 0.34)", "--td-card-border": "rgba(255, 255, 255, 0.52)",
+    "--td-text-primary": "#0f172a", "--td-text-muted": "#334155",
+    "--td-item-bg": "rgba(255, 255, 255, 0.34)", "--td-accent": "#2563eb",
+    "--td-danger": "#e11d48", "--td-success": "#0f766e",
+    "--td-scrim-rgb": "15 23 42", "--td-scrim-base-alpha": "0.1"
+  },
+  "soft-mica": {
+    "--td-card-bg": "rgba(34, 40, 52, 0.72)", "--td-card-border": "rgba(255, 255, 255, 0.14)",
+    "--td-text-primary": "#f1f5f9", "--td-text-muted": "#94a3b8",
+    "--td-item-bg": "rgba(255, 255, 255, 0.06)", "--td-accent": "#38bdf8",
+    "--td-danger": "#fb7185", "--td-success": "#2dd4bf",
+    "--td-scrim-rgb": "255 255 255", "--td-scrim-base-alpha": "0.12"
+  }
+};
+const clampAlpha = (v) => Math.min(1, Math.max(0.3, Number(v) || 0.66));
+const parseColor = (raw) => {
+  const m = String(raw).match(/rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?\s*\)/i);
+  if (m) return { rgb: `${+m[1]} ${+m[2]} ${+m[3]}`, alpha: m[4] !== undefined ? Number(m[4]) : 1 };
+  const h = String(raw).replace("#", "");
+  if (h.length === 6) return { rgb: `${parseInt(h.slice(0,2),16)} ${parseInt(h.slice(2,4),16)} ${parseInt(h.slice(4,6),16)}`, alpha: 1 };
+  return null;
+};
+const schemeOf = (t) => {
+  const raw = (t["--td-text-primary"] || "#0f172a").replace("#", "");
+  const r = parseInt(raw.slice(0,2),16), g = parseInt(raw.slice(2,4),16), b = parseInt(raw.slice(4,6),16);
+  if ([r,g,b].some(Number.isNaN)) return "light";
+  return ((0.2126*r + 0.7152*g + 0.0722*b) / 255) > 0.5 ? "dark" : "light";
+};
+function applyTheme(id, alphaRaw) {
+  const tokens = THEMES[id], root = document.documentElement, alpha = clampAlpha(alphaRaw);
+  const card = parseColor(tokens["--td-card-bg"]), item = parseColor(tokens["--td-item-bg"]);
+  const border = parseColor(tokens["--td-card-border"]), accent = parseColor(tokens["--td-accent"]);
+  root.dataset.tdScheme = schemeOf(tokens);
+  Object.entries(tokens).forEach(([k, v]) => root.style.setProperty(k, v));
+  root.style.setProperty("--td-card-rgb", card.rgb);
+  root.style.setProperty("--td-item-rgb", item.rgb);
+  root.style.setProperty("--td-accent-rgb", accent.rgb);
+  const scale = Math.max(0.45, Math.min(1.5, alpha / Math.max(card.alpha, 0.2)));
+  root.style.setProperty("--td-card-bg", `rgb(${card.rgb} / ${alpha})`);
+  root.style.setProperty("--td-item-bg", `rgb(${item.rgb} / ${Math.min(0.95, Math.max(0.04, item.alpha * scale)).toFixed(3)})`);
+  root.style.setProperty("--td-card-border", `rgb(${border.rgb} / ${Math.min(1, Math.max(0.12, border.alpha * scale)).toFixed(3)})`);
+  root.dataset.tdAlphaContrast = alpha < 0.55 ? "1" : "0";
+  document.getElementById("alphaVal").textContent = Math.round(alpha * 100) + "%";
+  document.getElementById("hudScheme").textContent = root.dataset.tdScheme;
+}
+
+/* ---------- 状态 ---------- */
+const TODAY = 9;
+const state = {
+  mode: "handle",
+  year: 2026,
+  month: 11, // 12 月
+  selected: 9,
+  items: [
+    { id: "a", text: "10:00 站会", time: "10:00", day: 9 },
+    { id: "b", text: "交季度报表", time: "17:00", day: 9 },
+    { id: "c", text: "取快递", time: "18:30", day: 9 }
+  ],
+  lastMove: null
+};
+const RECURRING = { text: "工作日打卡", rule: "工作日 09:00" };
+
+/* ---------- 渲染 ---------- */
+const wd = ["一", "二", "三", "四", "五", "六", "日"];
+function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
+
+function renderCalendar() {
+  const cal = document.getElementById("cal");
+  cal.innerHTML = "";
+  wd.forEach((w) => {
+    const el = document.createElement("span");
+    el.className = "wd"; el.textContent = w;
+    cal.appendChild(el);
+  });
+
+  const first = new Date(state.year, state.month, 1);
+  const lead = (first.getDay() + 6) % 7; // 周一为 0
+  const total = daysInMonth(state.year, state.month);
+  const prevTotal = daysInMonth(state.year, state.month - 1);
+
+  const cells = [];
+  for (let i = lead - 1; i >= 0; i--) cells.push({ day: prevTotal - i, muted: true });
+  for (let d = 1; d <= total; d++) cells.push({ day: d, muted: false });
+  while (cells.length % 7 !== 0) cells.push({ day: cells.length - lead - total + 1, muted: true });
+
+  cells.forEach((cell) => {
+    const el = document.createElement("div");
+    el.className = "day" + (cell.muted ? " muted" : "");
+    if (!cell.muted) el.dataset.day = String(cell.day);
+    if (!cell.muted && cell.day === TODAY) el.classList.add("today");
+    if (!cell.muted && cell.day === state.selected) el.classList.add("selected");
+
+    const num = document.createElement("span");
+    num.textContent = String(cell.day);
+    el.appendChild(num);
+
+    if (!cell.muted) {
+      const here = state.items.filter((it) => it.day === cell.day);
+      if (here.length > 0) {
+        const dots = document.createElement("span");
+        dots.className = "dots";
+        here.slice(0, 3).forEach((it) => {
+          const i = document.createElement("i");
+          if (cell.day < TODAY) i.className = "warn";
+          dots.appendChild(i);
+        });
+        el.appendChild(dots);
+      }
+      el.addEventListener("click", () => { state.selected = cell.day; render(); });
+    }
+    cal.appendChild(el);
+  });
+}
+
+function renderList() {
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  const mine = state.items.filter((it) => it.day === state.selected).sort((a, b) => a.time.localeCompare(b.time));
+  document.getElementById("detailTitle").textContent = `12 月 ${state.selected} 日`;
+  document.getElementById("detailCount").textContent = `${mine.length} 条`;
+
+  mine.forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "item";
+    row.dataset.id = it.id;
+
+    const grip = document.createElement("span");
+    grip.className = "grip";
+    grip.textContent = "⋮⋮";
+    grip.title = state.mode === "readonly" ? "只读模式：不能拖" : "按住拖动可改期";
+    grip.style.visibility = state.mode === "readonly" ? "hidden" : "visible";
+    if (state.mode === "handle") {
+      grip.addEventListener("pointerdown", (e) => { e.preventDefault(); beginDrag(it, e); });
+    }
+    row.appendChild(grip);
+
+    const box = document.createElement("span");
+    box.className = "cbox";
+    row.appendChild(box);
+
+    const txt = document.createElement("span");
+    txt.className = "txt"; txt.textContent = it.text;
+    row.appendChild(txt);
+
+    const meta = document.createElement("span");
+    meta.className = "meta"; meta.textContent = it.time;
+    row.appendChild(meta);
+
+    if (state.mode === "longpress") {
+      attachLongPress(row, it);
+    }
+    list.appendChild(row);
+  });
+
+  // 周期条目常驻展示、只读
+  const rec = document.createElement("div");
+  rec.className = "item rec";
+  const tag = document.createElement("span");
+  tag.className = "tag"; tag.textContent = "预期";
+  rec.appendChild(tag);
+  const recTxt = document.createElement("span");
+  recTxt.className = "txt"; recTxt.textContent = RECURRING.text + " · " + RECURRING.rule;
+  rec.appendChild(recTxt);
+  list.appendChild(rec);
+
+  if (mine.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "item";
+    empty.style.color = "var(--td-text-muted)";
+    empty.style.justifyContent = "center";
+    empty.textContent = "这天没有一次性待办";
+    list.appendChild(empty);
+  }
+}
+
+function render() { renderCalendar(); renderList(); }
+
+/* ---------- 拖拽 ---------- */
+let drag = null;
+
+function beginDrag(item, ev) {
+  if (state.mode === "readonly") return;
+  const ghost = document.createElement("div");
+  ghost.className = "ghost";
+  ghost.textContent = `${item.text}  →  12/__`;
+  document.body.appendChild(ghost);
+  drag = { id: item.id, ghost, source: item.day };
+
+  document.querySelector(`.item[data-id="${item.id}"]`)?.classList.add("dragging-src");
+  document.body.classList.add("dragging");
+  positionGhost(ev);
+
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", onDragUp, { once: true });
+}
+
+function positionGhost(ev) {
+  if (!drag) return;
+  drag.ghost.style.left = `${ev.clientX + 14}px`;
+  drag.ghost.style.top = `${ev.clientY + 10}px`;
+}
+
+function dayUnder(ev) {
+  const el = document.elementFromPoint(ev.clientX, ev.clientY);
+  const cell = el && el.closest ? el.closest(".day") : null;
+  if (!cell || !cell.dataset.day) return null;
+  return cell;
+}
+
+function onDragMove(ev) {
+  if (!drag) return;
+  positionGhost(ev);
+  const cell = dayUnder(ev);
+  if (cell) drag.ghost.textContent = `→ 12/${cell.dataset.day}`;
+  document.querySelectorAll(".day.drop").forEach((el) => el.classList.remove("drop"));
+  if (cell) cell.classList.add("drop");
+}
+
+function onDragUp(ev) {
+  window.removeEventListener("pointermove", onDragMove);
+  document.querySelectorAll(".day.drop").forEach((el) => el.classList.remove("drop"));
+  if (!drag) return;
+  const { id, ghost, source } = drag;
+  const cell = dayUnder(ev);
+  ghost.remove();
+  document.body.classList.remove("dragging");
+  document.querySelector(`.item[data-id="${id}"]`)?.classList.remove("dragging-src");
+  drag = null;
+
+  if (!cell) return;
+  const target = Number(cell.dataset.day);
+  const item = state.items.find((it) => it.id === id);
+  if (!item || item.day === target) return;
+
+  state.items = state.items.map((it) => (it.id === id ? { ...it, day: target } : it));
+  state.selected = target;
+  state.lastMove = { id, from: source };
+  render();
+  const moved = document.querySelector(`.day[data-day="${target}"]`);
+  moved?.classList.add("flash");
+  showToast(`「${item.text}」已从 12/${source} 改到 12/${target}`);
+}
+
+/* 长按模式：整行按住 300ms 进入拖拽，移动超过 6px 取消 */
+function attachLongPress(row, item) {
+  let timer = null, start = null, cancelled = false;
+  row.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".cbox")) return;
+    start = { x: e.clientX, y: e.clientY };
+    cancelled = false;
+    row.style.opacity = ".7";
+    timer = window.setTimeout(() => {
+      timer = null;
+      if (cancelled) return;
+      row.style.opacity = "1";
+      beginDrag(item, e);
+    }, 300);
+  });
+  row.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) {
+      cancelled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      row.style.opacity = "1";
+      start = null;
+    }
+  });
+  row.addEventListener("pointerup", () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    row.style.opacity = "1";
+    start = null;
+  });
+}
+
+/* ---------- 提示与撤销 ---------- */
+let toastTimer = null;
+function showToast(text) {
+  const el = document.getElementById("toast");
+  document.getElementById("toastText").textContent = text;
+  el.classList.add("show");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 6000);
+}
+document.getElementById("undo").addEventListener("click", () => {
+  if (!state.lastMove) return;
+  const { id, from } = state.lastMove;
+  state.items = state.items.map((it) => (it.id === id ? { ...it, day: from } : it));
+  state.selected = from;
+  state.lastMove = null;
+  document.getElementById("toast").classList.remove("show");
+  render();
+});
+
+/* ---------- 模式切换 ---------- */
+const MODE_NOTES = {
+  handle: "<b>手柄拖（当前）</b><br />整张卡片仍然可以随意拖动，只有按住 ⋮⋮ 才进入改期。这是三个方案里最不容易误触的。",
+  longpress: "<b>长按 300ms</b><br />整行都能起拖，但得按住不动 0.3 秒；移动超过 6px 就取消。好处是拖起来「顺手」，坏处是按得慢、也容易和卡片拖动打架。",
+  readonly: "<b>只读</b><br />日历不能拖，改期只能进条目里改时间。工作量最小，但日历少了一半价值。"
+};
+document.getElementById("modeSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-mode]");
+  if (!btn) return;
+  state.mode = btn.dataset.mode;
+  [...document.querySelectorAll("#modeSeg button")].forEach((b) => b.dataset.active = String(b === btn));
+  document.getElementById("modeNote").innerHTML = MODE_NOTES[state.mode];
+  render();
+});
+
+/* ---------- 主题控制 ---------- */
+const themeSelect = document.getElementById("themeSelect");
+const alphaRange = document.getElementById("alphaRange");
+const rerenderTheme = () => applyTheme(themeSelect.value, alphaRange.value);
+themeSelect.addEventListener("change", rerenderTheme);
+alphaRange.addEventListener("input", rerenderTheme);
+
+applyTheme("light-frosted", 0.66);
+render();
+</script>
+</body>
+</html>

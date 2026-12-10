@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Todo 卡专题 · UI 预览</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color-scheme: light; }
+  body {
+    margin: 0; padding: 24px 28px 60px;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--td-text-primary);
+    background:
+      radial-gradient(900px 520px at 12% 0%, var(--wall-a), transparent 62%),
+      radial-gradient(760px 520px at 88% 6%, var(--wall-b), transparent 60%),
+      radial-gradient(900px 600px at 50% 100%, var(--wall-c), transparent 65%),
+      linear-gradient(160deg, var(--wall-d), var(--wall-e) 45%, var(--wall-f));
+    min-height: 100vh; -webkit-font-smoothing: antialiased;
+  }
+  html[data-td-scheme="light"] { --wall-a:#cfe0f5; --wall-b:#e9d9f2; --wall-c:#d6ebe4; --wall-d:#eef2f8; --wall-e:#e7edf6; --wall-f:#f4f1f6; }
+  html[data-td-scheme="dark"] { color-scheme: dark; --wall-a:#1b2436; --wall-b:#2a2233; --wall-c:#17282a; --wall-d:#0d1117; --wall-e:#121722; --wall-f:#101620; }
+
+  .page-head h1 { font-size: 19px; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01em; }
+  .page-head p { margin: 0 0 14px; font-size: 12px; color: var(--td-text-muted); line-height: 1.7; max-width: 860px; }
+
+  .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 18px; border-radius: 12px; border: 1px solid var(--td-card-border); background: var(--td-item-bg); }
+  .controls label { font-size: 11.5px; color: var(--td-text-muted); display: flex; align-items: center; gap: 6px; }
+  .controls select { font: inherit; font-size: 11.5px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--td-card-border); background: var(--td-card-bg); color: var(--td-text-primary); }
+  .controls input[type="range"] { width: 140px; accent-color: var(--td-accent); }
+  .hud { margin-left: auto; font-size: 11px; color: var(--td-text-muted); font-variant-numeric: tabular-nums; }
+  .hud b { color: var(--td-text-primary); font-weight: 600; }
+
+  .review-note { border-left: 3px solid var(--td-accent); background: var(--td-item-bg); border-radius: 10px; padding: 10px 14px; font-size: 12px; line-height: 1.8; color: var(--td-text-muted); margin-bottom: 24px; }
+  .review-note b { color: var(--td-text-primary); }
+
+  .stage { margin-bottom: 34px; }
+  .stage-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .stage-head h2 { font-size: 14px; margin: 0; font-weight: 650; }
+  .stage-head span { font-size: 11px; color: var(--td-text-muted); }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+
+  /* ---------- 卡片外壳 ---------- */
+  .card {
+    width: 264px; border-radius: 14px; padding: 10px;
+    background: var(--td-card-bg); border: 1px solid var(--td-card-border);
+    box-shadow: 0 10px 30px rgb(var(--td-scrim-rgb) / calc(var(--td-scrim-base-alpha) * 1.6));
+    backdrop-filter: blur(14px);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .card.small { width: 300px; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; }
+  .card-head .t { font-size: 12px; font-weight: 650; }
+  .card-head .tools { display: flex; gap: 2px; }
+  .icon-btn { width: 22px; height: 22px; border-radius: 7px; border: 0; background: transparent; color: var(--td-text-muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-btn:hover { background: var(--td-item-bg); color: var(--td-text-primary); }
+
+  .tabs { display: flex; gap: 4px; }
+  .tab { font-size: 10px; padding: 3px 9px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--td-text-muted); cursor: pointer; }
+  .tab[data-active="true"] { background: var(--td-item-bg); color: var(--td-text-primary); border-color: var(--td-card-border); }
+  .badge { font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--td-accent); color: #fff; }
+
+  .filters { display: flex; gap: 3px; }
+  .filter { font-size: 10px; padding: 2px 7px; border-radius: 6px; border: 0; background: transparent; color: var(--td-text-muted); cursor: pointer; }
+  .filter[data-active="true"] { background: var(--td-item-bg); color: var(--td-text-primary); }
+
+  .input-row { display: flex; align-items: center; gap: 6px; }
+  .prio { width: 22px; height: 22px; border-radius: 7px; border: 1px solid var(--td-card-border); background: var(--td-item-bg); display: grid; place-items: center; flex: none; }
+  .prio i { width: 8px; height: 8px; border-radius: 50%; background: #d98a3d; display: block; }
+  .input-row input { flex: 1; min-width: 0; font: inherit; font-size: 10.5px; padding: 5px 9px; border-radius: 9px; border: 1px solid var(--td-card-border); background: var(--td-item-bg); color: var(--td-text-primary); }
+  .input-row input::placeholder { color: var(--td-text-muted); }
+
+  .list { display: flex; flex-direction: column; gap: 3px; }
+  .item { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 9px; background: var(--td-item-bg); }
+  .item.done { opacity: .62; }
+  .cbox { width: 13px; height: 13px; border-radius: 4px; border: 1.4px solid var(--td-text-muted); flex: none; display: grid; place-items: center; background: transparent; }
+  .cbox.checked { background: var(--td-accent); border-color: var(--td-accent); color: #fff; }
+  .item .txt { flex: 1; min-width: 0; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item.done .txt { text-decoration: line-through; color: var(--td-text-muted); }
+  .item .meta { font-size: 9px; color: var(--td-text-muted); flex: none; }
+  .item .x { font-size: 11px; color: var(--td-text-muted); background: transparent; border: 0; cursor: pointer; }
+  .dot { width: 5px; height: 5px; border-radius: 50%; flex: none; }
+
+  .group { border-radius: 9px; background: var(--td-item-bg); overflow: hidden; }
+  .group-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; font-size: 10px; color: var(--td-text-muted); cursor: pointer; }
+  .group-head .n { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .group-body { display: flex; flex-direction: column; gap: 2px; padding: 0 4px 4px; }
+  .group-body .item { background: transparent; }
+  .hint-line { font-size: 9px; color: var(--td-text-muted); padding: 0 8px 6px; }
+
+  /* ---------- 周期行 ---------- */
+  .rec { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 9px; background: var(--td-item-bg); }
+  .donebtn {
+    width: 17px; height: 17px; border-radius: 50%; flex: none; cursor: pointer;
+    border: 1.5px solid var(--td-accent); background: transparent; color: var(--td-accent);
+    display: grid; place-items: center; padding: 0;
+  }
+  .donebtn:hover { background: rgb(var(--td-accent-rgb) / .16); }
+  .rec .body { flex: 1; min-width: 0; }
+  .rec .rt { font-size: 10.5px; font-weight: 550; }
+  .rec .rm { font-size: 9px; color: var(--td-text-muted); margin-top: 1px; }
+  .more { width: 20px; height: 20px; border-radius: 6px; border: 0; background: transparent; color: var(--td-text-muted); cursor: pointer; }
+  .menu {
+    position: relative; width: 128px; border-radius: 10px; padding: 4px;
+    background: var(--td-card-bg); border: 1px solid var(--td-card-border);
+    box-shadow: 0 10px 24px rgb(var(--td-scrim-rgb) / .22); backdrop-filter: blur(12px);
+  }
+  .menu button { display: block; width: 100%; text-align: left; font: inherit; font-size: 10px; padding: 5px 7px; border-radius: 7px; border: 0; background: transparent; color: var(--td-text-primary); cursor: pointer; }
+  .menu button:hover { background: var(--td-item-bg); }
+  .menu button.danger { color: var(--td-danger); }
+
+  /* ---------- 设置 ---------- */
+  .field { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .field span { font-size: 10.5px; color: var(--td-text-muted); }
+  .field select { font: inherit; font-size: 10px; padding: 3px 6px; border-radius: 7px; border: 1px solid var(--td-card-border); background: var(--td-item-bg); color: var(--td-text-primary); max-width: 118px; }
+  .divider { height: 1px; background: var(--td-card-border); margin: 2px 0; }
+
+  /* ---------- 日历 ---------- */
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+  .cal .wd { text-align: center; font-size: 8.5px; color: var(--td-text-muted); padding: 2px 0; }
+  .day { position: relative; height: 30px; border-radius: 7px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 9px; color: var(--td-text-primary); cursor: pointer; }
+  .day.muted { color: var(--td-text-muted); opacity: .5; }
+  .day.today { box-shadow: inset 0 0 0 1px var(--td-accent); }
+  .day.selected { background: rgb(var(--td-accent-rgb) / .16); color: var(--td-accent); font-weight: 600; }
+  .day.drop { background: rgb(var(--td-accent-rgb) / .1); box-shadow: inset 0 0 0 1px var(--td-accent); }
+  .day .dots { display: flex; gap: 1.5px; }
+  .day .dots i { width: 3px; height: 3px; border-radius: 50%; background: var(--td-accent); display: block; }
+  .day .dots i.warn { background: var(--td-danger); }
+  .day .dots i.done { background: var(--td-success); }
+  .grip { display: inline-flex; align-items: center; gap: 4px; color: var(--td-text-muted); font-size: 8.5px; }
+  .grip b { letter-spacing: 1px; }
+
+  .spec { margin-top: 8px; font-size: 11px; color: var(--td-text-muted); line-height: 1.8; display: flex; flex-wrap: wrap; gap: 4px 14px; max-width: 1040px; }
+  .spec code { font-family: "Cascadia Code", Consolas, monospace; font-size: 10px; }
+  .variant-label { font-size: 10.5px; font-weight: 600; margin: 0 0 6px; }
+  .variant { display: flex; flex-direction: column; }
+  .variant-note { font-size: 10px; color: var(--td-text-muted); margin-top: 6px; line-height: 1.6; width: 264px; }
+  .variant-note b { color: var(--td-text-primary); }
+</style>
+</head>
+<body>
+  <div class="page-head">
+    <h1>Todo 卡专题 · UI 预览</h1>
+    <p>② 已完成的三种摆法并排、④ 周期行新交互、⑤ 六项卡级设置、③ 日历月视图。全部走真令牌，顶部可切主题与透明度。</p>
+  </div>
+
+  <div class="controls">
+    <label>主题
+      <select id="themeSelect">
+        <option value="light-frosted">浅色磨砂</option>
+        <option value="adaptive-clear">自适应清透</option>
+        <option value="soft-mica">深邃云母</option>
+      </select>
+    </label>
+    <label>全局卡片透明度
+      <input id="alphaRange" type="range" min="0.3" max="1" step="0.05" value="0.66" />
+      <span id="alphaVal" style="font-variant-numeric: tabular-nums">66%</span>
+    </label>
+    <div class="hud">明暗 <b id="hudScheme">light</b></div>
+  </div>
+
+  <div class="review-note">
+    <b>这轮只看四件事：</b>① 已完成的三种摆法你选哪个（A/B/C 并排在下面）；② 周期行左侧的圆圈「完成」是否一眼能懂、要不要带「下次 12/10」这行小字；③ 设置六项是不是多了；④ 月历格子里「一条摘要 + 圆点」够不够，还是只要圆点。
+  </div>
+
+  <!-- ② 三种摆法 -->
+  <section class="stage">
+    <div class="stage-head"><h2>② 已完成放哪里</h2><span>同一批数据，三种摆法</span></div>
+    <div class="row">
+
+      <!-- A 折叠 -->
+      <div class="variant">
+        <div class="variant-label">A · 两段式 + 默认折叠（推荐）</div>
+        <div class="card">
+          <div class="card-head">
+            <span class="t">待办</span>
+            <span class="tools"><span class="badge">2 待办</span></span>
+          </div>
+          <div class="tabs">
+            <button class="tab" data-active="true">待办</button>
+            <button class="tab">周期</button>
+            <button class="tab">日历</button>
+          </div>
+          <div class="filters">
+            <button class="filter" data-active="true">全部</button>
+            <button class="filter">未完成</button>
+          </div>
+          <div class="input-row">
+            <button class="prio" title="优先级"><i></i></button>
+            <input placeholder="输入待办后按 Enter 添加..." />
+          </div>
+          <div class="list">
+            <div class="item">
+              <span class="dot" style="background:#e11d48"></span>
+              <span class="cbox"></span>
+              <span class="txt">10:00 站会</span>
+              <span class="meta">今天 10:00</span>
+            </div>
+            <div class="item">
+              <span class="dot" style="background:#d98a3d"></span>
+              <span class="cbox"></span>
+              <span class="txt">交季度报表</span>
+              <span class="meta">明天 09:00</span>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-head">
+              <span>已完成</span>
+              <span class="n">3 ›</span>
+            </div>
+          </div>
+        </div>
+        <div class="variant-note"><b>最省地方</b>：未完成永远在上；已完成收成一行，点开才占位置。</div>
+      </div>
+
+      <!-- A 展开 -->
+      <div class="variant">
+        <div class="variant-label">A · 点开已完成之后</div>
+        <div class="card">
+          <div class="card-head">
+            <span class="t">待办</span>
+            <span class="tools"><span class="badge">2 待办</span></span>
+          </div>
+          <div class="tabs">
+            <button class="tab" data-active="true">待办</button>
+            <button class="tab">周期</button>
+            <button class="tab">日历</button>
+          </div>
+          <div class="filters">
+            <button class="filter" data-active="true">全部</button>
+            <button class="filter">未完成</button>
+          </div>
+          <div class="input-row">
+            <button class="prio" title="优先级"><i></i></button>
+            <input placeholder="输入待办后按 Enter 添加..." />
+          </div>
+          <div class="list">
+            <div class="item">
+              <span class="dot" style="background:#e11d48"></span>
+              <span class="cbox"></span>
+              <span class="txt">10:00 站会</span>
+              <span class="meta">今天 10:00</span>
+            </div>
+            <div class="item">
+              <span class="dot" style="background:#d98a3d"></span>
+              <span class="cbox"></span>
+              <span class="txt">交季度报表</span>
+              <span class="meta">明天 09:00</span>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-head"><span>已完成</span><span class="n">3 ⌄</span></div>
+            <div class="group-body">
+              <div class="item done">
+                <span class="cbox checked">
+                  <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+                </span>
+                <span class="txt">买咖啡豆</span>
+                <span class="meta">昨天</span>
+              </div>
+              <div class="item done">
+                <span class="cbox checked">
+                  <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+                </span>
+                <span class="txt">续签域名</span>
+                <span class="meta">昨天</span>
+              </div>
+              <div class="item done">
+                <span class="cbox checked">
+                  <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+                </span>
+                <span class="txt">回邮件给王工</span>
+                <span class="meta">12/07</span>
+              </div>
+            </div>
+            <div class="hint-line">按完成时间倒序，点勾可撤销</div>
+          </div>
+        </div>
+        <div class="variant-note"><b>撤销便宜</b>：点回勾就还原，不需要去筛选页找。</div>
+      </div>
+
+      <!-- B 置底 -->
+      <div class="variant">
+        <div class="variant-label">B · 置底不折叠</div>
+        <div class="card">
+          <div class="card-head">
+            <span class="t">待办</span>
+            <span class="tools"><span class="badge">2 待办</span></span>
+          </div>
+          <div class="tabs">
+            <button class="tab" data-active="true">待办</button>
+            <button class="tab">周期</button>
+            <button class="tab">日历</button>
+          </div>
+          <div class="filters">
+            <button class="filter" data-active="true">全部</button>
+            <button class="filter">未完成</button>
+            <button class="filter">已完成</button>
+          </div>
+          <div class="input-row">
+            <button class="prio" title="优先级"><i></i></button>
+            <input placeholder="输入待办后按 Enter 添加..." />
+          </div>
+          <div class="list">
+            <div class="item">
+              <span class="dot" style="background:#e11d48"></span>
+              <span class="cbox"></span>
+              <span class="txt">10:00 站会</span>
+              <span class="meta">今天 10:00</span>
+            </div>
+            <div class="item">
+              <span class="dot" style="background:#d98a3d"></span>
+              <span class="cbox"></span>
+              <span class="txt">交季度报表</span>
+              <span class="meta">明天 09:00</span>
+            </div>
+            <div class="item done">
+              <span class="cbox checked"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+              <span class="txt">买咖啡豆</span>
+              <span class="meta">昨天</span>
+            </div>
+            <div class="item done">
+              <span class="cbox checked"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+              <span class="txt">续签域名</span>
+              <span class="meta">昨天</span>
+            </div>
+            <div class="item done">
+              <span class="cbox checked"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+              <span class="txt">回邮件给王工</span>
+              <span class="meta">12/07</span>
+            </div>
+          </div>
+        </div>
+        <div class="variant-note"><b>最简单，但会滚</b>：已完成一多，未完成就被压到上面看不全。</div>
+      </div>
+
+      <!-- C 只留筛选 -->
+      <div class="variant">
+        <div class="variant-label">C · 只留筛选页</div>
+        <div class="card">
+          <div class="card-head">
+            <span class="t">待办</span>
+            <span class="tools"><span class="badge">2 待办</span></span>
+          </div>
+          <div class="tabs">
+            <button class="tab" data-active="true">待办</button>
+            <button class="tab">周期</button>
+            <button class="tab">日历</button>
+          </div>
+          <div class="filters">
+            <button class="filter" data-active="true">未完成</button>
+            <button class="filter">已完成</button>
+          </div>
+          <div class="input-row">
+            <button class="prio" title="优先级"><i></i></button>
+            <input placeholder="输入待办后按 Enter 添加..." />
+          </div>
+          <div class="list">
+            <div class="item">
+              <span class="dot" style="background:#e11d48"></span>
+              <span class="cbox"></span>
+              <span class="txt">10:00 站会</span>
+              <span class="meta">今天 10:00</span>
+            </div>
+            <div class="item">
+              <span class="dot" style="background:#d98a3d"></span>
+              <span class="cbox"></span>
+              <span class="txt">交季度报表</span>
+              <span class="meta">明天 09:00</span>
+            </div>
+            <div class="item"><span class="dots"> </span></div>
+          </div>
+          <div class="hint-line">已完成 3 条 · 切到「已完成」查看</div>
+        </div>
+        <div class="variant-note"><b>最干净</b>：列表里永远看不到已完成；但刚勾完想撤销要多一步。</div>
+      </div>
+
+    </div>
+    <div class="spec">
+      <span>卡片默认 <code>280 × 260</code>，预览按 264 宽画</span>
+      <span>已完成按 <code>completedAt</code> 倒序</span>
+      <span>折叠阈值默认 0（有就收起），可在设置里改</span>
+    </div>
+  </section>
+
+  <!-- ④ 周期行 -->
+  <section class="stage">
+    <div class="stage-head"><h2>④ 周期条目怎么点「完成」</h2><span>行首圆圈 + 行尾 ⋯，不再用 checkbox</span></div>
+    <div class="row">
+      <div class="card small">
+        <div class="card-head"><span class="t">周期</span><span class="tools"><span class="badge">2 待提醒</span></span></div>
+        <div class="tabs">
+          <button class="tab">待办</button>
+          <button class="tab" data-active="true">周期</button>
+          <button class="tab">日历</button>
+        </div>
+        <div class="list">
+          <div class="rec">
+            <button class="donebtn" title="完成本次（下次 12/10 09:00）">
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+            </button>
+            <span class="body">
+              <div class="rt">工作日打卡</div>
+              <div class="rm">工作日 09:00 · 下次 12/10 09:00</div>
+            </span>
+            <button class="more" title="更多">⋯</button>
+          </div>
+          <div class="rec">
+            <button class="donebtn" title="完成本次（下次 12/12 20:00）">
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+            </button>
+            <span class="body">
+              <div class="rt">浇花</div>
+              <div class="rm">每 3 天 20:00 · 下次 12/12 20:00</div>
+            </span>
+            <button class="more" title="更多">⋯</button>
+          </div>
+          <div class="rec" style="opacity:.55">
+            <span class="donebtn" style="border-color: var(--td-success); color: var(--td-success); background: rgb(var(--td-success-rgb, 45 212 191) / .14)">
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+            </span>
+            <span class="body">
+              <div class="rt">周报</div>
+              <div class="rm">本次已完成 09:12 · 下次 12/14 09:00</div>
+            </span>
+            <button class="more" title="更多">⋯</button>
+          </div>
+        </div>
+        <div class="hint-line">点圆圈 = 完成本次；「跳过」在 ⋯ 里，不计数</div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <div class="menu">
+          <button>完成本次</button>
+          <button>跳过本次</button>
+          <button>暂停此周期</button>
+          <button>编辑规则</button>
+          <button class="danger">删除</button>
+        </div>
+        <div class="variant-note" style="margin-top:0"><b>⋯ 菜单</b>：完成与跳过分开，犹豫成本低；「暂停」控制长期静默。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ⑤ 设置 -->
+  <section class="stage">
+    <div class="stage-head"><h2>⑤ 卡片设置（6 项）</h2><span>卡级设置，全局项在设置窗</span></div>
+    <div class="row">
+      <div class="card small">
+        <div class="card-head"><span class="t">待办 · 设置</span><span class="tools"><button class="icon-btn">×</button></span></div>
+        <div class="field"><span>默认 Tab</span><select><option>待办</option><option>周期</option><option>日历</option></select></div>
+        <div class="field"><span>排序方式</span><select><option>按提醒时间</option><option>手动</option></select></div>
+        <div class="field"><span>已完成显示</span><select><option>折叠</option><option>隐藏</option><option>常显</option></select></div>
+        <div class="field"><span>默认提醒提前量</span><select><option>不提前</option><option>提前 5 分钟</option><option>提前 10 分钟</option><option>提前 30 分钟</option></select></div>
+        <div class="divider"></div>
+        <div class="field"><span>周起始日</span><select><option>周一</option><option>周日</option></select></div>
+        <div class="field"><span>提醒通道</span><select><option>自动</option><option>胶囊</option><option>系统通知</option></select></div>
+      </div>
+      <div class="variant-note" style="margin-top:0; width:320px">
+        <b>拆两组的理由</b>：上面三项影响列表长什么样，下面三项影响时间与日历。分组比一条长列表好扫。<br /><br />
+        <b>「提醒通道」为什么在卡里</b>：你要求 todo 能自己决定交给胶囊还是 Windows 通知；它写在来源卡上，胶囊不存在时自动降级。
+      </div>
+    </div>
+  </section>
+
+  <!-- ③ 日历 -->
+  <section class="stage">
+    <div class="stage-head"><h2>③ 日历 Tab（月视图 + 当天明细）</h2><span>先看密度，拖拽冲突下一步单独定</span></div>
+    <div class="row">
+      <div class="card" style="width:300px">
+        <div class="card-head"><span class="t">日历 · 2026 年 12 月</span><span class="tools"><button class="icon-btn">‹</button><button class="icon-btn">›</button></span></div>
+        <div class="tabs">
+          <button class="tab">待办</button>
+          <button class="tab">周期</button>
+          <button class="tab" data-active="true">日历</button>
+        </div>
+        <div class="cal">
+          <span class="wd">一</span><span class="wd">二</span><span class="wd">三</span><span class="wd">四</span><span class="wd">五</span><span class="wd">六</span><span class="wd">日</span>
+          <div class="day muted"><span>30</span></div>
+          <div class="day"><span>1</span><span class="dots"><i></i></span></div>
+          <div class="day"><span>2</span></div>
+          <div class="day"><span>3</span><span class="dots"><i></i></span></div>
+          <div class="day"><span>4</span><span class="dots"><i></i></span></div>
+          <div class="day"><span>5</span></div>
+          <div class="day"><span>6</span></div>
+
+          <div class="day"><span>7</span><span class="dots"><i class="done"></i></span></div>
+          <div class="day"><span>8</span></div>
+          <div class="day today selected"><span>9</span><span class="dots"><i></i><i></i><i class="warn"></i></span></div>
+          <div class="day drop"><span>10</span><span class="dots"><i></i></span></div>
+          <div class="day"><span>11</span></div>
+          <div class="day"><span>12</span><span class="dots"><i></i></span></div>
+          <div class="day"><span>13</span></div>
+
+          <div class="day"><span>14</span><span class="dots"><i></i></span></div>
+          <div class="day"><span>15</span></div>
+          <div class="day"><span>16</span></div>
+          <div class="day"><span>17</span></div>
+          <div class="day"><span>18</span></div>
+          <div class="day"><span>19</span></div>
+          <div class="day"><span>20</span></div>
+        </div>
+        <div class="divider"></div>
+        <div class="list">
+          <div class="item">
+            <span class="grip" title="按住拖动可改期"><b>⋮⋮</b></span>
+            <span class="cbox"></span>
+            <span class="txt">10:00 站会</span>
+            <span class="meta">10:00</span>
+          </div>
+          <div class="item">
+            <span class="grip"><b>⋮⋮</b></span>
+            <span class="cbox"></span>
+            <span class="txt">交季度报表</span>
+            <span class="meta">17:00</span>
+          </div>
+          <div class="item">
+            <span class="dot" style="background:var(--td-accent)"></span>
+            <span class="txt" style="color:var(--td-text-muted)">工作时间打卡</span>
+            <span class="meta">预期</span>
+          </div>
+        </div>
+      </div>
+      <div class="variant-note" style="margin-top:0; width:330px">
+        <b>格子里只放圆点</b>：一条摘要 + 3 个点，在 264 宽下会把数字挤掉；圆点用颜色区分别：强调=待处理，红=已过期，绿=已完成。<br /><br />
+        <b>拖拽用左侧手柄</b>：避开与「卡片整体拖动」抢手势，按住 <b>⋮⋮</b> 才进入改期；一次性条目可拖，周期条目只读（标「预期」）。
+      </div>
+    </div>
+    <div class="spec">
+      <span>展开当天明细在格子下方，不弹层</span>
+      <span>周期条目显示为「预期」，不可拖</span>
+      <span>月视图宽度 &lt; 320 时降级为 agenda 列表</span>
+    </div>
+  </section>
+
+<script>
+/* 与 src/shared/themeEngine.ts 对齐的最小实现，只为验证令牌驱动 */
+const THEMES = {
+  "light-frosted": {
+    "--td-card-bg": "rgba(255, 255, 255, 0.66)", "--td-card-border": "rgba(255, 255, 255, 0.78)",
+    "--td-text-primary": "#0f172a", "--td-text-muted": "#475569",
+    "--td-item-bg": "rgba(255, 255, 255, 0.56)", "--td-accent": "#2563eb",
+    "--td-danger": "#e11d48", "--td-success": "#0f766e",
+    "--td-scrim-rgb": "15 23 42", "--td-scrim-base-alpha": "0.1"
+  },
+  "adaptive-clear": {
+    "--td-card-bg": "rgba(255, 255, 255, 0.34)", "--td-card-border": "rgba(255, 255, 255, 0.52)",
+    "--td-text-primary": "#0f172a", "--td-text-muted": "#334155",
+    "--td-item-bg": "rgba(255, 255, 255, 0.34)", "--td-accent": "#2563eb",
+    "--td-danger": "#e11d48", "--td-success": "#0f766e",
+    "--td-scrim-rgb": "15 23 42", "--td-scrim-base-alpha": "0.1"
+  },
+  "soft-mica": {
+    "--td-card-bg": "rgba(34, 40, 52, 0.72)", "--td-card-border": "rgba(255, 255, 255, 0.14)",
+    "--td-text-primary": "#f1f5f9", "--td-text-muted": "#94a3b8",
+    "--td-item-bg": "rgba(255, 255, 255, 0.06)", "--td-accent": "#38bdf8",
+    "--td-danger": "#fb7185", "--td-success": "#2dd4bf",
+    "--td-scrim-rgb": "255 255 255", "--td-scrim-base-alpha": "0.12"
+  }
+};
+const MIN_ALPHA = 0.3, MAX_ALPHA = 1, CONTRAST_THRESHOLD = 0.55;
+const clampAlpha = (v) => Math.min(MAX_ALPHA, Math.max(MIN_ALPHA, Number(v) || 0.66));
+const parseColor = (raw) => {
+  const m = String(raw).match(/rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?\s*\)/i);
+  if (m) return { rgb: `${+m[1]} ${+m[2]} ${+m[3]}`, alpha: m[4] !== undefined ? Number(m[4]) : 1 };
+  const h = String(raw).replace("#", "");
+  if (h.length === 6) return { rgb: `${parseInt(h.slice(0,2),16)} ${parseInt(h.slice(2,4),16)} ${parseInt(h.slice(4,6),16)}`, alpha: 1 };
+  return null;
+};
+const schemeOf = (tokens) => {
+  const raw = (tokens["--td-text-primary"] || "#0f172a").replace("#", "");
+  if (raw.length < 6) return "light";
+  const r = parseInt(raw.slice(0,2),16), g = parseInt(raw.slice(2,4),16), b = parseInt(raw.slice(4,6),16);
+  if ([r,g,b].some(Number.isNaN)) return "light";
+  return ((0.2126*r + 0.7152*g + 0.0722*b) / 255) > 0.5 ? "dark" : "light";
+};
+
+function applyTheme(themeId, alphaRaw) {
+  const tokens = THEMES[themeId];
+  const root = document.documentElement;
+  const alpha = clampAlpha(alphaRaw);
+  const card = parseColor(tokens["--td-card-bg"]);
+  const item = parseColor(tokens["--td-item-bg"]);
+  const border = parseColor(tokens["--td-card-border"]);
+  const accent = parseColor(tokens["--td-accent"]);
+  const success = parseColor(tokens["--td-success"]);
+
+  root.dataset.tdScheme = schemeOf(tokens);
+  Object.entries(tokens).forEach(([k, v]) => { if (k.startsWith("--td-")) root.style.setProperty(k, v); });
+  root.style.setProperty("--td-card-rgb", card.rgb);
+  root.style.setProperty("--td-item-rgb", item.rgb);
+  root.style.setProperty("--td-accent-rgb", accent.rgb);
+  root.style.setProperty("--td-success-rgb", success.rgb);
+
+  const detailScale = Math.max(0.45, Math.min(1.5, alpha / Math.max(card.alpha, 0.2)));
+  const itemAlpha = Math.min(0.95, Math.max(0.04, item.alpha * detailScale));
+  const borderAlpha = Math.min(1, Math.max(0.12, border.alpha * detailScale));
+
+  root.style.setProperty("--td-alpha", String(alpha));
+  root.style.setProperty("--td-card-bg", `rgb(${card.rgb} / ${alpha})`);
+  root.style.setProperty("--td-item-bg", `rgb(${item.rgb} / ${itemAlpha.toFixed(3)})`);
+  root.style.setProperty("--td-card-border", `rgb(${border.rgb} / ${borderAlpha.toFixed(3)})`);
+  root.dataset.tdAlphaContrast = alpha < CONTRAST_THRESHOLD ? "1" : "0";
+
+  document.getElementById("hudScheme").textContent = root.dataset.tdScheme;
+  document.getElementById("alphaVal").textContent = Math.round(alpha * 100) + "%";
+}
+
+const themeSelect = document.getElementById("themeSelect");
+const alphaRange = document.getElementById("alphaRange");
+const rerender = () => applyTheme(themeSelect.value, alphaRange.value);
+themeSelect.addEventListener("change", rerender);
+alphaRange.addEventListener("input", rerender);
+rerender();
+</script>
+</body>
+</html>

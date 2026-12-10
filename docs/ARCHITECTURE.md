@@ -24,6 +24,7 @@
 | `desktop` | `index.html` | `DesktopApp.tsx` | 启动唯一预创建窗口；对齐主显示器工作区，置底紧贴 `Progman`/`WorkerW` 之上、普通应用之下（`GWLP_HWNDPARENT` 绑定 Shell 宿主免疫 `Win+D`） |
 | `drawer` | `drawer.html` | `DrawerApp.tsx` | 首次边缘悬停或快捷键（默认 `Alt+\`）触发时 `ensure_drawer_window` 懒创建；启用 Win32 DWM Acrylic；关闭/隐藏时 `hide()` + WebView2 `TrySuspend` 挂起 |
 | `settings` | `settings.html` | `SettingsApp.tsx` | 点击打开设置时 `ensure_settings_window` 懒创建；关闭窗口直接销毁回收 WebView2 进程 |
+| `capsule` | `capsule.html` | `CapsuleApp.tsx` | 提醒到点时 `ensure_capsule_window` 懒创建：透明、置顶、跳过任务栏、`WS_EX_NOACTIVATE` 防夺焦；折叠 220×44 / 展开 380 宽，未读清零后 `hide()`，空闲 5 分钟由前端主动关闭 |
 
 ### 关键 Win32 原生模块（`src-tauri/src/win32/`）
 - `desktop_layer.rs`：通过无锁 `WH_MOUSE_LL` 钩子记录光标坐标，唤醒单一串行线程 `deck-pane-hit-test-apply` 结合 `HitRegionTracker` 与 `WindowFromPoint` 切换 `WS_EX_TRANSPARENT`，实现**卡片可交互、空白壁纸 100% 鼠标穿透**，并防跨线程脱节锁死。
@@ -103,6 +104,7 @@ flowchart LR
 | `plugin`（`builtin.mail` / `mail`） | `MailCard.tsx` | `data.db` (`mail_accounts` / `mail_messages` / `mail_channel_settings` / `mail_drafts` / `contacts`) + `VaultStore` | `state:mail-updated` / `state:contacts-updated` |
 | `plugin` (`builtin.*`) | `BuiltinPluginCards.tsx` | `cards.json` (`pluginConfig`) / `data.db` | `state:cards-updated` / `state:clipboard-updated` |
 | `plugin`（第三方外部） | `PluginCardHost.tsx` | `cards.json` (`pluginConfig`) | `state:cards-updated` + `td-plugin-context` |
+| `plugin` (`reminder-board`) | `ReminderManagerPanel.tsx`（提醒管理面板） | `data.db` (`reminders` / `reminder_events`) | `state:reminders-updated` / `reminder:due` / `reminder:acted` |
 
 ---
 
@@ -145,6 +147,18 @@ flowchart LR
 - 新增命令：`get/save_mail_channel_settings`、`test_smtp_channel`、`send_mail`、`list/save/delete_mail_draft`、`test_ldap_connection`、`sync_contacts`、`query_contacts`。
 
 ---
+
+### 5.2 提醒服务：唯一事实源与三态通道
+
+提醒不再从 `cards.json` 派生，而是独立服务（`src-tauri/src/reminders/`）：
+
+- **存储**：`data.db` 的 `reminders`（规则：一次性 / 周期、`state`）与 `reminder_events`（`fired` / `done` / `skip` / `snooze` 追加流水）。幂等键 `(producer_card_id, source_entry_id)`，同一来源永远只有一行；`reminder_events` 的 `UNIQUE(reminder_id, occurrence_at, action)` 负责去重，**进程重启不会补发旧提醒**。
+- **命令**：`reminder_put` / `reminder_patch` / `reminder_query` / `reminder_expand` / `reminder_act` / `reminder_delete` / `reminder_delete_by_source`；事件 `state:reminders-updated`、`reminder:due`、`reminder:acted`、`card:reveal`。
+- **调度**：每 30 秒查表，错过 10 分钟内补发一次、更久不补。全屏（`SHQueryUserNotificationState`）或勿扰时段下胶囊不展示，提醒记成未读，恢复后仍可查看。
+- **通道求值**：行上 `delivery` > 来源卡 `pluginConfig.reminderDelivery` > 全局 `settings.reminders.defaultDelivery`。`auto` 在胶囊窗口可用时走胶囊，否则降级系统通知；全局关掉胶囊开关（`capsule_enabled = false`）时一律降级系统通知；`capsule` 模式下即使胶囊暂时不可用（全屏 / 勿扰）也**不弹系统通知**，与设置页文案一致；勿扰时段连系统通知也不弹。
+- **胶囊**：`capsule.html` 是独立顶层窗口（不预建、到点懒创建、未读清零即隐藏）。窗口尺寸等于胶囊尺寸（折叠 220×44，展开 380×(62+行数×34)，最多 4 行、超出内部滚动）。**放弃跨窗口毛玻璃**（WebView2 + DirectComposition 下 `SetWindowCompositionAttribute` / `DWMWA_SYSTEMBACKDROP_TYPE` 都拿不到背景模糊），表面取主题卡片色与 `max(0.9, var(--td-alpha))` 的较大值做高对比底板；折叠态在多条待提醒之间每 4 秒轮播。
+- **旧数据**：启动时一次性迁移 `pluginConfig.todos[].remindAt` / `recurrence`，迁移完成写 `settings.reminders.migratedAt`；旧字段只读保留，便于回退。
+
 
 ## 6. 开发新卡片的标准步骤与验证门禁
 

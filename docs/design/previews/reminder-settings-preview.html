@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>提醒设置页 · 方案 A 预览</title>
+    <style>
+      :root {
+        --slate-50: #f8fafc;
+        --slate-100: #f1f5f9;
+        --slate-200: #e2e8f0;
+        --slate-400: #94a3b8;
+        --slate-500: #64748b;
+        --slate-700: #334155;
+        --slate-900: #0f172a;
+        --blue-600: #2563eb;
+        --blue-50: #eff6ff;
+        --blue-200: #bfdbfe;
+        --blue-800: #1e40af;
+        --green-600: #16a34a;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        display: flex;
+        font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+        background: var(--slate-50);
+        color: var(--slate-900);
+        font-size: 12px;
+        -webkit-font-smoothing: antialiased;
+      }
+      .shell { display: flex; height: 100%; width: 1120px; flex: 0 0 1120px; }
+      aside {
+        width: 208px;
+        flex: 0 0 208px;
+        background: #fff;
+        border-right: 1px solid var(--slate-200);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .brand h1 { font-size: 13px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+      .brand p { margin: 2px 0 0; font-size: 11px; color: var(--slate-500); }
+      nav { margin-top: 16px; display: flex; flex-direction: column; gap: 4px; }
+      nav button {
+        all: unset;
+        cursor: pointer;
+        padding: 8px 12px;
+        border-radius: 12px;
+        font-weight: 500;
+        font-size: 12px;
+        color: var(--slate-700);
+        border: 1px solid rgba(226, 232, 240, 0.9);
+        background: linear-gradient(to right, rgba(37, 99, 235, 0.06), #fff 45%);
+      }
+      nav button.active {
+        background: var(--blue-600);
+        border-color: var(--blue-600);
+        color: #fff;
+        box-shadow: 0 3px 10px rgba(37, 99, 235, 0.35);
+      }
+      nav button .tag {
+        float: right;
+        font-size: 9px;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: rgba(37, 99, 235, 0.12);
+        color: var(--blue-600);
+      }
+      nav button.active .tag { background: rgba(255, 255, 255, 0.22); color: #fff; }
+      .side-foot { font-size: 10px; color: var(--slate-400); border-top: 1px solid var(--slate-100); padding-top: 12px; }
+
+      main { flex: 1; padding: 24px; overflow: auto; }
+      .stack { display: flex; flex-direction: column; gap: 18px; max-width: 680px; }
+
+      .notice {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 8px 14px; border-radius: 12px;
+        background: var(--blue-50); border: 1px solid var(--blue-200); color: var(--blue-800);
+      }
+
+      section.card {
+        background: #fff; border: 1px solid var(--slate-200); border-radius: 16px; padding: 18px;
+      }
+      .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+      h2 { font-size: 13px; font-weight: 650; margin: 0; }
+      .desc { margin: 3px 0 0; font-size: 11px; color: var(--slate-500); line-height: 1.6; }
+
+      .options { display: grid; gap: 8px; margin-top: 14px; }
+      .option {
+        display: flex; gap: 10px; align-items: flex-start;
+        border: 1px solid var(--slate-200); border-radius: 12px; padding: 10px 12px;
+        cursor: pointer; transition: border-color 0.15s, background 0.15s;
+      }
+      .option:hover { border-color: rgba(37, 99, 235, 0.45); }
+      .option.selected { border-color: var(--blue-600); background: rgba(37, 99, 235, 0.045); }
+      .dot {
+        width: 14px; height: 14px; margin-top: 1px; flex: 0 0 14px; border-radius: 50%;
+        border: 1.5px solid var(--slate-400);
+      }
+      .option.selected .dot { border: 4px solid var(--blue-600); }
+      .opt-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+      .pill {
+        font-size: 9px; padding: 1px 6px; border-radius: 999px;
+        background: rgba(37, 99, 235, 0.12); color: var(--blue-600); font-weight: 600;
+      }
+      .opt-desc { font-size: 11px; color: var(--slate-500); margin-top: 2px; line-height: 1.55; }
+
+      .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--slate-100); }
+      .row:first-of-type { border-top: 0; }
+      .row .title { font-weight: 600; }
+      .row .sub { font-size: 11px; color: var(--slate-500); margin-top: 2px; }
+
+      .switch { width: 34px; height: 20px; border-radius: 999px; background: var(--blue-600); position: relative; flex: 0 0 34px; }
+      .switch::after { content: ""; position: absolute; top: 2px; left: 16px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2); }
+      .switch.off { background: var(--slate-200); }
+      .switch.off::after { left: 2px; }
+
+      select, input[type="time"] {
+        font: inherit; color: var(--slate-700);
+        border: 1px solid var(--slate-200); border-radius: 10px; padding: 5px 8px; background: #fff;
+      }
+      .time-group { display: flex; align-items: center; gap: 6px; }
+      .time-group .dash { color: var(--slate-400); }
+
+      .footer-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+      .btn {
+        border: 0; cursor: pointer; font: inherit; font-weight: 600;
+        padding: 7px 14px; border-radius: 10px; color: #fff;
+        background: linear-gradient(180deg, #3b82f6, var(--blue-600));
+        box-shadow: 0 3px 10px rgba(37, 99, 235, 0.3);
+      }
+      .btn.ghost { background: #fff; color: var(--slate-700); border: 1px solid var(--slate-200); box-shadow: none; font-weight: 500; }
+      .hint { font-size: 11px; color: var(--slate-500); }
+
+      /* 右侧胶囊示意：独立说明列，不压内容 */
+      .capsule-demo {
+        width: 320px; flex: 0 0 320px; height: 100%;
+        background: #fff; border-left: 1px solid var(--slate-200); padding: 24px;
+      }
+      .capsule-demo .label { font-size: 10px; color: var(--slate-400); margin-bottom: 8px; letter-spacing: 0.04em; }
+      .capsule {
+        display: flex; align-items: center; gap: 10px;
+        background: rgba(255, 255, 255, 0.92);
+        border: 1px solid var(--slate-200);
+        border-radius: 999px;
+        padding: 8px 12px 8px 8px;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+        backdrop-filter: blur(10px);
+      }
+      .bell {
+        width: 26px; height: 26px; border-radius: 50%; flex: 0 0 26px;
+        display: grid; place-items: center; background: rgba(37, 99, 235, 0.14); color: var(--blue-600);
+        font-size: 13px;
+      }
+      .capsule .t { font-weight: 650; font-size: 11.5px; }
+      .capsule .s { font-size: 9.5px; color: var(--slate-500); }
+      .badge {
+        margin-left: auto; min-width: 18px; height: 18px; border-radius: 999px;
+        background: var(--blue-600); color: #fff; font-size: 10px; font-weight: 700;
+        display: grid; place-items: center; padding: 0 5px;
+      }
+      .capsule-arrow { font-size: 10px; color: var(--slate-400); margin: 10px 0 0 4px; }
+      .caret { color: var(--slate-400); font-size: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <aside>
+        <div>
+          <div class="brand">
+            <h1>Deck Pane 工具坞</h1>
+            <p>设置与插件中心</p>
+          </div>
+          <nav>
+            <button>通用与双态</button>
+            <button class="active">提醒 <span class="tag">新</span></button>
+            <button>边缘与热区</button>
+            <button>全局快捷键</button>
+            <button>主题与外观</button>
+            <button>插件管理</button>
+            <button>数据与备份</button>
+            <button>隐私与安全</button>
+          </nav>
+        </div>
+        <div class="side-foot">Deck Pane 双模桌面引擎</div>
+      </aside>
+
+      <main>
+        <div class="stack">
+          <div class="notice">
+            <span>已发送测试提醒：15 秒后到点，稍后看屏幕顶部</span>
+            <span style="cursor: pointer; color: #60a5fa">×</span>
+          </div>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2>提醒通道</h2>
+                <p class="desc">到点提醒走哪条路。卡片自己的设置优先级更高，这里是全局默认。</p>
+              </div>
+            </div>
+            <div class="options">
+              <label class="option selected">
+                <span class="dot"></span>
+                <span>
+                  <span class="opt-title">自动 <span class="pill">推荐</span></span>
+                  <span class="opt-desc">能用胶囊就走胶囊；全屏游戏、演示模式或勿扰时段退回 Windows 通知中心。</span>
+                </span>
+              </label>
+              <label class="option">
+                <span class="dot"></span>
+                <span>
+                  <span class="opt-title">只走胶囊</span>
+                  <span class="opt-desc">不弹系统通知。胶囊暂时不可用时，提醒会记成未读，等胶囊恢复再显示。</span>
+                </span>
+              </label>
+              <label class="option">
+                <span class="dot"></span>
+                <span>
+                  <span class="opt-title">只走系统通知</span>
+                  <span class="opt-desc">完全不弹胶囊，所有提醒进通知中心。适合不想在桌面上再看到浮层的人。</span>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2>勿扰时段</h2>
+                <p class="desc">时段内的提醒只进通知中心，不弹胶囊；结束后胶囊会带着未读角标回来。</p>
+              </div>
+              <div class="switch" role="switch" aria-checked="true"></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="title">时段</div>
+                <div class="sub">支持跨零点，例如 22:00 — 07:00</div>
+              </div>
+              <div class="time-group">
+                <input type="time" value="22:00" />
+                <span class="dash">—</span>
+                <input type="time" value="07:00" />
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2>新建提醒的默认值</h2>
+                <p class="desc">卡片里没单独设置时用它；已有提醒不会被改写。</p>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="title">默认提前量</div>
+                <div class="sub">在设定的时间点之前多少分钟提醒</div>
+              </div>
+              <select>
+                <option>不提前</option>
+                <option>提前 5 分钟</option>
+                <option selected>提前 10 分钟</option>
+                <option>提前 30 分钟</option>
+              </select>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2>胶囊</h2>
+                <p class="desc">屏幕顶部居中的那条提醒，不抢焦点、不占任务栏。</p>
+              </div>
+              <div class="switch" role="switch" aria-checked="true"></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="title">隐藏 5 分钟后自动回收</div>
+                <div class="sub">下次到点重新创建；常驻会一直占着屏幕顶部一条，所以默认关掉回收没有开关</div>
+              </div>
+              <span class="pill">固定行为</span>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2>验证一下</h2>
+                <p class="desc">生成一条 15 秒后的提醒，用来确认从数据到弹出的整条链路是通的。</p>
+              </div>
+            </div>
+            <div class="footer-actions">
+              <button class="btn">发送测试提醒</button>
+              <button class="btn ghost">打开提醒管理面板</button>
+              <span class="hint">测试提醒不会进入待办，也不会被统计</span>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <div class="capsule-demo">
+      <div class="label">到点后屏幕顶部会出现</div>
+      <div class="capsule">
+        <span class="bell">🔔</span>
+        <span>
+          <div class="t">测试提醒</div>
+          <div class="s">已到点 · 现在</div>
+        </span>
+        <span class="badge">1</span>
+        <span class="caret">⌄</span>
+      </div>
+      <div class="capsule-arrow">点一下展开，可完成 / 稍后 10 分钟 / 跳过 / 打开来源</div>
+
+      <div style="margin-top: 28px">
+        <div class="label">怎么进来</div>
+        <ol style="margin: 8px 0 0; padding-left: 16px; color: #334155; line-height: 1.9; font-size: 11px">
+          <li>托盘图标右键 → 设置</li>
+          <li>桌面右下悬浮球 → 设置</li>
+          <li>全局快捷键打开设置窗</li>
+        </ol>
+        <div class="label" style="margin-top: 22px">为什么要独立一页</div>
+        <p style="margin: 8px 0 0; font-size: 11px; color: #64748b; line-height: 1.75">
+          胶囊没弹时，提醒设置不能挂在胶囊上；塞在「通用与双态」里又没人找得到。
+          独立页签同时承载三件事：通道、勿扰、以及一个能自证链路的测试按钮。
+        </p>
+      </div>
+    </div>
+  </body>
+</html>

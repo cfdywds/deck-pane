@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>提醒胶囊 · UI 预览 v2（主题驱动）</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color-scheme: light; }
+  body {
+    margin: 0;
+    padding: 24px 28px 60px;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--td-text-primary);
+    background:
+      radial-gradient(900px 520px at 12% 0%, var(--wall-a), transparent 62%),
+      radial-gradient(760px 520px at 88% 6%, var(--wall-b), transparent 60%),
+      radial-gradient(900px 600px at 50% 100%, var(--wall-c), transparent 65%),
+      linear-gradient(160deg, var(--wall-d), var(--wall-e) 45%, var(--wall-f));
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  html[data-td-scheme="light"] {
+    --wall-a: #cfe0f5; --wall-b: #e9d9f2; --wall-c: #d6ebe4;
+    --wall-d: #eef2f8; --wall-e: #e7edf6; --wall-f: #f4f1f6;
+  }
+  html[data-td-scheme="dark"] {
+    color-scheme: dark;
+    --wall-a: #1b2436; --wall-b: #2a2233; --wall-c: #17282a;
+    --wall-d: #0d1117; --wall-e: #121722; --wall-f: #101620;
+  }
+
+  /* 低透明度下的文字兜底，与应用同一套 data 属性 */
+  html[data-td-alpha-contrast="1"] .ritem .rt,
+  html[data-td-alpha-contrast="1"] .capsule .t1,
+  html[data-td-alpha-contrast="1"] .prow .pt {
+    text-shadow: 0 1px 2px rgb(15 23 42 / 0.28);
+  }
+  html[data-td-scheme="dark"][data-td-alpha-contrast="1"] .ritem .rt,
+  html[data-td-scheme="dark"][data-td-alpha-contrast="1"] .capsule .t1,
+  html[data-td-scheme="dark"][data-td-alpha-contrast="1"] .prow .pt {
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  }
+
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+  .page-head h1 { font-size: 19px; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01em; }
+  .page-head p { margin: 0; font-size: 12px; color: var(--td-text-muted); line-height: 1.7; max-width: 820px; }
+
+  .controls {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 10px 14px; margin-bottom: 18px; border-radius: 12px;
+    border: 1px solid var(--td-card-border); background: var(--td-item-bg);
+  }
+  .controls label { font-size: 11.5px; color: var(--td-text-muted); display: flex; align-items: center; gap: 6px; }
+  .controls select {
+    font: inherit; font-size: 11.5px; padding: 4px 8px; border-radius: 8px;
+    border: 1px solid var(--td-card-border); background: var(--td-card-bg); color: var(--td-text-primary);
+  }
+  .controls input[type="range"] { width: 150px; accent-color: var(--td-accent); }
+  .hud {
+    margin-left: auto; font-size: 11px; color: var(--td-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .hud b { color: var(--td-text-primary); font-weight: 600; }
+
+  .review-note {
+    border-left: 3px solid var(--td-accent); background: var(--td-item-bg);
+    border-radius: 10px; padding: 10px 14px; font-size: 12px; line-height: 1.8;
+    color: var(--td-text-muted); margin-bottom: 22px;
+  }
+  .review-note b { color: var(--td-text-primary); }
+
+  .stage { margin-bottom: 30px; }
+  .stage-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .stage-head h2 { font-size: 14px; margin: 0; font-weight: 650; }
+  .stage-head span { font-size: 11px; color: var(--td-text-muted); }
+  .desk {
+    position: relative; border-radius: 18px; overflow: hidden;
+    border: 1px solid var(--td-card-border);
+    background:
+      radial-gradient(620px 340px at 18% 10%, var(--wall-b), transparent 62%),
+      radial-gradient(700px 380px at 82% 20%, var(--wall-c), transparent 60%),
+      linear-gradient(140deg, var(--wall-a), var(--wall-b) 55%, var(--wall-c));
+    min-height: 206px;
+  }
+  .desk.tall { min-height: 316px; }
+  .desk::after {
+    content: attr(data-hint); position: absolute; left: 14px; bottom: 12px;
+    font-size: 10px; color: rgb(15 23 42 / 0.38);
+  }
+  html[data-td-scheme="dark"] .desk::after { color: rgb(255 255 255 / 0.32); }
+
+  /* ---------- 胶囊：只吃令牌，不写死颜色 ---------- */
+  .capsule-wrap { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); }
+  .capsule {
+    width: 220px; height: 44px; border-radius: 22px;
+    display: flex; align-items: center; gap: 8px; padding: 0 10px 0 8px;
+    /* 与卡片完全同源：都吃全局卡片透明度，不托底 */
+    background: var(--td-card-bg);
+    border: 1px solid var(--td-card-border);
+    box-shadow: 0 10px 30px rgb(var(--td-scrim-rgb) / calc(var(--td-scrim-base-alpha) * 1.6));
+    backdrop-filter: blur(14px);
+  }
+  .capsule .bell {
+    width: 26px; height: 26px; border-radius: 50%; flex: none;
+    display: grid; place-items: center;
+    background: rgb(var(--td-accent-rgb) / 0.16);
+    color: var(--td-accent);
+  }
+  .capsule .meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+  .capsule .t1 { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .capsule .t2 { font-size: 9.5px; color: var(--td-text-muted); white-space: nowrap; }
+  .capsule .badge {
+    flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+    background: var(--td-accent); color: #fff; font-size: 10px; font-weight: 600;
+    display: grid; place-items: center;
+  }
+  .capsule .chev { flex: none; color: var(--td-text-muted); opacity: .75; }
+  .capsule.expanded {
+    width: 380px; height: auto; border-radius: 18px;
+    flex-direction: column; align-items: stretch; gap: 8px; padding: 10px;
+  }
+  .cap-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+  .cap-head .h { font-size: 11.5px; font-weight: 650; }
+  .cap-head .tools { display: flex; gap: 2px; }
+  .icon-btn {
+    width: 22px; height: 22px; border-radius: 7px; border: 0; background: transparent;
+    color: var(--td-text-muted); display: grid; place-items: center; cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--td-item-bg); color: var(--td-text-primary); }
+
+  .rlist { display: flex; flex-direction: column; gap: 4px; }
+  .ritem {
+    display: flex; align-items: center; gap: 8px; padding: 7px 8px;
+    border-radius: 10px; background: var(--td-item-bg);
+  }
+  .ritem .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--td-accent); }
+  .ritem .body { min-width: 0; flex: 1; }
+  .ritem .rt { font-size: 11px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ritem .rm { font-size: 9.5px; color: var(--td-text-muted); margin-top: 1px; }
+  .ritem .acts { display: flex; gap: 1px; flex: none; }
+  .act {
+    width: 22px; height: 22px; border-radius: 6px; border: 0; background: transparent;
+    color: var(--td-text-muted); display: grid; place-items: center; cursor: pointer;
+  }
+  .act:hover { background: rgb(var(--td-accent-rgb) / 0.14); color: var(--td-accent); }
+  .cap-foot { display: flex; gap: 6px; justify-content: flex-end; padding-top: 2px; }
+  .btn {
+    border: 1px solid var(--td-card-border); background: var(--td-item-bg); color: var(--td-text-primary);
+    border-radius: 8px; padding: 4px 9px; font-size: 10.5px; cursor: pointer;
+  }
+  .btn.primary { background: var(--td-accent); border-color: transparent; color: #fff; font-weight: 600; }
+  .btn.ghost { background: transparent; }
+
+  /* ---------- 系统通知：不属于应用控件，颜色不跟主题 ---------- */
+  .toast {
+    position: absolute; right: 16px; bottom: 16px; width: 320px;
+    border-radius: 12px; padding: 12px 14px;
+    background: rgb(32 38 48 / 0.94); color: #f8fafc;
+    box-shadow: 0 16px 40px rgb(0 0 0 / 0.35);
+    display: flex; gap: 10px; align-items: flex-start;
+  }
+  .toast .app { font-size: 10px; opacity: .7; margin-bottom: 3px; }
+  .toast .tt { font-size: 12px; font-weight: 600; }
+  .toast .tb { font-size: 11px; opacity: .8; margin-top: 2px; }
+  .toast .native-tag {
+    position: absolute; right: 8px; top: -9px; font-size: 9px; padding: 1px 6px;
+    border-radius: 999px; background: rgb(255 255 255 / 0.18); color: #e2e8f0;
+  }
+  .absent-note {
+    position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+    font-size: 10.5px; color: rgb(15 23 42 / 0.45);
+    border: 1px dashed currentColor; border-radius: 999px; padding: 4px 12px;
+  }
+  html[data-td-scheme="dark"] .absent-note { color: rgb(255 255 255 / 0.4); }
+
+  /* ---------- 管理面板 ---------- */
+  .panel {
+    width: 380px; margin: 22px auto; border-radius: 16px; padding: 12px;
+    background: var(--td-card-bg); border: 1px solid var(--td-card-border);
+    box-shadow: 0 10px 30px rgb(var(--td-scrim-rgb) / calc(var(--td-scrim-base-alpha) * 1.6));
+    backdrop-filter: blur(14px);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; }
+  .panel-head .title { font-size: 12px; font-weight: 650; }
+  .panel-head .sub { font-size: 9.5px; color: var(--td-text-muted); margin-top: 2px; }
+  .ptoolbar { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    font-size: 10px; padding: 3px 8px; border-radius: 999px;
+    background: var(--td-item-bg); color: var(--td-text-muted); border: 1px solid transparent;
+  }
+  .chip.active { color: var(--td-accent); border-color: rgb(var(--td-accent-rgb) / 0.4); }
+  .prow { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 10px; background: var(--td-item-bg); }
+  .prow.paused { opacity: .55; }
+  .src {
+    font-size: 9px; padding: 2px 6px; border-radius: 5px; flex: none;
+    background: rgb(var(--td-accent-rgb) / 0.12); color: var(--td-accent);
+  }
+  .prow .pb { flex: 1; min-width: 0; }
+  .prow .pt { font-size: 11px; font-weight: 550; }
+  .prow .pm { font-size: 9.5px; color: var(--td-text-muted); margin-top: 1px; }
+  .state { font-size: 9px; padding: 2px 6px; border-radius: 5px; flex: none; }
+  .state.active { color: var(--td-success); background: color-mix(in srgb, var(--td-success) 14%, transparent); }
+  .state.paused { color: var(--td-text-muted); background: var(--td-item-bg); }
+  .panel-foot { display: flex; gap: 6px; justify-content: space-between; padding-top: 2px; }
+  .behind-card {
+    position: absolute; inset: 26px 26px auto auto; width: 250px; padding: 12px;
+    border-radius: 14px; background: var(--td-item-bg);
+    border: 1px solid var(--td-card-border); font-size: 10.5px; color: var(--td-text-muted);
+    box-shadow: 0 10px 30px rgb(var(--td-scrim-rgb) / 0.16); backdrop-filter: blur(10px);
+  }
+  .behind-card b { color: var(--td-text-primary); display: block; font-size: 11px; margin-bottom: 4px; }
+
+  .spec { margin-top: 8px; font-size: 11px; color: var(--td-text-muted); line-height: 1.8; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .spec code { font-family: "Cascadia Code", Consolas, monospace; font-size: 10px; }
+</style>
+</head>
+<body>
+  <div class="page-head">
+    <div>
+      <h1>提醒胶囊 · UI 预览 v2（主题驱动）</h1>
+      <p>切换主题或拖动透明度，页面会用与真机相同的 <code>applyThemeTokens</code> 逻辑重算令牌。胶囊颜色全部来自令牌，只有「系统通知」是 Windows 原生控件，不跟主题。</p>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label>主题
+      <select id="themeSelect">
+        <option value="light-frosted">浅色磨砂（light-frosted）</option>
+        <option value="adaptive-clear">自适应清透（adaptive-clear）</option>
+        <option value="soft-mica">深邃云母（soft-mica）</option>
+      </select>
+    </label>
+    <label>全局卡片透明度
+      <input id="alphaRange" type="range" min="0.3" max="1" step="0.05" value="0.66" />
+      <span id="alphaVal" style="font-variant-numeric: tabular-nums">66%</span>
+    </label>
+    <div class="hud">
+      卡片 <b id="hudCard">66%</b> · 胶囊 <b id="hudCapsule">66%</b>（跟随）· 明暗 <b id="hudScheme">light</b>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <b>要看的三件事：</b>① 三套主题切换时，胶囊的底色/描边/强调色是否都跟着走；② 把透明度拖到 30%，胶囊一起变透，文字靠阴影兜底——看看能不能接受；③ 深色主题下胶囊与浅色壁纸的对比是否够。
+  </div>
+
+  <section class="stage">
+    <div class="stage-head"><h2>A · 折叠态</h2><span>220×44 · 距顶 8px · 主屏居中</span></div>
+    <div class="desk" data-hint="桌面示意 · 胶囊用令牌色，不随壁纸硬编码">
+      <div class="capsule-wrap">
+        <div class="capsule">
+          <span class="bell">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10.3 21a1.94 1.94 0 003.4 0"/></svg>
+          </span>
+          <span class="meta">
+            <span class="t1">10:00 站会</span>
+            <span class="t2">待办 · 2 条待提醒</span>
+          </span>
+          <span class="badge">2</span>
+          <span class="chev">⌄</span>
+        </div>
+      </div>
+    </div>
+    <div class="spec"><span><code>220 × 44</code> 圆角 22</span><span>底色 <code>--td-card-bg</code>（与卡片完全同源）</span><span>强调色 = <code>--td-accent</code></span></div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><h2>B · 展开态</h2><span>380 宽 · 每行四态 · 行高 44</span></div>
+    <div class="desk tall" data-hint="桌面示意 · 展开后仍贴顶">
+      <div class="capsule-wrap">
+        <div class="capsule expanded" style="cursor:default">
+          <div class="cap-head">
+            <span class="h">待提醒 · 2</span>
+            <span class="tools">
+              <button class="icon-btn" title="稍后全部" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+              <button class="icon-btn" title="设置" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 008 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 003.68 15a1.65 1.65 0 00-1.51-1H2a2 2 0 110-4h.09A1.65 1.65 0 003.6 8a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 008 3.68 1.65 1.65 0 009 2.17V2a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0020.32 8V9a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></button>
+              <button class="icon-btn" title="收起" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg></button>
+            </span>
+          </div>
+          <div class="rlist">
+            <div class="ritem">
+              <span class="dot"></span>
+              <span class="body"><div class="rt">10:00 站会</div><div class="rm">今天 10:00 · 待办清单</div></span>
+              <span class="acts">
+                <button class="act" title="完成" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="act" title="稍后" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+                <button class="act" title="跳过" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 4l10 8-10 8V4z"/><path d="M19 5v14"/></svg></button>
+                <button class="act" title="打开来源" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/></svg></button>
+              </span>
+            </div>
+            <div class="ritem">
+              <span class="dot" style="background: var(--td-danger)"></span>
+              <span class="body"><div class="rt">周报提交</div><div class="rm">已过期 · 09:30 · 待办清单</div></span>
+              <span class="acts">
+                <button class="act" title="完成" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="act" title="稍后" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+                <button class="act" title="跳过" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 4l10 8-10 8V4z"/><path d="M19 5v14"/></svg></button>
+                <button class="act" title="打开来源" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/></svg></button>
+              </span>
+            </div>
+          </div>
+          <div class="cap-foot">
+            <button class="btn ghost" type="button">稍后 10 分钟</button>
+            <button class="btn primary" type="button">全部完成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="spec"><span>行底色 <code>--td-item-bg</code>（随 alpha 缩放）</span><span>过期点用 <code>--td-danger</code></span><span>主按钮 <code>--td-accent</code></span></div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><h2>C · 降级态</h2><span>全屏 / 勿扰：胶囊不出现，只发系统通知</span></div>
+    <div class="desk tall" data-hint="全屏应用示意 · 顶部没有元素">
+      <div class="absent-note">全屏中 · 胶囊不弹出</div>
+      <div class="toast">
+        <span class="native-tag">Windows 原生通知，不跟主题</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f8fafc" stroke-width="1.8" stroke-linecap="round" style="flex:none;margin-top:2px"><path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10.3 21a1.94 1.94 0 003.4 0"/></svg>
+        <div>
+          <div class="app">Deck Pane · 现在</div>
+          <div class="tt">10:00 站会</div>
+          <div class="tb">点开查看 · 退出全屏后胶囊补显角标</div>
+        </div>
+      </div>
+    </div>
+    <div class="spec"><span>通知由系统渲染，主题管不到</span><span>未读不丢，退出全屏后在胶囊角标补显</span></div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><h2>D · 提醒管理面板</h2><span>380×420 · 卡片默认隐藏后的完整入口</span></div>
+    <div class="desk tall" data-hint="面板示意 · 跟随卡片透明度（不托底）">
+      <div class="behind-card">
+        <b>它与胶囊的差别</b>
+        面板与胶囊都吃全局卡片透明度，没有例外；低透明度时靠文字阴影兜底。
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="title">提醒 · 管理</div>
+            <div class="sub">3 条规则 · 1 条暂停 · 2 条待处理</div>
+          </div>
+          <button class="icon-btn" title="设置" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 008 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 003.68 15a1.65 1.65 0 00-1.51-1H2a2 2 0 110-4h.09A1.65 1.65 0 003.6 8a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 008 3.68 1.65 1.65 0 009 2.17V2a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0020.32 8V9a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></button>
+        </div>
+        <div class="ptoolbar"><span class="chip active">全部 3</span><span class="chip">待处理 2</span><span class="chip">已暂停 1</span></div>
+        <div class="prow"><span class="src">待办</span><span class="pb"><div class="pt">10:00 站会</div><div class="pm">今天 10:00 · 一次性</div></span><span class="state active">待处理</span></div>
+        <div class="prow"><span class="src">待办</span><span class="pb"><div class="pt">周报提交</div><div class="pm">已过期 · 09:30 · 一次性</div></span><span class="state active">待处理</span></div>
+        <div class="prow paused"><span class="src">待办</span><span class="pb"><div class="pt">工作日打卡</div><div class="pm">工作日 09:00 · 已暂停至手动恢复</div></span><span class="state paused">已暂停</span></div>
+        <div class="panel-foot"><button class="btn ghost" type="button">打开胶囊预览</button><button class="btn primary" type="button">新建提醒</button></div>
+      </div>
+    </div>
+    <div class="spec"><span>面板走 <code>--td-card-bg</code></span><span>低透明度时文字阴影由 <code>data-td-alpha-contrast</code> 兜底</span></div>
+  </section>
+
+<script>
+/* ===== 与 src/shared/themeEngine.ts 对齐的最小实现：只为验证「令牌驱动」 ===== */
+const THEMES = {
+  "light-frosted": {
+    "--td-card-bg": "rgba(255, 255, 255, 0.66)", "--td-card-border": "rgba(255, 255, 255, 0.78)",
+    "--td-card-radius": "14px", "--td-text-primary": "#0f172a", "--td-text-muted": "#475569",
+    "--td-item-bg": "rgba(255, 255, 255, 0.56)", "--td-accent": "#2563eb",
+    "--td-danger": "#e11d48", "--td-success": "#0f766e",
+    "--td-scrim-rgb": "15 23 42", "--td-scrim-base-alpha": "0.1"
+  },
+  "adaptive-clear": {
+    "--td-card-bg": "rgba(255, 255, 255, 0.34)", "--td-card-border": "rgba(255, 255, 255, 0.52)",
+    "--td-card-radius": "14px", "--td-text-primary": "#0f172a", "--td-text-muted": "#334155",
+    "--td-item-bg": "rgba(255, 255, 255, 0.34)", "--td-accent": "#2563eb",
+    "--td-danger": "#e11d48", "--td-success": "#0f766e",
+    "--td-scrim-rgb": "15 23 42", "--td-scrim-base-alpha": "0.1"
+  },
+  "soft-mica": {
+    "--td-card-bg": "rgba(34, 40, 52, 0.72)", "--td-card-border": "rgba(255, 255, 255, 0.14)",
+    "--td-card-radius": "14px", "--td-text-primary": "#f1f5f9", "--td-text-muted": "#94a3b8",
+    "--td-item-bg": "rgba(255, 255, 255, 0.06)", "--td-accent": "#38bdf8",
+    "--td-danger": "#fb7185", "--td-success": "#2dd4bf",
+    "--td-scrim-rgb": "255 255 255", "--td-scrim-base-alpha": "0.12"
+  }
+};
+const MIN_ALPHA = 0.3, MAX_ALPHA = 1, CONTRAST_THRESHOLD = 0.55;
+
+const clampAlpha = (v) => Math.min(MAX_ALPHA, Math.max(MIN_ALPHA, Number(v) || 0.66));
+const parseColor = (raw) => {
+  const m = String(raw).match(/rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?\s*\)/i);
+  if (m) return { rgb: `${+m[1]} ${+m[2]} ${+m[3]}`, alpha: m[4] !== undefined ? Number(m[4]) : 1 };
+  const h = String(raw).replace("#", "");
+  if (h.length === 6) {
+    return { rgb: `${parseInt(h.slice(0,2),16)} ${parseInt(h.slice(2,4),16)} ${parseInt(h.slice(4,6),16)}`, alpha: 1 };
+  }
+  return null;
+};
+const schemeOf = (tokens) => {
+  const raw = (tokens["--td-text-primary"] || "#0f172a").replace("#", "");
+  if (raw.length < 6) return "light";
+  const r = parseInt(raw.slice(0,2),16), g = parseInt(raw.slice(2,4),16), b = parseInt(raw.slice(4,6),16);
+  if ([r,g,b].some(Number.isNaN)) return "light";
+  return ((0.2126*r + 0.7152*g + 0.0722*b) / 255) > 0.5 ? "dark" : "light";
+};
+
+function applyTheme(themeId, alphaRaw) {
+  const tokens = THEMES[themeId];
+  const root = document.documentElement;
+  const alpha = clampAlpha(alphaRaw);
+  const card = parseColor(tokens["--td-card-bg"]);
+  const item = parseColor(tokens["--td-item-bg"]);
+  const border = parseColor(tokens["--td-card-border"]);
+  const accent = parseColor(tokens["--td-accent"]);
+
+  root.dataset.tdScheme = schemeOf(tokens);
+  Object.entries(tokens).forEach(([k, v]) => { if (k.startsWith("--td-")) root.style.setProperty(k, v); });
+  root.style.setProperty("--td-card-rgb", card.rgb);
+  root.style.setProperty("--td-item-rgb", item.rgb);
+  root.style.setProperty("--td-accent-rgb", accent.rgb);
+
+  const detailScale = Math.max(0.45, Math.min(1.5, alpha / Math.max(card.alpha, 0.2)));
+  const itemAlpha = Math.min(0.95, Math.max(0.04, item.alpha * detailScale));
+  const borderAlpha = Math.min(1, Math.max(0.12, border.alpha * detailScale));
+
+  root.style.setProperty("--td-alpha", String(alpha));
+  root.style.setProperty("--td-card-bg", `rgb(${card.rgb} / ${alpha})`);
+  root.style.setProperty("--td-item-bg", `rgb(${item.rgb} / ${itemAlpha.toFixed(3)})`);
+  root.style.setProperty("--td-card-border", `rgb(${border.rgb} / ${borderAlpha.toFixed(3)})`);
+  root.dataset.tdAlphaContrast = alpha < CONTRAST_THRESHOLD ? "1" : "0";
+
+  document.getElementById("hudCard").textContent = Math.round(alpha * 100) + "%";
+  document.getElementById("hudCapsule").textContent = Math.round(alpha * 100) + "%";
+  document.getElementById("hudScheme").textContent = root.dataset.tdScheme;
+  document.getElementById("alphaVal").textContent = Math.round(alpha * 100) + "%";
+}
+
+const themeSelect = document.getElementById("themeSelect");
+const alphaRange = document.getElementById("alphaRange");
+const rerender = () => applyTheme(themeSelect.value, alphaRange.value);
+themeSelect.addEventListener("change", rerender);
+alphaRange.addEventListener("input", rerender);
+rerender();
+</script>
+</body>
+</html>
