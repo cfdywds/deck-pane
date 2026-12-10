@@ -3495,15 +3495,24 @@ pub fn save_settings(
     let hotkeys_changed = prev_settings.hotkeys != settings.hotkeys;
     crate::apply_runtime_settings_reload(&app, &settings, edge_changed, hotkeys_changed)?;
 
-    // 胶囊常驻开关即时生效：开→立刻挂出来；关→收起（有待提醒时留着，等处理后消失）
-    match settings.reminders.capsule_pinned {
-        Some(true) => {
-            let _ = show_capsule(&app, 220.0, 44.0);
+    // 胶囊常驻开关即时生效：开→挂出来，关→收起。
+    // 注意：save_settings 是同步命令，跑在 UI 线程上；在这里直接建窗口会把事件循环卡死
+    // （真机表现为窗口「未响应」），所以一律丢到异步运行时里做。
+    if prev_settings.reminders.capsule_pinned != settings.reminders.capsule_pinned {
+        let handle = app.clone();
+        match settings.reminders.capsule_pinned {
+            Some(true) => {
+                tauri::async_runtime::spawn(async move {
+                    let _ = show_capsule(&handle, 220.0, 44.0);
+                });
+            }
+            Some(false) => {
+                tauri::async_runtime::spawn(async move {
+                    let _ = hide_capsule(&handle);
+                });
+            }
+            None => {}
         }
-        Some(false) => {
-            let _ = hide_capsule(&app);
-        }
-        None => {}
     }
 
     let _ = app.emit("state:settings-updated", &settings);
