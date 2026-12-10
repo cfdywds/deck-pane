@@ -25,4 +25,6 @@ export interface TodoEntryExt {
   lastDoneDate?: string;
   /** 「稍后提醒」推迟到的时刻（RFC3339 字符串） */
   snoozedUntil?: string;
+  /** 完成时刻（RFC3339 字符串）：done 由 false 变 true 时写入，撤销时清空；周期条目不写 */
+  completedAt?: string;
 }

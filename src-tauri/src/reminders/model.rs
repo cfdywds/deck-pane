@@ -180,6 +180,10 @@ pub fn due_at(
                 let dt = Local.from_local_datetime(&date.and_time(hhmm)).single()?;
                 if dt <= now {
                     let candidate = snooze.map_or(dt, |s| dt.max(s));
+                    // 候选时刻还没到必须返回 None：num_minutes() 向零截断会把 -59s 当成 0
+                    if candidate > now {
+                        return None;
+                    }
                     return ((now - candidate).num_minutes() <= grace_minutes)
                         .then(|| floor_minute(candidate));
                 }
@@ -197,6 +201,10 @@ pub fn due_at(
                 .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
                 .map(|dt| dt.with_timezone(&Local))?;
             let candidate = snooze.map_or(fire, |s| fire.max(s));
+            // 未到点不得提前触发：负间隔会被 num_minutes() 截断成 0，造成最多 59 秒早响
+            if candidate > now {
+                return None;
+            }
             let gap = (now - candidate).num_minutes();
             (0..=grace_minutes)
                 .contains(&gap)
@@ -235,6 +243,30 @@ mod tests {
         assert_eq!(
             next.format("%Y-%m-%d %H:%M").to_string(),
             "2026-12-04 20:00"
+        );
+    }
+
+    #[test]
+    fn once_reminder_does_not_fire_before_its_time() {
+        let item = ReminderItem {
+            kind: "once".into(),
+            remind_at: Some(at(2026, 12, 10, 9, 0).to_rfc3339()),
+            recurrence: None,
+            ..ReminderItem::recurring("x", "0 9 * * *")
+        };
+        // 提前 10 秒：num_minutes() 会截断成 0，必须有 now < candidate 的守卫
+        assert_eq!(
+            due_at(&item, at(2026, 12, 10, 8, 59) + Duration::seconds(50), 10),
+            None
+        );
+        assert_eq!(
+            due_at(&item, at(2026, 12, 10, 9, 0), 10),
+            Some(at(2026, 12, 10, 9, 0))
+        );
+        // 过点 1 秒仍在宽限窗口内
+        assert_eq!(
+            due_at(&item, at(2026, 12, 10, 9, 0) + Duration::seconds(1), 10),
+            Some(at(2026, 12, 10, 9, 0))
         );
     }
 

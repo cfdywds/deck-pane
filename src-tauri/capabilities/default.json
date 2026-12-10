@@ -5,7 +5,8 @@
   "windows": [
     "desktop",
     "drawer",
-    "settings"
+    "settings",
+    "capsule"
   ],
   "permissions": [
     "core:default",
@@ -14,6 +15,8 @@
     "core:window:allow-inner-position",
     "core:window:allow-is-visible",
     "core:window:allow-set-focus",
-    "notification:default"
+    "notification:default",
+    "core:window:allow-set-size",
+    "core:window:allow-destroy"
   ]
 }

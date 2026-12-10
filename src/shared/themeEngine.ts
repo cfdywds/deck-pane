@@ -101,6 +101,13 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     quickNote: "Ctrl+Alt+Q",
     globalSearch: "Ctrl+Alt+F",
   },
+  reminders: {
+    migratedAt: null,
+    defaultDelivery: "auto",
+    quietHours: null,
+    capsuleEnabled: true,
+    capsulePinned: false,
+  },
   enabledPlugins: [
     "builtin.themes",
     "builtin.clipboard",

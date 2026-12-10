@@ -294,6 +294,9 @@ export interface IpcEventMap {
   "state:mail-updated": void;
   "state:privacy-updated": PrivacySnapshot;
   "reminder:due": ReminderDuePayload;
+  "state:reminders-updated": void;
+  "reminder:acted": ReminderActedPayload;
+  "card:reveal": { cardId: string };
   "state:contacts-updated": void;
   "dock:mode-changed": DockMode;
   "hotkey:new-card": void;
@@ -855,9 +858,12 @@ export function listenPrivacyUpdated(
 
 /** 提醒到点事件载荷（Toast 之外的必达通道） */
 export interface ReminderDuePayload {
+  id?: string;
   cardId: string;
   entryId: string;
   title: string;
+  occurrenceAt?: string;
+  delivery?: "capsule" | "system";
   firedAt?: string;
 }
 
@@ -866,6 +872,146 @@ export function listenReminderDue(
   handler: (payload: ReminderDuePayload) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("reminder:due", handler);
+}
+
+/** 提醒动作回传给生产者的载荷 */
+export interface ReminderActedPayload {
+  id: string;
+  producerCardId: string;
+  producerEntryId: string;
+  occurrenceAt: string;
+  action: string;
+}
+
+/** 提醒条目视图（与 Rust 侧 ReminderView 对齐） */
+export interface ReminderView {
+  id: string;
+  producerCardId: string;
+  producerEntryId: string;
+  title: string;
+  body?: string | null;
+  kind: "once" | "recurring";
+  fireAt?: string | null;
+  recurrence?: Record<string, unknown> | null;
+  state: "active" | "paused" | "archived";
+  delivery?: "auto" | "capsule" | "system" | null;
+  nextFireAt: string | null;
+  occurrences: Array<{
+    at: string;
+    state: "pending" | "fired" | "done" | "skipped" | "snoozed";
+    snoozeUntil?: string | null;
+  }>;
+  error?: string | null;
+}
+
+/** 日历展开出来的触发点 */
+export interface ExpandedOccurrence {
+  reminderId: string;
+  producerCardId: string;
+  producerEntryId: string;
+  title: string;
+  at: string;
+  state: "pending" | "fired" | "done" | "skipped" | "snoozed";
+  recurring: boolean;
+}
+
+/** 提交或更新一条提醒（幂等键 producerCardId + entryId） */
+export function reminderPut(payload: {
+  producerCardId: string;
+  entryId: string;
+  title: string;
+  body?: string;
+  kind: "once" | "recurring";
+  fireAt?: string;
+  recurrence?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  delivery?: "auto" | "capsule" | "system";
+}): Promise<{ id: string; nextFireAt: string | null }> {
+  return invoke("reminder_put", {
+    payload: {
+      producerCardId: payload.producerCardId,
+      producerPluginId: null,
+      sourceEntryId: payload.entryId,
+      title: payload.title,
+      body: payload.body ?? null,
+      kind: payload.kind,
+      fireAt: payload.fireAt ?? null,
+      recurrence: payload.recurrence ?? null,
+      payload: payload.payload ?? null,
+      delivery: payload.delivery ?? null,
+    },
+  });
+}
+
+/** 局部修改（日历拖拽改期只改 fireAt） */
+export function reminderPatch(
+  id: string,
+  patch: {
+    title?: string;
+    body?: string;
+    fireAt?: string;
+    recurrence?: Record<string, unknown>;
+    payload?: Record<string, unknown>;
+    delivery?: "auto" | "capsule" | "system";
+  },
+): Promise<ReminderView> {
+  return invoke("reminder_patch", { id, patch });
+}
+
+/** 查询提醒（卡片面板与胶囊共用） */
+export function reminderQuery(query: {
+  from?: string;
+  to?: string;
+  producerCardId?: string;
+  includeArchived?: boolean;
+} = {}): Promise<ReminderView[]> {
+  return invoke("reminder_query", { query });
+}
+
+/** 展开区间内的触发点（日历用） */
+export function reminderExpand(from: string, to: string): Promise<ExpandedOccurrence[]> {
+  return invoke("reminder_expand", { from, to });
+}
+
+/** 完成 / 跳过 / 稍后 / 暂停 / 恢复 */
+export function reminderAct(args: {
+  id: string;
+  occurrenceAt: string;
+  action: "done" | "skip" | "snooze" | "pause" | "resume";
+  note?: string;
+}): Promise<ReminderView> {
+  return invoke("reminder_act", { act: args });
+}
+
+/** 删除单条提醒 */
+export function reminderDelete(id: string): Promise<void> {
+  return invoke("reminder_delete", { id });
+}
+
+/** 按来源清理：带 entryId 删单条，不带则整卡归档 */
+export function reminderDeleteBySource(producerCardId: string, entryId?: string): Promise<number> {
+  return invoke("reminder_delete_by_source", { producerCardId, entryId: entryId ?? null });
+}
+
+/** 订阅提醒数据变动 */
+export function listenRemindersUpdated(handler: () => void): Promise<UnlistenFn> {
+  return listenEvent("state:reminders-updated", () => handler());
+}
+
+/** 订阅提醒动作回传 */
+export function listenReminderActed(
+  handler: (payload: ReminderActedPayload) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("reminder:acted", handler);
+}
+
+/** 显示 / 隐藏胶囊窗口（capsule 前端自己调用） */
+export function capsuleShow(width?: number, height?: number): Promise<void> {
+  return invoke("capsule_show", { width: width ?? null, height: height ?? null });
+}
+
+export function capsuleHide(): Promise<void> {
+  return invoke("capsule_hide", {});
 }
 
 /** 从本地 SQLite 快速读取邮箱总览（未读聚合与最新邮件头） */
@@ -1285,5 +1431,19 @@ export function executeContextMenuAction(
     () => ({ invoked: false }),
   );
 }
+/** 从胶囊打开来源卡片 */
+export function revealCard(cardId: string): Promise<void> {
+  return invoke("reveal_card", { cardId });
+}
 
+/** 订阅「打开来源卡片」事件（桌面窗消费） */
+export function listenCardReveal(
+  handler: (payload: { cardId: string }) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("card:reveal", handler);
+}
+/** 设置页「发送测试提醒」：后端写入一条 15 秒后的提醒 */
+export function reminderCreateTest(): Promise<string> {
+  return invoke("reminder_create_test", {});
+}
 

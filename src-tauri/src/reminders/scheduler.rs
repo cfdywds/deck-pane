@@ -1,58 +1,112 @@
-// 提醒调度器：30 秒扫描内存计划表，同一触发分钟内去重，10 分钟宽限内补发
-use super::model::{due_at, ReminderItem};
-use chrono::{DateTime, Local};
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
-use tauri::{AppHandle, Emitter};
+// 提醒调度：每 30 秒查表，事件去重，按通道决定胶囊或系统通知
+//
+// 与旧实现的差别：计划表不再放在内存里（旧 `PLAN` / `FIRED` 已删除），
+// 数据源是 `reminders` 表，去重靠 `reminder_events` 的唯一约束，
+// 因此进程重启不会重复补发。
+use super::model::due_at;
+use super::store::{ReminderRecord, ReminderStore};
+use chrono::{DateTime, Duration, Local};
+use tauri::{AppHandle, Emitter, Manager};
 
-/// 补发宽限：错过时间在 10 分钟内补发一次，更久不补（避免开机弹一堆）
+/// 错过时间在 10 分钟内补发一次，更久不补（避免开机弹一堆）
 const GRACE_MINUTES: i64 = 10;
 
-static PLAN: OnceLock<Mutex<Vec<ReminderItem>>> = OnceLock::new();
-static FIRED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-fn plan() -> &'static Mutex<Vec<ReminderItem>> {
-    PLAN.get_or_init(|| Mutex::new(Vec::new()))
+/// 一条待发送的提醒
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueItem {
+    pub id: String,
+    pub card_id: String,
+    pub entry_id: String,
+    pub title: String,
+    pub occurrence_at: String,
+    /// 行级投递通道（reminders.delivery），None 表示回落到卡级 / 全局
+    pub delivery: Option<String>,
 }
 
-fn fired_set() -> &'static Mutex<HashSet<String>> {
-    FIRED.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-/// 由 cards.json 派生计划表（save_cards 与启动时调用）
-pub fn rebuild(items: Vec<ReminderItem>) {
-    if let Ok(mut guard) = plan().lock() {
-        *guard = items;
+/// 通道求值：行上的 delivery 优先，其次来源卡，最后全局默认
+pub fn resolve_delivery(row: Option<&str>, card: &str, capsule_ready: bool) -> &'static str {
+    match row.unwrap_or(card) {
+        "capsule" => "capsule",
+        "system" => "system",
+        _ if capsule_ready => "capsule",
+        _ => "system",
     }
 }
 
-/// 去重键：条目 + 触发分钟
-fn dedupe_key(item: &ReminderItem, fire_at: DateTime<Local>) -> String {
-    format!("{}@{}", item.entry_id, fire_at.format("%Y%m%d%H%M"))
+/// 最终投递决定：全局关掉胶囊时一律 system；否则按行级 > 卡级 > 全局求值
+pub fn decide_delivery(
+    row: Option<&str>,
+    card: &str,
+    capsule_enabled: bool,
+    capsule_ready: bool,
+) -> &'static str {
+    if !capsule_enabled {
+        return "system";
+    }
+    resolve_delivery(row, card, capsule_ready)
 }
 
-/// 找出本次应触发的条目（同一次触发只返回一次）
-pub fn collect_due(
-    items: &[ReminderItem],
-    now: DateTime<Local>,
-    fired: &mut HashSet<String>,
-) -> Vec<ReminderItem> {
-    let today = now.format("%Y-%m-%d").to_string();
+/// 找出本轮应触发的条目；已在事件表里的触发点不会被重复返回
+pub fn collect_due(store: &ReminderStore, now: DateTime<Local>) -> Result<Vec<DueItem>, String> {
     let mut due = Vec::new();
-    for item in items {
-        // 周期条目在「今天已完成」后当天不再提醒
-        if item.kind == "recurring" && item.last_done_date.as_deref() == Some(today.as_str()) {
-            continue;
-        }
-        let Some(fire_at) = due_at(item, now, GRACE_MINUTES) else {
-            continue;
-        };
-        let key = dedupe_key(item, fire_at);
-        if fired.insert(key) {
-            due.push(item.clone());
+    for record in store.active()? {
+        if let Some(item) = due_from_plan(store, &record, now)? {
+            due.push(item);
         }
     }
-    due
+    due.extend(due_from_snooze(store, now)?);
+    Ok(due)
+}
+
+fn due_from_plan(
+    store: &ReminderStore,
+    record: &ReminderRecord,
+    now: DateTime<Local>,
+) -> Result<Option<DueItem>, String> {
+    let item = record.to_item();
+    let Some(occurrence) = due_at(&item, now, GRACE_MINUTES) else {
+        return Ok(None);
+    };
+    let occurrence_at = occurrence.to_rfc3339();
+    match store.occurrence_action(&record.id, &occurrence_at)? {
+        // 已发过、已完成、已跳过、或已稍后，都不再处理
+        Some(_) => Ok(None),
+        None => {
+            if !store.mark_fired(&record.id, &occurrence_at)? {
+                return Ok(None);
+            }
+            Ok(Some(DueItem {
+                id: record.id.clone(),
+                delivery: record.delivery.clone(),
+                card_id: record.producer_card_id.clone(),
+                entry_id: record.source_entry_id.clone(),
+                title: record.title.clone(),
+                occurrence_at,
+            }))
+        }
+    }
+}
+
+fn due_from_snooze(store: &ReminderStore, now: DateTime<Local>) -> Result<Vec<DueItem>, String> {
+    let from = (now - Duration::minutes(GRACE_MINUTES)).to_rfc3339();
+    let to = now.to_rfc3339();
+    let mut out = Vec::new();
+    for (id, note) in store.due_snoozes(&from, &to)? {
+        if !store.mark_fired(&id, &note)? {
+            continue;
+        }
+        if let Some(record) = store.active()?.into_iter().find(|row| row.id == id) {
+            out.push(DueItem {
+                id: record.id,
+                card_id: record.producer_card_id,
+                entry_id: record.source_entry_id,
+                title: record.title,
+                occurrence_at: note,
+                delivery: record.delivery.clone(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// 启动 30 秒扫描循环
@@ -61,83 +115,230 @@ pub fn start(app: AppHandle) {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {
             ticker.tick().await;
-            let items = plan().lock().map(|g| g.clone()).unwrap_or_default();
-            let now = Local::now();
-            let due = match fired_set().lock() {
-                Ok(mut fired) => collect_due(&items, now, &mut fired),
-                Err(_) => continue,
+            let Some(state) = app.try_state::<crate::commands::AppState>() else {
+                continue;
             };
+            let now = Local::now();
+            let due = {
+                let Ok(store) = state.reminders.lock() else {
+                    continue;
+                };
+                match collect_due(&store, now) {
+                    Ok(items) => items,
+                    Err(err) => {
+                        eprintln!("[reminder] 调度查询失败: {err}");
+                        continue;
+                    }
+                }
+            };
+            if due.is_empty() {
+                continue;
+            }
+
+            // 每轮只读一次卡片与设置，供通道求值使用
+            let cards = crate::commands::load_cards_from_paths(&state.paths).unwrap_or_default();
+            let settings =
+                crate::commands::load_settings_from_paths(&state.paths).unwrap_or_default();
+            let global_default = settings
+                .reminders
+                .default_delivery
+                .clone()
+                .unwrap_or_else(|| "auto".to_string());
+            let quiet = settings
+                .reminders
+                .quiet_hours
+                .as_ref()
+                .is_some_and(|hours| hours.enabled && in_quiet_hours(hours, now));
+            let fullscreen = crate::win32::fullscreen::is_fullscreen_foreground();
+            // 设置页可以整体关掉胶囊；关掉后所有提醒走系统通知
+            let capsule_enabled = settings.reminders.capsule_enabled.unwrap_or(true);
+            let capsule_ready = capsule_enabled
+                && !fullscreen
+                && !quiet
+                && (app.get_webview_window("capsule").is_some()
+                    || crate::commands::ensure_capsule_window(&app).is_ok());
+
             for item in due {
-                // 应用内提示始终发一份（桌面卡脉冲 / 抽屉滑出），Toast 只是额外通道
+                let card_delivery = cards
+                    .as_array()
+                    .and_then(|list| list.iter().find(|card| card["id"] == item.card_id.as_str()))
+                    .and_then(|card| card["pluginConfig"]["reminderDelivery"].as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| global_default.clone());
+                // 行级 delivery 优先，其次来源卡，最后全局默认；全局关掉胶囊时一律降级系统通知
+                let delivery = decide_delivery(
+                    item.delivery.as_deref(),
+                    &card_delivery,
+                    capsule_enabled,
+                    capsule_ready,
+                );
+
                 let _ = app.emit(
                     "reminder:due",
                     serde_json::json!({
+                        "id": item.id,
                         "cardId": item.card_id,
                         "entryId": item.entry_id,
                         "title": item.title,
-                        "firedAt": now.to_rfc3339(),
+                        "occurrenceAt": item.occurrence_at,
+                        "delivery": delivery,
                     }),
                 );
-                let _ = crate::reminders::notify::send_toast(&app, &item.title, "点开查看这条提醒");
+
+                if delivery == "system" {
+                    // 勿扰时段连系统通知也不弹，事件照发（前端不展示，库里保留未读）
+                    if !quiet {
+                        let _ = crate::reminders::notify::send_toast(
+                            &app,
+                            &item.title,
+                            "点开查看这条提醒",
+                        );
+                    }
+                } else if capsule_ready {
+                    // 先由后端显示窗口，避免「窗口刚创建、前端还没挂上监听」时事件丢失
+                    let _ = crate::commands::show_capsule(&app, 220.0, 44.0);
+                }
+                // 只走胶囊但胶囊此刻不可用（全屏/勿扰）：不弹系统通知，记成未读等恢复
             }
         }
     });
 }
 
+/// 当前时刻是否落在勿扰时段（支持跨零点，HH:MM 字符串比较）
+fn in_quiet_hours(hours: &crate::commands::QuietHours, now: DateTime<Local>) -> bool {
+    let current = now.format("%H:%M").to_string();
+    if hours.start <= hours.end {
+        current >= hours.start && current <= hours.end
+    } else {
+        current >= hours.start || current <= hours.end
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Local, TimeZone};
+    use crate::reminders::store::{ReminderAct, ReminderPut};
+    use chrono::TimeZone;
 
-    fn at(hh: u32, mm: u32) -> DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 12, 3, hh, mm, 0).unwrap()
-    }
-
-    #[test]
-    fn fires_once_per_minute() {
-        let item = ReminderItem::recurring("打卡", "0 9 * * *");
-        let mut fired = HashSet::new();
-        assert_eq!(
-            collect_due(std::slice::from_ref(&item), at(9, 0), &mut fired).len(),
-            1
-        );
-        assert_eq!(
-            collect_due(std::slice::from_ref(&item), at(9, 0), &mut fired).len(),
-            0
-        );
-    }
-
-    #[test]
-    fn catches_up_within_grace_window_only() {
-        let item = ReminderItem {
+    fn put_once(entry: &str, fire_at: &str) -> ReminderPut {
+        ReminderPut {
+            producer_card_id: "card-todo".into(),
+            producer_plugin_id: None,
+            source_entry_id: entry.into(),
+            title: "站会".into(),
+            body: None,
             kind: "once".into(),
-            remind_at: Some(at(8, 55).to_rfc3339()),
+            fire_at: Some(fire_at.into()),
             recurrence: None,
-            ..ReminderItem::recurring("x", "0 9 * * *")
-        };
-        let mut fired = HashSet::new();
+            payload: None,
+            delivery: None,
+        }
+    }
+
+    fn at(hour: u32, minute: u32) -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 12, 10, hour, minute, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn fires_once_within_grace_window() {
+        let mut store = ReminderStore::open_in_memory().unwrap();
+        store
+            .upsert(put_once("t1", "2026-12-10T09:00:00+08:00"))
+            .unwrap();
+        let first = collect_due(&store, at(9, 2)).unwrap();
+        assert_eq!(first.len(), 1);
+        let second = collect_due(&store, at(9, 3)).unwrap();
+        assert!(second.is_empty(), "同一触发点只发一次");
+    }
+
+    #[test]
+    fn done_occurrence_is_skipped() {
+        let mut store = ReminderStore::open_in_memory().unwrap();
+        let id = store
+            .upsert(put_once("t1", "2026-12-10T09:00:00+08:00"))
+            .unwrap()
+            .id;
+        store
+            .act(ReminderAct {
+                id,
+                occurrence_at: "2026-12-10T09:00:00+08:00".into(),
+                action: "done".into(),
+                note: None,
+            })
+            .unwrap();
+        assert!(collect_due(&store, at(9, 2)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn delivery_priority_prefers_row_then_card_then_global() {
+        assert_eq!(resolve_delivery(Some("system"), "capsule", true), "system");
         assert_eq!(
-            collect_due(std::slice::from_ref(&item), at(9, 2), &mut fired).len(),
-            1,
-            "10 分钟内补发"
+            resolve_delivery(Some("capsule"), "system", false),
+            "capsule"
         );
-        let mut fired2 = HashSet::new();
+        assert_eq!(resolve_delivery(None, "capsule", false), "capsule");
+        assert_eq!(resolve_delivery(None, "auto", true), "capsule");
+        assert_eq!(resolve_delivery(None, "auto", false), "system");
+    }
+
+    #[test]
+    fn capsule_disabled_forces_system_even_if_row_wants_capsule() {
         assert_eq!(
-            collect_due(std::slice::from_ref(&item), at(9, 20), &mut fired2).len(),
-            0,
-            "超出宽限不补"
+            decide_delivery(Some("capsule"), "capsule", false, true),
+            "system"
+        );
+        assert_eq!(decide_delivery(None, "auto", false, true), "system");
+        // 开关开着时行级优先
+        assert_eq!(
+            decide_delivery(Some("system"), "capsule", true, true),
+            "system"
+        );
+        assert_eq!(
+            decide_delivery(Some("capsule"), "system", true, true),
+            "capsule"
         );
     }
 
     #[test]
-    fn overdue_single_reminder_is_dropped_after_firing() {
-        let item = ReminderItem {
-            kind: "once".into(),
-            remind_at: Some(at(8, 0).to_rfc3339()),
-            recurrence: None,
-            ..ReminderItem::recurring("x", "0 9 * * *")
+    fn snooze_in_other_timezone_is_found() {
+        let mut store = ReminderStore::open_in_memory().unwrap();
+        let id = store
+            .upsert(put_once("t1", "2026-12-10T09:00:00+08:00"))
+            .unwrap()
+            .id;
+        // 前端写入的是 UTC 形式（...Z），后端查询区间是本地 +08:00，必须仍能查到
+        store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: "2026-12-10T01:00:00Z".into(),
+                action: "snooze".into(),
+                note: Some("2026-12-10T02:20:00Z".into()),
+            })
+            .unwrap();
+        let from = "2026-12-10T10:10:00+08:00";
+        let to = "2026-12-10T10:30:00+08:00";
+        let due = store.due_snoozes(from, to).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, id);
+        assert_eq!(due[0].1, "2026-12-10T02:20:00Z");
+        // 区间之外查不到
+        assert!(store
+            .due_snoozes("2026-12-10T09:00:00+08:00", "2026-12-10T09:30:00+08:00")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn quiet_hours_supports_cross_midnight() {
+        let hours = crate::commands::QuietHours {
+            enabled: true,
+            start: "22:00".into(),
+            end: "07:00".into(),
         };
-        let mut fired = HashSet::new();
-        assert_eq!(collect_due(&[item], at(8, 50), &mut fired).len(), 0);
+        assert!(in_quiet_hours(&hours, at(23, 30)));
+        assert!(in_quiet_hours(&hours, at(6, 30)));
+        assert!(!in_quiet_hours(&hours, at(12, 0)));
     }
 }

@@ -1,9 +1,11 @@
 // Win32 双态桌面引擎与原生窗口集成模块导出
 pub mod acrylic;
+pub mod capsule;
 pub mod context_menu;
 pub mod desktop_layer;
 pub mod edge_handle;
 pub mod foreground_hook;
+pub mod fullscreen;
 pub mod hello;
 pub mod hotkeys;
 pub mod shell_ops;

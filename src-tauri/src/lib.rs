@@ -479,10 +479,22 @@ pub fn run() {
             let loaded_plugins = scan_plugins(&paths.plugins_dir);
             let hit_tracker = HitRegionTracker::default();
 
-            // 首次派生提醒计划并启动 30 秒扫描调度器；之后每次 save_cards 都会重建计划表
-            let initial_cards =
-                commands::load_cards_from_paths(&paths).unwrap_or(serde_json::json!([]));
-            crate::reminders::rebuild(crate::reminders::notify::items_from_cards(&initial_cards));
+            // 打开提醒存储；调度器每 30 秒查表，不再依赖内存计划表
+            let mut reminders = crate::reminders::ReminderStore::open(&paths.db_file)?;
+            {
+                let cards =
+                    commands::load_cards_from_paths(&paths).unwrap_or(serde_json::json!([]));
+                match crate::reminders::migrate::migrate_legacy_reminders(&mut reminders, &cards) {
+                    Ok(count) if count > 0 => {
+                        let mut settings =
+                            commands::load_settings_from_paths(&paths).unwrap_or_default();
+                        settings.reminders.migrated_at = Some(chrono::Local::now().to_rfc3339());
+                        let _ = commands::save_settings_to_paths(&paths, &settings);
+                    }
+                    Ok(_) => {}
+                    Err(err) => eprintln!("[reminder] 旧提醒迁移失败: {err}"),
+                }
+            }
             crate::reminders::scheduler::start(app.handle().clone());
 
             let state = AppState::new(
@@ -491,11 +503,17 @@ pub fn run() {
                 notes,
                 clipboard,
                 mail_db,
+                reminders,
                 vault_session,
                 hit_tracker.clone(),
                 loaded_plugins,
             );
             app.manage(state);
+
+            // 胶囊常驻：启动时就把胶囊挂上去（无待提醒时保持折叠态），必须在 manage(AppState) 之后
+            if settings.reminders.capsule_pinned.unwrap_or(false) {
+                let _ = crate::commands::show_capsule(app.handle(), 220.0, 44.0);
+            }
 
             // 改名迁移：旧产品名的开机自启项迁移到新值，避免用户开机启动失效
             if shell_ops::is_legacy_autostart_enabled() && !shell_ops::is_autostart_enabled() {
@@ -620,6 +638,17 @@ pub fn run() {
             commands::load_cards,
             commands::save_cards,
             commands::reminder_preview,
+            commands::reminder_put,
+            commands::reminder_patch,
+            commands::reminder_query,
+            commands::reminder_expand,
+            commands::reminder_act,
+            commands::reminder_delete,
+            commands::reminder_delete_by_source,
+            commands::capsule_show,
+            commands::capsule_hide,
+            commands::reveal_card,
+            commands::reminder_create_test,
             commands::load_layout_history,
             commands::save_layout_history,
             commands::load_settings,

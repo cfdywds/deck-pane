@@ -124,6 +124,21 @@ export interface DockSettings {
   orbPosition: OrbPosition;
   hotkeys: HotkeyConfig;
   enabledPlugins: string[];
+  /** 提醒服务设置（默认通道与勿扰时段） */
+  reminders: ReminderSettingsView;
+}
+
+/** 提醒设置的前端视图（与 Rust 侧 ReminderSettings 对齐） */
+export interface ReminderSettingsView {
+  migratedAt?: string | null;
+  defaultDelivery?: "auto" | "capsule" | "system" | null;
+  quietHours?: { enabled: boolean; start: string; end: string } | null;
+  /** 新建提醒默认提前分钟数（0 = 不提前） */
+  defaultLeadMinutes?: number | null;
+  /** 是否启用胶囊（关掉后全部走系统通知） */
+  capsuleEnabled?: boolean | null;
+  /** 胶囊常驻：没有待提醒时也保持折叠态挂在屏幕顶部 */
+  capsulePinned?: boolean | null;
 }
 
 export interface SchemaSelectOption {
