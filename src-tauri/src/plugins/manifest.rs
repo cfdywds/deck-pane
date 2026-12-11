@@ -12,6 +12,12 @@ pub struct PluginManifest {
     pub name: String,
     pub version: String,
     pub author: Option<String>,
+    /// 兼容性下限：低于该宿主版本的插件会被拒绝安装/灰显
+    #[serde(default)]
+    pub min_app_version: Option<String>,
+    /// 兼容性上限（预留）：只适用于旧宿主的插件
+    #[serde(default)]
+    pub max_app_version: Option<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]

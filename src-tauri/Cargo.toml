@@ -1,7 +1,7 @@
 # Deck Pane Rust 后端依赖配置
 [package]
 name = "deck-pane"
-version = "0.1.6"
+version = "1.0.0"
 edition = "2021"
 
 [lib]
@@ -33,6 +33,8 @@ native-tls = "0.2"
 mail-parser = { version = "1.0.3", features = ["full_encoding"] }
 # Gmail OAuth2 PKCE 使用的 SHA-256 纯 Rust 实现（无 OpenSSL 依赖）
 sha2 = "0.10"
+tar = "0.4"
+flate2 = "1.0"
 # 周期提醒的 cron 表达式解析（5 字段：分 时 日 月 周）
 cron = "0.12"
 # 提醒到点的系统通知通道（失败时降级为应用内 reminder:due 事件）

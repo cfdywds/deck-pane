@@ -26,6 +26,9 @@ pub struct LoadedPlugin {
     pub manifest: PluginManifest,
     pub plugin_dir: String,
     pub themes: Vec<LoadedTheme>,
+    /// 来源：`builtin`（随应用安装目录分发，删不掉）或 `user`（市场装进数据目录，可卸载）
+    #[serde(default)]
+    pub source: String,
 }
 
 /// 校验并解析插件目录内的相对资源路径，防止路径穿越与符号链接逃逸
@@ -211,7 +214,7 @@ fn load_plugin_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Vec<Loade
 }
 
 /// 扫描单个插件目录（不递归），把合法插件追加到 out
-fn scan_one_dir(dir: &Path, out: &mut Vec<LoadedPlugin>) {
+fn scan_one_dir(dir: &Path, source: &str, out: &mut Vec<LoadedPlugin>) {
     if !dir.exists() || !dir.is_dir() {
         return;
     }
@@ -244,6 +247,7 @@ fn scan_one_dir(dir: &Path, out: &mut Vec<LoadedPlugin>) {
             manifest,
             plugin_dir: plugin_dir.to_string_lossy().into_owned(),
             themes,
+            source: source.to_string(),
         });
     }
 }
@@ -251,7 +255,7 @@ fn scan_one_dir(dir: &Path, out: &mut Vec<LoadedPlugin>) {
 /// 扫描插件根目录，跳过不合法清单并加载所有合规插件
 pub fn scan_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
     let mut plugins = Vec::new();
-    scan_one_dir(plugins_dir, &mut plugins);
+    scan_one_dir(plugins_dir, "user", &mut plugins);
     plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     plugins
 }
@@ -262,9 +266,11 @@ pub fn scan_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
 /// 这样市场安装/更新的插件放在用户目录，既不会被覆盖安装抹掉，也能顶替同 id 的内置插件。
 pub fn scan_plugin_dirs(dirs: &[PathBuf]) -> Vec<LoadedPlugin> {
     let mut by_id: HashMap<String, LoadedPlugin> = HashMap::new();
-    for dir in dirs {
+    for (index, dir) in dirs.iter().enumerate() {
+        // 约定：第一个目录是随应用分发的 builtin，之后的是用户目录（市场安装于此）
+        let source = if index == 0 { "builtin" } else { "user" };
         let mut found = Vec::new();
-        scan_one_dir(dir, &mut found);
+        scan_one_dir(dir, source, &mut found);
         for plugin in found {
             by_id.insert(plugin.manifest.id.clone(), plugin);
         }
@@ -418,6 +424,58 @@ mod tests {
         );
     }
 
+    /// M5 演练：Optional 三个插件迁到市场、宿主目录被删掉之后，Core 四件套必须照常加载。
+    ///
+    /// 不直接删仓库里的目录，而是让测试扫一个"已经删干净"的临时目录：
+    /// `TD_CORE_ONLY_PLUGINS=<dir> cargo test --lib -- --ignored loads_core_only_rehearsal`
+    #[test]
+    #[ignore = "手动：需要 TD_CORE_ONLY_PLUGINS 指向已移除 Optional 三个插件的目录"]
+    fn loads_core_only_rehearsal() {
+        let dir = match std::env::var("TD_CORE_ONLY_PLUGINS") {
+            Ok(value) => std::path::PathBuf::from(value),
+            Err(_) => {
+                eprintln!("跳过：未设置 TD_CORE_ONLY_PLUGINS");
+                return;
+            }
+        };
+        let loaded = scan_plugins(&dir);
+        let ids: Vec<&str> = loaded.iter().map(|p| p.manifest.id.as_str()).collect();
+        for core in [
+            "builtin.themes",
+            "builtin.todo",
+            "builtin.desktop-organizer",
+            "builtin.mail",
+        ] {
+            assert!(ids.contains(&core), "缺 Core 插件 {core}，实际：{ids:?}");
+        }
+        for migrated in [
+            "builtin.commands",
+            "builtin.clipboard",
+            "builtin.monitor-pomodoro",
+        ] {
+            assert!(
+                !ids.contains(&migrated),
+                "{migrated} 应该已经从宿主目录移除"
+            );
+        }
+        // 每个留下的插件都必须能读到入口（原生渲染的除外）
+        for plugin in &loaded {
+            for card in &plugin.manifest.contributes.card_types {
+                if card.entry.is_empty() || card.rendering.as_deref() == Some("native") {
+                    continue;
+                }
+                let entry = dir.join(&plugin.manifest.id).join(&card.entry);
+                assert!(
+                    entry.is_file(),
+                    "{} 缺入口 {}",
+                    plugin.manifest.id,
+                    card.entry
+                );
+            }
+        }
+        eprintln!("Core-only 演练通过：{ids:?}");
+    }
+
     #[test]
     fn loads_all_builtin_official_plugins_and_reads_entry_safely() {
         let workspace_plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -426,52 +484,41 @@ mod tests {
             .join("plugins");
         let loaded = scan_plugins(&workspace_plugins);
         let ids: Vec<&str> = loaded.iter().map(|p| p.manifest.id.as_str()).collect();
+        // Core 档：永远随安装包附带，缺任一都算回归
         for expected_id in [
             "builtin.themes",
-            "builtin.clipboard",
             "builtin.todo",
-            "builtin.commands",
-            "builtin.monitor-pomodoro",
             "builtin.desktop-organizer",
             "builtin.mail",
         ] {
             assert!(
                 ids.contains(&expected_id),
-                "缺少官方插件: {expected_id}, 实际加载: {ids:?}"
+                "缺少内置插件: {expected_id}, 实际加载: {ids:?}"
             );
         }
 
-        let monitor_plugin = loaded
-            .iter()
-            .find(|p| p.manifest.id == "builtin.monitor-pomodoro")
-            .expect("应存在 builtin.monitor-pomodoro");
-        let card_type_ids: Vec<&str> = monitor_plugin
-            .manifest
-            .contributes
-            .card_types
-            .iter()
-            .map(|c| c.type_id.as_str())
-            .collect();
-        assert!(card_type_ids.contains(&"system-monitor"));
-        assert!(card_type_ids.contains(&"pomodoro-timer"));
+        // Optional 档：已迁到插件市场分发（M5），仓库里不应再有副本。
+        // 这三条的入口/清单校验改在市场安装流程里覆盖（installer 测试 + 真机验证）。
+        for migrated_id in [
+            "builtin.clipboard",
+            "builtin.commands",
+            "builtin.monitor-pomodoro",
+        ] {
+            assert!(
+                !ids.contains(&migrated_id),
+                "{migrated_id} 应已迁到市场，不应再随安装包分发：{ids:?}"
+            );
+        }
 
-        // 邮箱卡片是原生渲染插件：无沙箱入口，标记 rendering = native
-        let mail_plugin = loaded
-            .iter()
-            .find(|p| p.manifest.id == "builtin.mail")
-            .expect("应存在 builtin.mail");
-        let mail_card = &mail_plugin.manifest.contributes.card_types[0];
-        assert_eq!(mail_card.type_id, "mail");
-        assert_eq!(mail_card.rendering.as_deref(), Some("native"));
-        assert!(mail_card.unique);
-
-        let html = read_plugin_entry_from_plugins(&loaded, "builtin.clipboard", "dist/index.html")
+        // 有沙箱入口的 Core 插件：入口文件必须存在且可读
+        let html = read_plugin_entry_from_plugins(&loaded, "builtin.todo", "dist/index.html")
             .expect("应成功读取官方插件入口 HTML");
         assert!(html.contains("<html"));
 
+        // 目录穿越必须被拦住（借 builtin.todo 的目录去读隔壁清单）
         assert!(read_plugin_entry_from_plugins(
             &loaded,
-            "builtin.clipboard",
+            "builtin.todo",
             "../builtin.themes/manifest.json"
         )
         .is_err());
