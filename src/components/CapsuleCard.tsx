@@ -84,6 +84,8 @@ export interface CapsuleCardProps {
   state: CapsuleState;
   /** 常驻模式：没有待提醒时也显示折叠胶囊（显示「没有待提醒」） */
   pinned?: boolean;
+  /** 正在提交动作的那一条：按钮禁用，避免连点重复提交 */
+  busyId?: string | null;
   onExpand: () => void;
   onCollapse: () => void;
   onAct: (item: ReminderView, action: "done" | "skip" | "snooze", minutes?: number) => void;
@@ -125,6 +127,7 @@ export function CapsuleCard({
   items,
   state,
   pinned = false,
+  busyId = null,
   onExpand,
   onCollapse,
   onAct,
@@ -255,6 +258,7 @@ export function CapsuleCard({
         {items.map((item) => (
           <div
             key={item.id}
+            data-busy={busyId === item.id || undefined}
             className="flex items-center gap-2 rounded-[10px] px-2 py-1.5"
             style={{
               // 行底用主题前景色的 8% 叠色，深浅主题都能读出层次，且不会透出背后的窗口
@@ -274,18 +278,34 @@ export function CapsuleCard({
               </span>
             </span>
             <span className="flex shrink-0 gap-px">
-              <IconAction title="完成" onClick={() => onAct(item, "done")}>
+              <IconAction
+                title="完成"
+                disabled={busyId === item.id}
+                onClick={() => onAct(item, "done")}
+              >
                 <path d="M20 6L9 17l-5-5" strokeWidth="2.2" />
               </IconAction>
-              <IconAction title="稍后 10 分钟" onClick={() => onAct(item, "snooze", 10)}>
+              <IconAction
+                title="稍后 10 分钟"
+                disabled={busyId === item.id}
+                onClick={() => onAct(item, "snooze", 10)}
+              >
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 7v5l3 2" />
               </IconAction>
-              <IconAction title="跳过本次" onClick={() => onAct(item, "skip")}>
+              <IconAction
+                title="跳过本次"
+                disabled={busyId === item.id}
+                onClick={() => onAct(item, "skip")}
+              >
                 <path d="M5 4l10 8-10 8V4z" />
                 <path d="M19 5v14" />
               </IconAction>
-              <IconAction title="打开来源" onClick={() => onOpenSource(item)}>
+              <IconAction
+                title="打开来源"
+                disabled={busyId === item.id}
+                onClick={() => onOpenSource(item)}
+              >
                 <path d="M14 4h6v6" />
                 <path d="M20 4l-9 9" />
                 <path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5" />
@@ -301,10 +321,13 @@ export function CapsuleCard({
 function IconAction({
   title,
   onClick,
+  disabled = false,
   children,
 }: {
   title: string;
   onClick: () => void;
+  /** 该条正在提交时禁用：避免连点发出多次请求，同时给出"正在处理"的即时反馈 */
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -312,9 +335,21 @@ function IconAction({
       type="button"
       title={title}
       aria-label={title}
-      onClick={onClick}
+      disabled={disabled}
+      aria-busy={disabled || undefined}
+      // 动作按钮自成一体：阻止冒泡，避免外层（含将来新增的容器点击逻辑）
+      // 把"点按钮"当成"点胶囊"而收起卡片
+      onClick={(event) => {
+        event.stopPropagation();
+        if (disabled) return;
+        onClick();
+      }}
       className="grid h-[22px] w-[22px] place-items-center rounded-md"
-      style={{ color: "var(--td-text-muted)" }}
+      style={{
+        color: "var(--td-text-muted)",
+        opacity: disabled ? 0.45 : 1,
+        cursor: disabled ? "default" : "pointer",
+      }}
     >
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
         {children}

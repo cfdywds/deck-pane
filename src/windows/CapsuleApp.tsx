@@ -51,6 +51,8 @@ export function CapsuleApp() {
   const hoveringRef = useRef(false);
   /** 胶囊从何时开始隐藏，用于空闲自毁 */
   const hiddenSince = useRef<number | null>(null);
+  /** 正在提交动作的那一条：给即时反馈并防连点 */
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const activeTheme = useMemo(() => {
     if (!settings) {
@@ -216,6 +218,8 @@ export function CapsuleApp() {
   const act = useCallback(
     async (item: ReminderView, action: "done" | "skip" | "snooze", minutes = 10) => {
       const occurrenceAt = item.nextFireAt ?? new Date().toISOString();
+      // 立刻进入"处理中"：用户点了就有反馈，也挡住连点发出的重复请求
+      setBusyId(item.id);
       try {
         await reminderAct({
           id: item.id,
@@ -229,11 +233,22 @@ export function CapsuleApp() {
       } catch {
         // 失败时保持现状，等待下一次刷新
       }
-      dispatch({ type: "resolved", id: item.id });
+      // 只有"完成"才算消解一条；稍后 / 跳过之后这条仍然待处理。
+      // 之前这里无条件 dispatch resolved，会让 unread 归零并把胶囊压回折叠态，
+      // 用户看到的就是"按钮点了没反应、胶囊反而缩回去"。
+      if (action === "done") {
+        dispatch({ type: "resolved", id: item.id });
+      }
       // 用本次 refresh 的真实结果判断是否还有待处理项，避免读到旧闭包里的 items
       const pending = await refresh();
+      setBusyId(null);
       if (pending.length === 0) {
         await capsuleHide();
+      } else {
+        // 还有待处理项：保持展开并把窗口尺寸校正回展开态，不依赖上一帧状态
+        dispatch({ type: "expand" });
+        const height = capsuleExpandedHeight(pending.length);
+        await applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
       }
     },
     [refresh],
@@ -284,6 +299,7 @@ export function CapsuleApp() {
         items={items}
         state={state}
         pinned={pinned}
+        busyId={busyId}
         onExpand={() => void expand()}
         onCollapse={() => void collapse()}
         onAct={(item, action, minutes) => void act(item, action, minutes)}

@@ -1,5 +1,6 @@
 // 内置卡片（容器/文件夹镜像/随笔/保险箱/邮箱）与插件卡片统一分发渲染组件（供桌面态与抽屉态复用）
 import type { LoadedPlugin } from "../shared/ipc";
+import { PluginMissingCard } from "./PluginMissingCard";
 import type { CardInstance, TodoEntry } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { DockEdge } from "../shared/types";
@@ -178,6 +179,25 @@ export function CardContent({
             ）已在设置中禁用，重新启用后即可恢复运行。
           </p>
         </div>
+      </CardShell>
+    );
+  }
+
+  // 所属插件缺失（被卸载或目录被删）：渲染灰卡，卡片配置保留在 cards.json 里
+  // 重装插件后自动恢复正常渲染，因此这里只提供"去市场 / 删除卡片"两个出口
+  if (card.pluginTypeId && !plugin) {
+    return (
+      <CardShell
+        card={card}
+        layoutLocked={layoutLocked}
+        variant={variant}
+        drawerAxis={drawerAxis}
+        onMoveInDrawer={onMoveInDrawer}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={onUpdateLayout}
+        onDeleteCard={onDeleteCard}
+      >
+        <PluginMissingCard card={card} onDeleteCard={onDeleteCard} />
       </CardShell>
     );
   }

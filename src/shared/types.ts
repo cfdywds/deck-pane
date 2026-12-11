@@ -124,6 +124,8 @@ export interface DockSettings {
   orbPosition: OrbPosition;
   hotkeys: HotkeyConfig;
   enabledPlugins: string[];
+  /** 已忽略的插件更新：插件 id → 被忽略的版本号 */
+  ignoredPluginVersions: Record<string, string>;
   /** 提醒服务设置（默认通道与勿扰时段） */
   reminders: ReminderSettingsView;
 }
