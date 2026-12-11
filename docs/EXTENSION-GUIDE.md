@@ -16,7 +16,8 @@
 ## 2. 目录与加载
 
 ```text
-plugins/
+plugins/                     # 内置插件（随安装包，只读）
+<dataRoot>/plugins/          # 用户插件（市场安装、手动放入，可写）
 └── my.plugin/
     ├── manifest.json      # 唯一必需的入口
     ├── index.html         # 卡片入口（沙箱 iframe 加载）
@@ -25,8 +26,20 @@ plugins/
 ```
 
 - 插件目录由宿主扫描，目录名需与 `manifest.id` 一致。
+- 扫描顺序是「内置目录 → 用户目录」，**同 `manifest.id` 时用户目录覆盖内置**：这样从市场装的新版本可以顶替内置版本，卸载后自动回退。
 - 未在 `permissions` 声明的能力一律拒绝。
 - 插件被禁用时，其卡片不再出现在新建画廊；已存在的卡片显示为不可用而不是静默删除。
+- 插件被卸载时**只删插件目录**：卡片实例与卡片配置保存在 `cards.json` 的 `card.pluginConfig` 里，卸载后会显示「插件已卸载」灰卡，重装即恢复。
+
+## 2.1 分发：插件市场
+
+官方插件通过 npm 公共包 + 自建静态索引分发，仓库见 `deck-pane-plugins`。客户端只看索引里钉死的版本，不跟随 npm 的 `dist-tags.latest`，下载后按 `integrity` 校验完整性。
+
+对插件作者的三条硬要求：
+
+1. **不允许 `dependencies`**：宿主不解析依赖树，发布物必须自包含（共享代码在构建时打包进 `dist/`）。
+2. **`files` 必须写全**：`manifest.json`、`icon.png`、`DETAIL.md` 与入口 html 都要列，否则它们不会进 npm 包。
+3. **`package.json` 的 `version` 必须等于 manifest 的 `version`**，且 `manifest.id` 发布后永不更改。
 
 ## 3. manifest 契约
 
@@ -37,6 +50,7 @@ plugins/
   "name": "我的插件",
   "version": "1.0.0",
   "author": "you",
+  "minAppVersion": "1.0.0",
   "permissions": ["clipboard.read"],
   "contributes": {
     "cardTypes": [
@@ -47,6 +61,7 @@ plugins/
         "entry": "index.html",
         "defaultSize": { "width": 304, "height": 288 },
         "unique": true,
+        "placement": "right",
         "configSchema": {
           "intervalMinutes": {
             "type": "number",
@@ -60,7 +75,17 @@ plugins/
 }
 ```
 
-宿主会校验：`apiVersion` 合法、`id` 与目录一致、`typeId` 全局唯一、`entry` 不得越出插件目录、`defaultSize` 在允许区间内。
+宿主会校验：`apiVersion` 合法、`id` 与目录一致、`typeId` 全局唯一、`entry` 不得越出插件目录、`defaultSize` 在允许区间内、`permissions` 在允许白名单内。
+
+三个可选字段（不写不影响加载）：
+
+| 字段 | 取值 | 作用 |
+| :--- | :--- | :--- |
+| `minAppVersion` | SemVer，如 `1.0.0` | 低于该版本的宿主会灰显/禁用这个插件，避免装上去就崩 |
+| `maxAppVersion` | SemVer | 预留给"只能配旧宿主"的插件 |
+| `contributes.cardTypes[].placement` | `right`（当前唯一实现）/ `left`（预留）/ `auto`（默认） | 新建卡片时的初始落位。**只影响创建那一刻**；本版只实现右栏，写 `left` 会退化为右栏并给出警告 |
+
+权限升级：新版本若比已装版本多要权限，宿主会中止安装并要求用户确认，**不会静默提权**。
 
 ## 4. `contributes.cardTypes[]` 字段
 
@@ -204,6 +229,15 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 - [ ] 未使用 `backdrop-blur-xl/2xl` 与写死颜色
 - [ ] 桌面态 / 抽屉态、深色 / 浅色主题都已自测
 - [ ] 提供了图标与一句话描述
+
+### 10.1 上架到插件市场
+
+1. 把包放进 `deck-pane-plugins` 仓库的 `plugins/<目录>`，`package.json` 的 `version` 与 manifest 保持一致；
+2. 在 `entries/` 新增一个条目（文件名是包名把 `/` 换成 `__`，例如 `@deckpane__plugin-commands.json`），填 `tags`（1~5 个，词表内优先）与 `keywords`；
+3. 本地跑 `npm run check` 与 `npm run check -- --network` 确认包已发布、清单可读；
+4. 提 PR：CI 自动校验，维护者人工看三个方面——源码可读、权限最小、描述真实；
+5. 合入后每日 Action 自动把新版本写进索引，客户端最迟 24 小时看到；
+6. 后续发版不需要再提 PR：`npm run publish:changed` 会按 `updatePolicy` 自动收录补丁版本。
 
 ## 11. 内置扩展卡（参考实现）
 
