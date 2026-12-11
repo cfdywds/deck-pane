@@ -21,7 +21,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$pluginsRoot = Join-Path $repoRoot 'plugins'
+$pluginsRoot = Join-Path $repoRoot 'bundled-plugins'
 
 # plugin id → 要删除的宿主目录名
 $migrations = @(
@@ -97,7 +97,7 @@ foreach ($item in $ready) {
     $dir = Join-Path $pluginsRoot $item.Id
     if (Test-Path $dir) {
         $resolved = (Resolve-Path -LiteralPath $dir).Path
-        # 防手滑：只删 plugins/ 下的三层以内目录
+        # 防手滑：只删 bundled-plugins/ 下的三层以内目录
         if (-not $resolved.StartsWith($pluginsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "拒绝删除插件目录之外的路径：$resolved"
         }

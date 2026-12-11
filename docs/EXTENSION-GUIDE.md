@@ -9,11 +9,19 @@
 | 主题插件 | `contributes.themes[]` | 纯 CSS 变量注入 | 覆盖配色、圆角、字体等 `--td-*` 令牌 |
 | 卡片插件 | `contributes.cardTypes[]` | 受控沙箱 `iframe` + Host Bridge | 新增卡片类型及其交互 |
 
-宿主自带的「核心卡片」（容器 / 文件夹镜像 / 随笔 / 保险箱）不走插件目录；**所有扩展卡都以插件形式交付**（含官方的邮箱聚合 `plugins/builtin.mail`），因此扩展卡契约就是唯一契约。
+宿主自带的「核心卡片」（容器 / 文件夹镜像 / 随笔 / 保险箱）不走插件目录；**所有扩展卡都以插件形式交付**（含官方的邮箱聚合 `bundled-plugins/builtin.mail`），因此扩展卡契约就是唯一契约。
 
 > **政策**：新增卡片一律以插件形式接入，不再往 `CardKind` 里加类型。需要宿主原生渲染时使用 `rendering: "native"`（见 §4.2）。
 
 ## 2. 目录与加载
+
+先分清三处，名字近似但含义不同：
+
+| 位置 | 是什么 | 谁写 |
+| :--- | :--- | :--- |
+| `<repo>/bundled-plugins/` | 源码树里的内置插件源（构建时映射成 `<安装目录>\bundled\`） | 开发者提交 |
+| `<安装目录>\bundled\` | 随应用分发的内置插件（安装包每次覆盖） | 安装包 |
+| `<安装目录>\plugins\` | 用户插件：市场安装、npm 拷包、手动解压 | 用户 / 市场 |
 
 ```text
 <exeDir>/bundled/            # 随应用分发（安装包每次覆盖，宿主管线只读）
@@ -32,6 +40,7 @@
 - 用户插件统一放 `<exeDir>/plugins/`。程序目录不可写时（例如装在只读位置），宿主会自动回落到 `<dataRoot>/plugins/`，功能不受影响。
 - 老版本的插件在 `<dataRoot>/plugins/`：设置 → 插件管理 → 「迁移旧插件」会把它们搬到 `<exeDir>/plugins/`（幂等，目标已有同名插件则跳过）。
 - 升级应用不会动 `<exeDir>/plugins/`：安装包只往 `bundled/` 写内置插件，`plugins/` 不在安装清单里（`tauri.conf.json` 的 resources 映射可核对）。
+- `npm run tauri dev` 下，`<repo>/bundled-plugins/` 会被当作内置目录扫描；用户目录仍是 `target/debug/plugins/`，所以市场安装不会污染源码树。
 - 未在 `permissions` 声明的能力一律拒绝。
 - 插件被禁用时，其卡片不再出现在新建画廊；已存在的卡片显示为不可用而不是静默删除。
 - 插件被卸载时**只删插件目录**：卡片实例与卡片配置保存在 `cards.json` 的 `card.pluginConfig` 里，卸载后会显示「插件已卸载」灰卡，重装即恢复。

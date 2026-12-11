@@ -21,7 +21,7 @@ ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 RELEASE_DIR = ROOT_DIR / "src-tauri" / "target" / "release"
 NSIS_DIR = RELEASE_DIR / "bundle" / "nsis"
 PLUGINS_DIR = RELEASE_DIR / "bundled"
-PLUGINS_SRC_DIR = ROOT_DIR / "plugins"
+PLUGINS_SRC_DIR = ROOT_DIR / "bundled-plugins"
 APP_ICON_SRC = ROOT_DIR / "src-tauri" / "icons" / "icon.ico"
 MIN_ARTIFACT_BYTES = 1_000_000
 

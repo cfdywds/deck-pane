@@ -403,11 +403,11 @@ mod tests {
 
     #[test]
     fn loads_builtin_themes_pack_a_b_c() {
-        let workspace_plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let workspace_bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("应存在工作区根目录")
-            .join("plugins");
-        let loaded = scan_plugins(&workspace_plugins);
+            .join("bundled-plugins");
+        let loaded = scan_plugins(&workspace_bundled);
         let builtin = loaded
             .iter()
             .find(|p| p.manifest.id == "builtin.themes")
@@ -478,11 +478,11 @@ mod tests {
 
     #[test]
     fn loads_all_builtin_official_plugins_and_reads_entry_safely() {
-        let workspace_plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let workspace_bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("应存在工作区根目录")
-            .join("plugins");
-        let loaded = scan_plugins(&workspace_plugins);
+            .join("bundled-plugins");
+        let loaded = scan_plugins(&workspace_bundled);
         let ids: Vec<&str> = loaded.iter().map(|p| p.manifest.id.as_str()).collect();
         // Core 档：永远随安装包附带，缺任一都算回归
         for expected_id in [

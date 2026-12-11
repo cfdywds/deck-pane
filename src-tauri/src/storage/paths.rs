@@ -186,6 +186,16 @@ impl DataPaths {
         }
     }
 
+    /// 开发态：把源码里的 bundled-plugins 目录当作"随应用分发"目录。
+    ///
+    /// 只在 `tauri dev` 用得上：target/debug 下没有安装包铺好的 `bundled/`。
+    /// 注意只覆盖内置目录，不覆盖用户目录 —— 否则市场安装会写进源码树，
+    /// 内置插件也会被当成"可卸载"。
+    pub fn apply_dev_bundled_dir(&mut self, dir: &Path) {
+        if dir.exists() {
+            self.bundled_plugins_dir = dir.to_path_buf();
+        }
+    }
     /// 扫描顺序：内置 → 旧数据目录 → 程序目录（后者覆盖前者，保证用户装的优先）
     pub fn plugin_scan_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = vec![
@@ -335,5 +345,34 @@ mod tests {
             resolved.plugin_install_dir(),
             root.join("data").join("plugins")
         );
+    }
+
+    #[test]
+    fn dev_bundled_dir_only_replaces_bundled() {
+        let root = temp_dir("dev_bundled");
+        let exe_dir = root.join("app");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let mut resolved = DataPaths::resolve(Some(&root.join("data")), &exe_dir);
+
+        let dev_bundled = root.join("bundled-plugins");
+        fs::create_dir_all(&dev_bundled).unwrap();
+        resolved.apply_dev_bundled_dir(&dev_bundled);
+
+        // 内置目录指向源码；用户目录仍是程序目录下的 plugins（源码树不能被当用户目录）
+        assert_eq!(resolved.bundled_plugins_dir, dev_bundled);
+        assert_eq!(resolved.plugins_dir, exe_dir.join("plugins"));
+    }
+
+    #[test]
+    fn dev_bundled_dir_ignored_when_missing() {
+        let root = temp_dir("dev_bundled_missing");
+        let exe_dir = root.join("app");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let mut resolved = DataPaths::resolve(Some(&root.join("data")), &exe_dir);
+        let before = resolved.bundled_plugins_dir.clone();
+
+        resolved.apply_dev_bundled_dir(&root.join("does-not-exist"));
+
+        assert_eq!(resolved.bundled_plugins_dir, before);
     }
 }

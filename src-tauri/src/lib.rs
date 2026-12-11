@@ -98,13 +98,11 @@ fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     let bootstrap_file = bootstrap_file_path(&exe_dir);
     let custom_root = read_bootstrap_custom_dir(&bootstrap_file);
     let mut paths = DataPaths::resolve(custom_root.as_deref(), &exe_dir);
-    if !paths.plugins_dir.exists() {
-        if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
-            let dev_plugins = workspace_root.join("plugins");
-            if dev_plugins.exists() {
-                paths.plugins_dir = dev_plugins;
-            }
-        }
+    // 开发态：target/debug 下没有随应用分发的 bundled 目录，
+    // 指向工作区源码目录；用户目录（<exeDir>/plugins）保持不动，
+    // 否则市场安装会写进源码树、内置插件还会被当成"可卸载"。
+    if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        paths.apply_dev_bundled_dir(&workspace_root.join("bundled-plugins"));
     }
     paths
         .ensure_dirs()

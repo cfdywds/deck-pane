@@ -18,7 +18,7 @@ export interface BuiltinCardTemplate {
  * 核心卡片：工作台骨架能力，随应用内置
  *
  * 容器/镜像/随笔允许多实例，保险箱全局只有一份，因此标记 unique。
- * 扩展卡（邮箱聚合等）不再出现在这里——它们在 `plugins/<id>/manifest.json` 中声明。
+ * 扩展卡（邮箱聚合等）不再出现在这里——它们在 `bundled-plugins/<id>/manifest.json`（内置）或用户插件目录中声明。
  */
 export const CORE_CARD_TEMPLATES: BuiltinCardTemplate[] = [
   {
@@ -90,7 +90,7 @@ export function isDuplicateUniqueCard(
 /**
  * 迁移期兼容：历史 `kind: "mail"` 卡片统一归一为 `kind: "plugin"` + `pluginTypeId: "mail"`
  *
- * 邮箱卡片自 2026-12-03 起作为内置扩展插件（`plugins/builtin.mail`）发布，
+ * 邮箱卡片自 2026-12-03 起作为内置扩展插件（`bundled-plugins/builtin.mail`）发布，
  * 载入时归一可保证旧 `cards.json` 无需手工改数据。
  */
 export function normalizeLegacyCards(cards: CardInstance[]): CardInstance[] {
