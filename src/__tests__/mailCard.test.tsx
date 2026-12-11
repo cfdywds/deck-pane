@@ -452,7 +452,10 @@ describe("邮箱卡片详情、已读同步、回复与网页端打开", () => {
   it("详情正文优先展示纯文本正文", async () => {
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-item-acc-qq-101"));
-    expect(await screen.findByText("这是纯文本正文内容。")).toBeInTheDocument();
+    // 默认 1000ms 的超时在满负载全量跑时可能不够：放宽到 5s，等的是同一件事
+    expect(
+      await screen.findByText("这是纯文本正文内容。", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -618,7 +621,10 @@ describe("邮箱卡片手动刷新与配置持久化", () => {
     });
 
     fireEvent.click(screen.getByTestId("mail-config"));
-    expect(await screen.findByTestId("mail-account-manage")).toBeInTheDocument();
+    // 满负载全量跑时 1s 默认超时偏紧，放宽到 5s（等的是同一件事）
+    expect(
+      await screen.findByTestId("mail-account-manage", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("mail-settings-tab-card"));
 
     const limitSelect = screen.getByTestId("mail-fetch-limit");
@@ -679,7 +685,10 @@ describe("邮箱卡片空状态、锁定态与事件订阅", () => {
     expect(screen.queryByTestId("mail-unread-badge")).not.toBeInTheDocument();
 
     fireEvent.click(guide);
-    expect(await screen.findByTestId("mail-account-manage")).toBeInTheDocument();
+    // 满负载全量跑时 1s 默认超时偏紧，放宽到 5s（等的是同一件事）
+    expect(
+      await screen.findByTestId("mail-account-manage", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   it("有账号但无缓存邮件时展示刷新同步引导", async () => {
@@ -717,8 +726,12 @@ describe("邮箱卡片空状态、锁定态与事件订阅", () => {
     expect(lockedBox).toHaveTextContent("保险箱已锁定，请先解锁");
     expect(screen.queryByTestId("mail-item-acc-qq-101")).not.toBeInTheDocument();
 
-    const refreshButton = screen.getByTestId("mail-refresh");
-    expect(refreshButton).toBeEnabled();
+    // 初始加载可能与锁定态渲染交叠：等刷新按钮真正可用再点，否则机器忙时会点到 disabled 上
+    const refreshButton = await waitFor(() => {
+      const button = screen.getByTestId("mail-refresh");
+      expect(button).toBeEnabled();
+      return button;
+    });
     fireEvent.click(refreshButton);
     expect(await screen.findByText("保险箱已锁定，无法同步邮件")).toBeInTheDocument();
   });

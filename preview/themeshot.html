@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>主题缩略图（仅开发自测）</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: transparent;
+        font-family: system-ui, "Segoe UI", sans-serif;
+      }
+      #grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        width: 560px;
+        padding: 4px;
+      }
+      .card {
+        border-radius: 14px;
+        padding: 10px 12px;
+        border: 1px solid;
+        min-height: 92px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .title {
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .pill {
+        font-size: 10px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid;
+      }
+      .btn {
+        margin-left: auto;
+        font-size: 11px;
+        padding: 3px 10px;
+        border-radius: 8px;
+      }
+      .bar {
+        height: 6px;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .bar > i {
+        display: block;
+        height: 100%;
+        width: 62%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="grid"></div>
+    <script type="module">
+      // 用每个主题自己的令牌画一张"卡片长什么样"，四套主题并排。
+      const files = [
+        "warm-sage-paper.json",
+        "midnight-aurora.json",
+        "cyber-neon-carbon.json",
+        "retro-amber-terminal.json",
+      ];
+      const NAMES = {
+        "warm-sage-paper.json": "暖纸奶油",
+        "midnight-aurora.json": "深海午夜",
+        "cyber-neon-carbon.json": "赛博霓虹",
+        "retro-amber-terminal.json": "复古琥珀",
+      };
+
+      const grid = document.getElementById("grid");
+      for (const file of files) {
+        const tokens = await (await fetch(`/plugins/__atelier/${file}`)).json();
+        const t = (key, fallback) => tokens[key] ?? fallback;
+        const card = document.createElement("div");
+        card.className = "card";
+        card.style.background = t("--td-card-bg", "rgba(255,255,255,.7)");
+        card.style.borderColor = t("--td-card-border", "rgba(0,0,0,.12)");
+        card.style.color = t("--td-text-primary", "#0f172a");
+        card.innerHTML = `
+          <div class="title">${NAMES[file]}</div>
+          <div class="row">
+            <span class="pill" style="border-color:${t("--td-card-border", "rgba(0,0,0,.12)")};color:${t("--td-text-secondary", "#475569")}">主题</span>
+            <span class="pill" style="border-color:${t("--td-card-border", "rgba(0,0,0,.12)")};color:${t("--td-text-secondary", "#475569")}">dark</span>
+          </div>
+          <div class="row">
+            <div class="bar" style="background:${t("--td-item-bg", "rgba(0,0,0,.06)")};width:120px">
+              <i style="background:${t("--td-accent", "#2563eb")}"></i>
+            </div>
+            <span style="font-size:11px;color:${t("--td-text-muted", "#64748b")}">62%</span>
+            <span class="btn" style="background:${t("--td-accent", "#2563eb")};color:${t("--td-on-accent", "#fff")}">应用</span>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+      document.documentElement.dataset.shotReady = "1";
+    </script>
+  </body>
+</html>

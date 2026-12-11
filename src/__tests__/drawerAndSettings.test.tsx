@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LoadedPlugin } from "../shared/ipc";
+import type { LoadedPlugin, PluginUpdateInfo } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import { DrawerApp } from "../windows/DrawerApp";
@@ -24,6 +24,28 @@ const ipcMocks = vi.hoisted(() => ({
   saveSettings: vi.fn(),
   listPlugins: vi.fn(),
   reloadPlugins: vi.fn(),
+  uninstallPlugin: vi.fn(
+    async (): Promise<{
+      removed: boolean;
+      kind: "removed" | "bundled" | "core";
+      pluginId: string;
+      path?: string | null;
+    }> => ({ removed: false, kind: "core", pluginId: "", path: null }),
+  ),
+  checkPluginUpdates: vi.fn(async (): Promise<PluginUpdateInfo[]> => []),
+  appVersion: vi.fn(async () => "1.0.0"),
+  listenPluginInstallProgress: vi.fn(async () => () => {}),
+  listenPluginsChanged: vi.fn(async () => () => {}),
+  installPlugin: vi.fn(async () => ({ pluginId: "", version: "", path: "" })),
+  cancelPluginInstall: vi.fn(async () => true),
+  pluginMarketIndex: vi.fn(async () => ({
+    schemaVersion: 1,
+    format: 1,
+    source: "cache",
+    fetchedAt: null,
+    stale: false,
+    index: { format: 1, generatedAt: null, tags: [], plugins: [] },
+  })),
   toggleDrawer: vi.fn(),
   hideDrawer: vi.fn(),
   getAdjacentEdges: vi.fn(),
@@ -69,6 +91,14 @@ vi.mock("../shared/ipc", () => ({
   saveSettings: ipcMocks.saveSettings,
   listPlugins: ipcMocks.listPlugins,
   reloadPlugins: ipcMocks.reloadPlugins,
+  uninstallPlugin: ipcMocks.uninstallPlugin,
+  checkPluginUpdates: ipcMocks.checkPluginUpdates,
+  pluginMarketIndex: ipcMocks.pluginMarketIndex,
+  appVersion: ipcMocks.appVersion,
+  listenPluginInstallProgress: ipcMocks.listenPluginInstallProgress,
+  listenPluginsChanged: ipcMocks.listenPluginsChanged,
+  installPlugin: ipcMocks.installPlugin,
+  cancelPluginInstall: ipcMocks.cancelPluginInstall,
   toggleDrawer: ipcMocks.toggleDrawer,
   hideDrawer: ipcMocks.hideDrawer,
   getAdjacentEdges: ipcMocks.getAdjacentEdges,
@@ -107,8 +137,8 @@ const baseSettings: DockSettings = {
   autostart: false,
   singleClickOpen: false,
   cardOpacity: 1,
-  privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
-  orbPosition: {
+  ignoredPluginVersions: {},
+  privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },  orbPosition: {
     xPct: 0.94,
     yPct: 0.85,
   },
@@ -565,6 +595,105 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     });
   });
 
+  it("插件管理可以卸载用户插件", async () => {
+    ipcMocks.uninstallPlugin.mockResolvedValueOnce({
+      removed: true,
+      kind: "removed",
+      pluginId: "plugin.extra",
+      path: null,
+    });
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByTestId("plugin-uninstall-plugin.extra"));
+    await waitFor(() =>
+      expect(ipcMocks.uninstallPlugin).toHaveBeenCalledWith("plugin.extra"),
+    );
+    await waitFor(() => expect(ipcMocks.reloadPlugins).toHaveBeenCalled());
+    expect(screen.getByText(/已卸载插件/)).toBeInTheDocument();
+  });
+
+  it("随应用分发的插件给出「删不掉、可手动清理」的提示，不再谎称内置", async () => {
+    ipcMocks.uninstallPlugin.mockResolvedValueOnce({
+      removed: false,
+      kind: "bundled",
+      pluginId: "plugin.extra",
+      path: "D:\\soft\\Deck Pane\\plugins\\plugin.extra",
+    });
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByTestId("plugin-uninstall-plugin.extra"));
+    await waitFor(() =>
+      expect(screen.getByText(/随程序分发，无法卸载/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/D:\\soft\\Deck Pane\\plugins\\plugin\.extra/)).toBeInTheDocument();
+  });
+
+  it("内置核心插件提示只能禁用", async () => {
+    ipcMocks.uninstallPlugin.mockResolvedValueOnce({
+      removed: false,
+      kind: "core",
+      pluginId: "plugin.extra",
+      path: null,
+    });
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByTestId("plugin-uninstall-plugin.extra"));
+    await waitFor(() =>
+      expect(screen.getByText(/内置核心插件，无法卸载/)).toBeInTheDocument(),
+    );
+  });
+
+  it("有可用更新时显示只提醒的横幅", async () => {
+    ipcMocks.checkPluginUpdates.mockResolvedValueOnce([
+      {
+        name: "@deckpane/themes-atelier",
+        pluginId: "custom.atelier-themes",
+        current: "1.0.0",
+        latest: "1.1.0",
+      },
+    ]);
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    expect(await screen.findByTestId("plugin-updates-banner")).toBeInTheDocument();
+    expect(screen.getByText(/不会自动安装/)).toBeInTheDocument();
+  });
+
+  it("点「忽略这些版本」会记下插件版本并重新检查更新", async () => {
+    ipcMocks.checkPluginUpdates
+      .mockResolvedValueOnce([
+        {
+          name: "@deckpane/themes-atelier",
+          pluginId: "custom.atelier-themes",
+          current: "1.0.0",
+          latest: "1.1.0",
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByTestId("plugin-updates-ignore"));
+    await waitFor(() =>
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ignoredPluginVersions: { "custom.atelier-themes": "1.1.0" },
+        }),
+      ),
+    );
+    // 重新检查后没有任何更新 → 横幅消失
+    await waitFor(() =>
+      expect(screen.queryByTestId("plugin-updates-banner")).toBeNull(),
+    );
+  });
+
+  it("切到发现子页时渲染市场面板并拉取索引", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByTestId("plugins-subtab-discover"));
+    await waitFor(() => expect(ipcMocks.pluginMarketIndex).toHaveBeenCalled());
+    expect(
+      await screen.findByPlaceholderText("搜索插件、作者或标签"),
+    ).toBeInTheDocument();
+  });
   it("插件管理展示权限标签、支持启用/禁用切换与热重载，数据与备份支持还原系统桌面图标", async () => {
     render(<SettingsApp />);
     await screen.findByRole("button", { name: "插件管理" });
@@ -581,7 +710,8 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
-          enabledPlugins: ["plugin.demo", "plugin.extra"],
+          ignoredPluginVersions: {},
+    enabledPlugins: ["plugin.demo", "plugin.extra"],
         }),
       );
     });

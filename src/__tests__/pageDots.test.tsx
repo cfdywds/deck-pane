@@ -598,13 +598,18 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "PageUp" });
-    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
+    // 切页是异步渲染的：立即断言会在机器忙时偶发失败，用 waitFor 等它落地
+    await vi.waitFor(() =>
+      expect(screen.queryByText("开发工具 & 入口")).toBeNull(),
+    );
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "ArrowLeft" });
-    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
+    await vi.waitFor(() =>
+      expect(screen.queryByText("开发工具 & 入口")).toBeNull(),
+    );
   });
   it("拖拽落点被夹在左栏固定区右侧，不会侵入左栏或退回第 1 页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");

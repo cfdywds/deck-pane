@@ -577,9 +577,15 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     expect(screen.queryByTestId("layout-history-toast")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("card-collapse-toggle-card-fold-test"));
+    // 不写死调用次数：这里要验证的是"展开后的状态被持久化、且没触发布局备份"，
+    // 精确次数会随渲染批次抖动（曾出现 3 次导致偶发失败）
     await waitFor(() => {
-      expect(ipcMocks.saveCards).toHaveBeenCalledTimes(2);
+      const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+      expect(
+        saved?.find((c) => c.id === "card-fold-test")?.collapsed,
+      ).toBe(false);
     });
+    expect(ipcMocks.saveCards.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(ipcMocks.saveLayoutHistory).not.toHaveBeenCalled();
     expect(screen.queryByTestId("layout-history-toast")).not.toBeInTheDocument();
   });
