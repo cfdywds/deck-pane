@@ -217,7 +217,7 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(saved.find((c) => c.id === explicit.id)!.desktopLayout.page).toBe(1);
   });
 
-  it("没有整理卡时显式分页卡片也能拖到下一页", async () => {
+  it("没有整理卡时显式分页卡片也能拖到下一页，并可从左边缘松手拖回上一页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const explicit = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.1 } };
     ipcMocks.loadCards.mockResolvedValue([explicit]);
@@ -226,83 +226,265 @@ describe("DesktopApp 视口翻页接线", () => {
     const title = await screen.findByText("开发工具 & 入口");
     ipcMocks.saveCards.mockClear();
     fireEvent.mouseDown(title, { clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(window, { clientX: 950, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 1010, clientY: 100 });
     fireEvent.mouseUp(window);
+    await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
+    let saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+    expect(saved.find((c) => c.id === explicit.id)!.desktopLayout.page).toBe(1);
+
+    // 在第 2 页把卡片拖到左边缘热区（clientX = 12 <= 28）松手，应顺利回到第 1 页
+    ipcMocks.saveCards.mockClear();
+    const titleOnP1 = await screen.findByText("开发工具 & 入口");
+    fireEvent.mouseDown(titleOnP1, { clientX: 300, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 12, clientY: 100 });
+    fireEvent.mouseUp(window);
+    await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
+    saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+    expect(saved.find((c) => c.id === explicit.id)!.desktopLayout.page).toBe(0);
+  });
+
+  it("拖拽卡片到右边缘停留触发自动翻页后直接松手，只翻 1 页不重复跳页", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const explicit = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, explicit]);
+    window.localStorage.setItem("td_desktop_pages", "3");
+    render(<DesktopApp />);
+    const title = await screen.findByText("开发工具 & 入口");
+    ipcMocks.saveCards.mockClear();
+
+    fireEvent.mouseDown(title, { clientX: 550, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 1015, clientY: 100 });
+    // 等待 450ms 停留自动翻页触发（从第 0 页翻到第 1 页）
+    await new Promise((r) => setTimeout(r, 520));
+    // 直接松手，卡片应稳稳落在第 1 页，而不会被再次推到第 2 页
+    fireEvent.mouseUp(window);
+
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     expect(saved.find((c) => c.id === explicit.id)!.desktopLayout.page).toBe(1);
   });
 
-  it("卡片超出屏幕时提供可操作的页内滚动条", async () => {
+  it("底部分页栏精准居中在右栏工作区，且悬停滚轮可直接翻页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
-    const low = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.55, canvasY: 1200 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, low]);
     render(<DesktopApp />);
-    await screen.findByText("开发工具 & 入口");
-    const scrollbar = screen.getByRole("scrollbar", { name: "桌面页面滚动" });
-    fireEvent.change(scrollbar, { target: { value: "200" } });
-    expect(screen.getByTestId("desktop-paged-layer").style.getPropertyValue("--td-page-scroll")).toBe("200px");
-    fireEvent.wheel(screen.getByText("开发工具 & 入口"), { deltaY: 80 });
-    expect(screen.getByTestId("desktop-paged-layer").style.getPropertyValue("--td-page-scroll")).toBe("280px");
+    await screen.findByText("桌面快捷整理");
+    const pageBar = screen.getByTestId("desktop-page-bar");
+    // 1024px 窗口下左栏右界 420.48px、右栏宽 603.52px → 右栏中心约 722px，绝不落到全屏 512px 撞上左卡
+    expect(Number.parseInt(pageBar.style.left, 10)).toBeGreaterThan(700);
+    expect(screen.queryByRole("scrollbar", { name: "桌面页面滚动" })).toBeNull();
+
+    // 普通鼠标在底部分页栏上直接纵向滚轮即可丝滑翻页
+    fireEvent.wheel(pageBar, { deltaY: 100 });
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
   });
 
-  it("卡片普通内容可用滚轮翻动页面，滚动控件提供明确的上下按钮", async () => {
+  it("一体化桌面控制岛：工具菜单支持悬停/点击锁定、主题连点不关、与页签预览互斥，隐藏全部卡片后自动收缩为恢复胶囊", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
-    const low = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.55, canvasY: 1200 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, low]);
+    const p0 = { ...oversizeCard, id: "p0", title: "待办卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    const p1 = { ...oversizeCard, id: "p1", title: "次页卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
     render(<DesktopApp />);
-    const title = await screen.findByText("开发工具 & 入口");
-    const card = title.closest("[data-card-id]")!;
-    const body = document.createElement("div");
-    card.appendChild(body);
-    fireEvent.wheel(body, { deltaY: 80 });
-    expect(screen.getByRole("scrollbar", { name: "桌面页面滚动" })).toHaveAttribute("aria-valuenow", "80");
-    fireEvent.click(screen.getByRole("button", { name: "向下滚动页面" }));
-    expect(Number(screen.getByRole("scrollbar", { name: "桌面页面滚动" }).getAttribute("aria-valuenow"))).toBeGreaterThan(80);
-    const offset = screen.getByRole("scrollbar", { name: "桌面页面滚动" }).getAttribute("aria-valuenow");
-    body.style.overflowY = "auto";
-    Object.defineProperty(body, "scrollHeight", { value: 500 });
-    Object.defineProperty(body, "clientHeight", { value: 100 });
-    fireEvent.wheel(body, { deltaY: 80 });
-    expect(screen.getByRole("scrollbar", { name: "桌面页面滚动" })).toHaveAttribute("aria-valuenow", offset);
-    body.remove();
+    await screen.findByText("待办卡");
+
+    // 1. 当前页有卡片时不渲染多余的「删除空白页」按钮
+    expect(screen.queryByTestId("page-remove")).toBeNull();
+
+    // 2. 先悬停页签弹出预览，再点击品牌工具图标锁定展开：页签预览互斥自动收起
+    fireEvent.mouseEnter(screen.getByTestId("page-dot-1"));
+    expect(await screen.findByTestId("page-preview-1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("floating-orb-handle"));
+    expect(screen.getByTestId("dock-tools-menu")).toBeInTheDocument();
+    expect(screen.queryByTestId("page-preview-1")).toBeNull();
+
+    // 3. 点击「切换主题外观」保持菜单打开，便于连点预览；按 Esc 收起
+    fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
+    expect(screen.getByTestId("dock-tools-menu")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await vi.waitFor(() => expect(screen.queryByTestId("dock-tools-menu")).toBeNull());
+
+    // 4. 隐藏全部卡片后，底栏收缩为极简「显示卡片」恢复胶囊，点击一键恢复
+    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+    fireEvent.click(screen.getByTestId("orb-action-toggle-hide-all"));
+    expect(screen.queryByText("待办卡")).toBeNull();
+    const restoreBtn = screen.getByTestId("dock-restore-cards");
+    expect(restoreBtn).toHaveTextContent("显示卡片");
+
+    fireEvent.click(restoreBtn);
+    expect(await screen.findByText("待办卡")).toBeInTheDocument();
   });
 
-  it("已有页面布局可主动重新适配并回到页首", async () => {
+  it("切页时通过像素级 GPU 滑轨丝滑平移，首屏懒挂载、访问过即保活防快滚卡顿，动画结束释放 will-change", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
-    const low = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.55, canvasY: 1200 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, low]);
+    const p0 = { ...oversizeCard, id: "p0", title: "第一页卡片", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    const p1 = { ...oversizeCard, id: "p1", title: "第二页卡片", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
     render(<DesktopApp />);
-    await screen.findByText("开发工具 & 入口");
-    fireEvent.click(screen.getByRole("button", { name: "重新适配当前页" }));
+    await screen.findByText("第一页卡片");
+    // 首屏未访问第 2 页时懒加载不挂载，省内存
+    expect(screen.queryByText("第二页卡片")).toBeNull();
+    const track = screen.getByTestId("desktop-slide-track");
+    expect(track.style.transform).toBe("translate3d(0px, 0, 0)");
+
+    fireEvent.click(screen.getByTestId("page-dot-1"));
+    expect(screen.getByText("第二页卡片")).toBeInTheDocument();
+    expect(track.style.transform).not.toBe("translate3d(0px, 0, 0)");
+    expect(track.style.willChange).toBe("transform");
+
+    // 动画结束后撤掉 will-change 释放合成层，同时第 1 页保活在非激活槽位（再次切回 0 重挂载）
+    await vi.waitFor(() => expect(track.style.willChange).toBe("auto"));
+    expect(screen.getByText("第一页卡片").closest("[data-page-slot]")).toHaveAttribute(
+      "data-page-active",
+      "false",
+    );
+    expect(screen.getByText("第二页卡片").closest("[data-page-slot]")).toHaveAttribute(
+      "data-page-active",
+      "true",
+    );
+  });
+
+  it("新建空白页展示轻盈引导卡，支持删除任意中间空白页并自动前移后续页卡片", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const p0 = { ...oversizeCard, id: "p0", title: "首卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    const p2 = { ...oversizeCard, id: "p2", title: "末页卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 2, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p2]);
+    render(<DesktopApp />);
+    await screen.findByText("首卡");
+
+    // 切到空的中间页（第 2 页）
+    fireEvent.click(screen.getByTestId("page-dot-1"));
+    expect(await screen.findByTestId("empty-page-guide")).toHaveTextContent("第 2 页为空白页");
+    expect(screen.getByTestId("page-remove")).not.toBeDisabled();
+
+    // 删除中间空白页后，原第 3 页的卡片前移到第 2 页
+    ipcMocks.saveCards.mockClear();
+    fireEvent.click(screen.getByTestId("page-remove"));
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
     const saved = ipcMocks.saveCards.mock.calls.at(-1)![0] as CardInstance[];
-    expect(saved.find((card) => card.id === low.id)!.desktopLayout.canvasY).toBeLessThan(100);
+    expect(saved.find((c) => c.id === "p2")?.desktopLayout.page).toBe(1);
+    expect(screen.getAllByTestId(/page-dot-/)).toHaveLength(2);
   });
 
-  it("重启后恢复当前分辨率与页码的滚动位置", async () => {
+  it("卡片更多菜单支持一键移动到指定页面或新建空白页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
-    const key = `1024x${window.innerHeight}`;
-    window.localStorage.setItem("td_page_scroll_v1", JSON.stringify({ [key]: { 0: 200 } }));
-    const low = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.55, canvasY: 1200 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, low]);
+    const card0 = { ...oversizeCard, id: "move-me", title: "待移动卡片", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, card0]);
     render(<DesktopApp />);
-    await screen.findByText("开发工具 & 入口");
-    expect(screen.getByRole("scrollbar", { name: "桌面页面滚动" })).toHaveAttribute("aria-valuenow", "200");
+    const title = await screen.findByText("待移动卡片");
+    const section = title.closest("section")!;
+    ipcMocks.saveCards.mockClear();
+
+    fireEvent.click(within(section).getByTitle("卡片选项"));
+    fireEvent.click(screen.getByTestId("card-move-page-new"));
+
+    await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
+    const saved = ipcMocks.saveCards.mock.calls.at(-1)![0] as CardInstance[];
+    expect(saved.find((c) => c.id === "move-me")?.desktopLayout.page).toBe(1);
+    expect(screen.getAllByTestId(/page-dot-/)).toHaveLength(2);
   });
 
-  it("拖动卡片靠近屏幕底部时自动滚动当前页", async () => {
+  it("触控板连续小幅横向滚轮累计超过阈值即可顺滑翻页", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
-    const first = { ...oversizeCard, id: "first", title: "拖动卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.48, canvasY: 32 } };
-    const low = { ...first, id: "low", title: "底部卡", desktopLayout: { ...first.desktopLayout, canvasY: 1200 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, first, low]);
     render(<DesktopApp />);
-    const title = await screen.findByText("拖动卡");
-    const bar = screen.getByRole("scrollbar", { name: "桌面页面滚动" });
-    fireEvent.mouseDown(title, { clientX: 500, clientY: 60 });
-    fireEvent.mouseMove(window, { clientX: 500, clientY: window.innerHeight - 2 });
-    await vi.waitFor(() => expect(Number(bar.getAttribute("aria-valuenow"))).toBeGreaterThan(0));
-    fireEvent.mouseUp(window);
+    await screen.findByText("桌面快捷整理");
+    // 连续 3 次 18px 微小横滑，累计 54px > 40px 触发翻页
+    act(() => {
+      window.dispatchEvent(new WheelEvent("wheel", { deltaX: 18 }));
+      window.dispatchEvent(new WheelEvent("wheel", { deltaX: 18 }));
+      window.dispatchEvent(new WheelEvent("wheel", { deltaX: 18 }));
+    });
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
+  });
+
+  it("页签直接展示各页卡片摘要，悬停可预览并一键直达卡片；侧边翻页耳翼与 Alt+数字键/鼠标侧键均可切页", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const p0 = { ...oversizeCard, id: "p0", title: "Todo 待办", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    const p1 = { ...oversizeCard, id: "p1", title: "邮箱聚合", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
+    render(<DesktopApp />);
+    await screen.findByText("Todo 待办");
+
+    // 页签不再只是盲点，直接显示该页卡片名称摘要
+    expect(screen.getByTestId("page-dot-0")).toHaveTextContent("Todo");
+    expect(screen.getByTestId("page-dot-1")).toHaveTextContent("邮箱聚合");
+
+    // 右侧中段翻页耳翼可直接点击切到下一页
+    fireEvent.click(screen.getByTestId("page-wing-next"));
+    expect(await screen.findByText("邮箱聚合")).toBeInTheDocument();
+
+    // 鼠标大拇指后退侧键（button=3）切回上一页
+    fireEvent.mouseUp(window, { button: 3 });
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("page-dot-0")).toHaveAttribute("aria-current", "page"),
+    );
+
+    // 悬停第 2 页页签弹出卡片列表气泡，点击卡片名直接切过去
+    fireEvent.mouseEnter(screen.getByTestId("page-dot-1"));
+    const jumpCardBtn = await screen.findByTestId("page-preview-card-p1");
+    fireEvent.click(jumpCardBtn);
+    expect(await screen.findByText("邮箱聚合")).toBeInTheDocument();
+
+    // Alt + 1 一键直达第 1 页
+    fireEvent.keyDown(window, { key: "1", altKey: true });
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("page-dot-0")).toHaveAttribute("aria-current", "page"),
+    );
+  });
+
+  it("右栏智能滚轮：标题栏与无溢出卡片内容区直接滚轮翻页，长列表卡片不抢滚轮，空白桌面事件仅右栏生效", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    let blankWheelHandler: ((payload: unknown) => void) | undefined;
+    ipcMocks.listenEvent.mockImplementation(async (eventName: string, handler: (p: unknown) => void) => {
+      if (eventName === "desktop:blank-wheel") {
+        blankWheelHandler = handler;
+      }
+      return () => {};
+    });
+
+    const p0 = { ...oversizeCard, id: "p0", title: "短待办卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
+    const p1 = { ...oversizeCard, id: "p1", title: "次页监控", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
+    render(<DesktopApp />);
+    const cardTitle = await screen.findByText("短待办卡");
+    const cardSection = cardTitle.closest("[data-card-id]")!;
+
+    // 1. 有内部滚动条的卡片内容区：绝不抢滚轮
+    const scrollableBody = document.createElement("div");
+    scrollableBody.style.overflowY = "auto";
+    Object.defineProperty(scrollableBody, "scrollHeight", { value: 600 });
+    Object.defineProperty(scrollableBody, "clientHeight", { value: 200 });
+    cardSection.appendChild(scrollableBody);
+    fireEvent.wheel(scrollableBody, { deltaY: 120 });
+    expect(screen.getByTestId("page-dot-0")).toHaveAttribute("aria-current", "page");
+    scrollableBody.remove();
+
+    // 2. 卡片标题栏直接向下滚轮 → 丝滑翻到下一页
+    fireEvent.wheel(cardTitle, { deltaY: 120 });
+    expect(await screen.findByText("次页监控")).toBeInTheDocument();
+
+    // 3. Rust 空白桌面滚轮事件：落在左栏区域（screenX = 100 < 420）不误翻，落在右栏（screenX = 700）向上滚回第 1 页
+    await new Promise((r) => setTimeout(r, 360));
+    expect(blankWheelHandler).toBeDefined();
+    act(() => {
+      blankWheelHandler!({ delta: -120, screenX: 100, screenY: 300 });
+    });
+    expect(screen.getByTestId("page-dot-1")).toHaveAttribute("aria-current", "page");
+
+    act(() => {
+      blankWheelHandler!({ delta: -120, screenX: 700, screenY: 300 });
+    });
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("page-dot-0")).toHaveAttribute("aria-current", "page"),
+    );
+
+    // 4. 无内部溢出的卡片内容区直接向下滚轮 → 让渡给翻页
+    await new Promise((r) => setTimeout(r, 360));
+    const freshSection = (await screen.findByText("短待办卡")).closest("[data-card-id]")!;
+    const plainBody = document.createElement("div");
+    freshSection.appendChild(plainBody);
+    fireEvent.wheel(plainBody, { deltaY: 120 });
+    expect(await screen.findByText("次页监控")).toBeInTheDocument();
+    plainBody.remove();
   });
 
   it("视口变化时迁移旧页码并保留原分辨率档案", async () => {
@@ -386,7 +568,7 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
   });
 
-  it("窄屏整理卡进入画布后，新卡片仍要避开它", async () => {
+  it("窄屏整理卡占满首屏后，新卡片自动流转到下一页而不重叠", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 480 });
     ipcMocks.loadCards.mockResolvedValue([organizerCard]);
@@ -398,7 +580,9 @@ describe("DesktopApp 视口翻页接线", () => {
     fireEvent.click(await screen.findByTestId("gallery-core-notes"));
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
-    expect(saved.find((c) => c.kind === "notes")?.desktopLayout.canvasY).toBeGreaterThanOrEqual(629);
+    const notes = saved.find((c) => c.kind === "notes")!;
+    expect(notes.desktopLayout.page).toBe(1);
+    expect(notes.desktopLayout.canvasY).toBeLessThan(200);
   });
 
   it("手动新建页面不得超过四页", async () => {
@@ -450,7 +634,7 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(ipcMocks.saveCards).toHaveBeenCalledTimes(1);
   });
 
-  it("显式分页满屏后新增卡片延伸当前页而不与旧卡重叠", async () => {
+  it("当前页满屏后新增卡片自动流转到下一页并平滑切过去", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const full = { ...oversizeCard, desktopLayout: { page: 0, xPct: 0.45, yPct: 0.03, canvasY: 32, width: 500, height: 700 } };
     ipcMocks.loadCards.mockResolvedValue([organizerCard, full]);
@@ -463,12 +647,12 @@ describe("DesktopApp 视口翻页接线", () => {
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     const created = saved.find((c) => c.kind === "notes")!;
-    expect(created.desktopLayout.page).toBe(0);
-    expect(created.desktopLayout.canvasY).toBeGreaterThanOrEqual(746);
-    await vi.waitFor(() => expect(Number(screen.getByRole("scrollbar", { name: "桌面页面滚动" }).getAttribute("aria-valuenow"))).toBeGreaterThan(0));
+    expect(created.desktopLayout.page).toBe(1);
+    expect(created.desktopLayout.canvasY).toBeLessThan(200);
+    expect(screen.getByTestId("page-dot-1")).toHaveAttribute("aria-current", "page");
   });
 
-  it("快捷随笔入口也按当前页安全补空", async () => {
+  it("快捷随笔入口在当前页已满时自动落到下一页安全空位", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const full = { ...oversizeCard, desktopLayout: { page: 0, xPct: 0.45, yPct: 0.03, canvasY: 32, width: 500, height: 700 } };
     ipcMocks.loadCards.mockResolvedValue([organizerCard, full]);
@@ -479,10 +663,10 @@ describe("DesktopApp 视口翻页接线", () => {
     act(() => callback());
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
-    expect(saved.find((c) => c.kind === "notes")?.desktopLayout.canvasY).toBeGreaterThanOrEqual(746);
+    expect(saved.find((c) => c.kind === "notes")?.desktopLayout.page).toBe(1);
   });
 
-  it("一键补齐时不会把多张卡片重叠压在满页上", async () => {
+  it("一键补齐在首屏已满时自动流转到后续页而不重叠压在满页上", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const full = { ...oversizeCard, desktopLayout: { page: 0, xPct: 0.45, yPct: 0.03, canvasY: 32, width: 500, height: 700 } };
     ipcMocks.loadCards.mockResolvedValue([organizerCard, full]);
@@ -496,7 +680,7 @@ describe("DesktopApp 视口翻页接线", () => {
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     const added = saved.filter((c) => c.id.startsWith("starter-") && c.id !== "starter-organizer");
     expect(added.length).toBeGreaterThan(0);
-    for (const item of added) expect(item.desktopLayout.canvasY).toBeGreaterThanOrEqual(746);
+    for (const item of added) expect(item.desktopLayout.page).toBeGreaterThanOrEqual(1);
   });
 
   it("重排紧凑布局时保留各卡片的显式页码", async () => {
@@ -516,7 +700,7 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(saved.find((c) => c.id === "two")?.desktopLayout.page).toBe(1);
   });
 
-  it("恢复隐藏卡片时避开该页已有卡片", async () => {
+  it("恢复隐藏卡片时若原页已满则自动流转到下一页并避开已有卡片", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const full = { ...oversizeCard, desktopLayout: { page: 0, xPct: 0.45, yPct: 0.03, canvasY: 32, width: 500, height: 700 } };
     const hidden = { ...full, id: "hidden-note", title: "隐藏卡", hidden: true, desktopLayout: { ...full.desktopLayout, width: 320, height: 240 } };
@@ -531,7 +715,7 @@ describe("DesktopApp 视口翻页接线", () => {
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     const restored = saved.find((c) => c.id === hidden.id)!;
     expect(restored.hidden).toBe(false);
-    expect(restored.desktopLayout.canvasY).toBeGreaterThanOrEqual(746);
+    expect(restored.desktopLayout.page).toBe(1);
   });
 
   it("只有 1 页时页码条也常显，点「＋」能新建第 2 页", async () => {
@@ -566,7 +750,11 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("page-dot-0"));
-    expect(screen.queryByText("开发工具 & 入口")).toBeNull();
+    await vi.waitFor(() =>
+      expect(
+        screen.getByText("开发工具 & 入口").closest("[data-page-slot]"),
+      ).toHaveAttribute("data-page-active", "false"),
+    );
   });
 
   it("在旧格式第二页折叠卡片不会覆盖其原始分页坐标", async () => {
@@ -598,17 +786,18 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "PageUp" });
-    // 切页是异步渲染的：立即断言会在机器忙时偶发失败，用 waitFor 等它落地
     await vi.waitFor(() =>
-      expect(screen.queryByText("开发工具 & 入口")).toBeNull(),
+      expect(screen.getByTestId("page-dot-0")).toHaveAttribute("aria-current", "page"),
     );
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("page-dot-1")).toHaveAttribute("aria-current", "page"),
+    );
 
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     await vi.waitFor(() =>
-      expect(screen.queryByText("开发工具 & 入口")).toBeNull(),
+      expect(screen.getByTestId("page-dot-0")).toHaveAttribute("aria-current", "page"),
     );
   });
   it("拖拽落点被夹在左栏固定区右侧，不会侵入左栏或退回第 1 页", async () => {
