@@ -311,6 +311,12 @@ export interface IpcEventMap {
   "reminder:due": ReminderDuePayload;
   "state:reminders-updated": void;
   "reminder:acted": ReminderActedPayload;
+  /** 裸露空白桌面或卡片缝隙的底层鼠标滚轮事件（供右栏翻页） */
+  "desktop:blank-wheel": {
+    delta: number;
+    screenX: number;
+    screenY: number;
+  };
   "card:reveal": { cardId: string };
   "state:contacts-updated": void;
   "dock:mode-changed": DockMode;

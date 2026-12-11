@@ -682,13 +682,38 @@ fn is_point_on_exposed_desktop(hwnd_raw: isize, px: i32, py: i32) -> bool {
     !query.covered
 }
 
-/// 无锁共享的光标最新坐标槽（仅由低级鼠标钩子写入，后台同步线程消费）
+/// 无锁共享的光标最新坐标与空白桌面滚轮槽（仅由低级鼠标钩子写入，后台同步线程消费）
 #[cfg(windows)]
 #[derive(Default)]
 struct HookCursorSlot {
     has_pos: AtomicBool,
     x: AtomicI32,
     y: AtomicI32,
+    /// 待消费的滚轮累计步进：正值表示下一页（向下/向右滚），负值表示上一页（向上/向左滚）
+    wheel_delta: AtomicI32,
+}
+
+/// 将 Windows WM_MOUSEWHEEL / WM_MOUSEHWHEEL 的 mouseData 归一化为翻页方向增量（>0 下一页，<0 上一页）
+#[cfg(any(windows, test))]
+fn normalize_mouse_wheel_delta(msg_id: u32, mouse_data: u32) -> i32 {
+    const WM_MOUSEWHEEL_ID: u32 = 0x020A;
+    const WM_MOUSEHWHEEL_ID: u32 = 0x020E;
+    let raw = ((mouse_data >> 16) as u16) as i16 as i32;
+    match msg_id {
+        // 常规滚轮：向下滚 raw < 0 → 下一页（正值）；向上滚 raw > 0 → 上一页（负值）
+        WM_MOUSEWHEEL_ID => -raw,
+        // 横向滚轮：向右滚 raw > 0 → 下一页（正值）；向左滚 raw < 0 → 上一页（负值）
+        WM_MOUSEHWHEEL_ID => raw,
+        _ => 0,
+    }
+}
+
+/// 检测当前是否按下 Ctrl 键（用于放行 Windows 原生 Ctrl+滚轮 缩放桌面图标）
+#[cfg(windows)]
+fn is_ctrl_key_pressed() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
+    (unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000) != 0
 }
 
 /// 桌面层低级鼠标钩子监听句柄（支持主动停止并在 Drop 时自动卸载）
@@ -769,21 +794,36 @@ unsafe extern "system" fn low_level_mouse_proc(
     use windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT;
     use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
     use windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN;
+    use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEHWHEEL;
     use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+    use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
     use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN;
 
     if n_code >= 0 && lparam.0 != 0 {
         let msg_id = wparam.0 as u32;
         if matches!(
             msg_id,
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+            WM_MOUSEMOVE
+                | WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
         ) {
             let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            let wheel_step = if matches!(msg_id, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+                normalize_mouse_wheel_delta(msg_id, ms.mouseData)
+            } else {
+                0
+            };
             HIT_TEST_CONTEXT.with(|slot| {
                 if let Some(ctx) = slot.borrow().as_ref() {
                     ctx.cursor.x.store(ms.pt.x, Ordering::Relaxed);
                     ctx.cursor.y.store(ms.pt.y, Ordering::Relaxed);
                     ctx.cursor.has_pos.store(true, Ordering::Release);
+                    if wheel_step != 0 {
+                        ctx.cursor.wheel_delta.fetch_add(wheel_step, Ordering::AcqRel);
+                    }
                     let _ = ctx.tx.try_send(());
                 }
             });
@@ -812,13 +852,17 @@ fn read_live_cursor_pos(fallback: &HookCursorSlot) -> Option<(i32, i32)> {
     None
 }
 
-/// 启动低级鼠标钩子监听，并由单一工作线程串行维护 WS_EX_TRANSPARENT（杜绝跨线程状态脱节锁死）
+/// 启动低级鼠标钩子监听，并由单一工作线程串行维护 WS_EX_TRANSPARENT 与裸露空白桌面滚轮翻页
 #[cfg(windows)]
-pub fn start_hit_test_hook(
+pub fn start_hit_test_hook<F>(
     hwnd_raw: isize,
     tracker: HitRegionTracker,
     desktop_active: Arc<AtomicBool>,
-) -> Result<HitTestHookHandle, String> {
+    on_blank_wheel: F,
+) -> Result<HitTestHookHandle, String>
+where
+    F: Fn(i32, i32, i32) + Send + 'static,
+{
     use crate::win32::foreground_hook::query_foreground_is_desktop_with;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::DispatchMessageW;
@@ -843,8 +887,12 @@ pub fn start_hit_test_hook(
     let worker_handle = std::thread::Builder::new()
         .name("deck-pane-hit-test-apply".to_string())
         .spawn(move || {
+            let mut last_wheel_emit = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or_else(std::time::Instant::now);
             while sync_rx.recv().is_ok() {
                 while sync_rx.try_recv().is_ok() {}
+                let pending_wheel = worker_cursor.wheel_delta.swap(0, Ordering::AcqRel);
                 let Some((px, py)) = read_live_cursor_pos(&worker_cursor) else {
                     continue;
                 };
@@ -854,8 +902,12 @@ pub fn start_hit_test_hook(
                     active = true;
                 }
                 let in_hit_rect = worker_tracker.contains_point(px, py);
+                let can_emit_wheel = pending_wheel != 0
+                    && !in_hit_rect
+                    && last_wheel_emit.elapsed() >= std::time::Duration::from_millis(120)
+                    && !is_ctrl_key_pressed();
                 // 无论桌面层是否刚获得焦点，均需核验光标点是否真正裸露在桌面表面（防止拦截上层普通窗口的点击/最小化操作）
-                let exposed_on_desktop = if in_hit_rect {
+                let exposed_on_desktop = if in_hit_rect || can_emit_wheel {
                     is_point_on_exposed_desktop(hwnd_raw, px, py)
                 } else {
                     false
@@ -869,6 +921,11 @@ pub fn start_hit_test_hook(
                 );
                 if is_window_click_through(hwnd_raw) != desired {
                     apply_click_through(hwnd_raw, desired);
+                }
+                // 光标落在卡片外的裸露空白桌面（含 14px 卡片缝隙）且未按 Ctrl 时，将滚轮转交给前端右栏翻页（120ms 轻量节流防快滚 IPC 风暴）
+                if can_emit_wheel && exposed_on_desktop {
+                    last_wheel_emit = std::time::Instant::now();
+                    on_blank_wheel(pending_wheel, px, py);
                 }
             }
         })
@@ -968,11 +1025,15 @@ pub fn start_hit_test_hook(
 
 /// 非 Windows 平台低级鼠标钩子占位实现
 #[cfg(not(windows))]
-pub fn start_hit_test_hook(
+pub fn start_hit_test_hook<F>(
     hwnd_raw: isize,
     _tracker: HitRegionTracker,
     _desktop_active: Arc<AtomicBool>,
-) -> Result<HitTestHookHandle, String> {
+    _on_blank_wheel: F,
+) -> Result<HitTestHookHandle, String>
+where
+    F: Fn(i32, i32, i32) + Send + 'static,
+{
     if hwnd_raw == 0 {
         return Err("无效的桌面窗口句柄 0".to_string());
     }
@@ -995,6 +1056,18 @@ mod tests {
         assert!(is_display_change_message(0x001a, 0x002f));
         assert!(!is_display_change_message(0x001a, 0));
         assert!(!is_display_change_message(0x0100, 0));
+    }
+
+    #[test]
+    fn normalizes_mouse_wheel_direction_for_pagination() {
+        // 向下滚（-120）应归一化为正值（下一页），向上滚（+120）为负值（上一页）
+        let down_data = ((-120i16 as u16) as u32) << 16;
+        let up_data = ((120i16 as u16) as u32) << 16;
+        assert_eq!(normalize_mouse_wheel_delta(0x020A, down_data), 120);
+        assert_eq!(normalize_mouse_wheel_delta(0x020A, up_data), -120);
+        // 横向滚轮向右（+120）为正值（下一页），向左（-120）为负值（上一页）
+        assert_eq!(normalize_mouse_wheel_delta(0x020E, up_data), 120);
+        assert_eq!(normalize_mouse_wheel_delta(0x020E, down_data), -120);
     }
 
     #[test]

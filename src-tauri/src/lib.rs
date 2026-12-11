@@ -598,10 +598,22 @@ pub fn run() {
                     if let Ok(layer) = configure_desktop_window(desktop_hwnd_raw) {
                         apply_click_through(desktop_hwnd_raw, true);
                         handles.desktop_layer = Some(layer);
+                        let wheel_app = app.handle().clone();
                         if let Ok(hit_hook) = start_hit_test_hook(
                             desktop_hwnd_raw,
                             hit_tracker,
                             Arc::clone(&desktop_active),
+                            move |delta, screen_x, screen_y| {
+                                let _ = wheel_app.emit_to(
+                                    "desktop",
+                                    "desktop:blank-wheel",
+                                    serde_json::json!({
+                                        "delta": delta,
+                                        "screenX": screen_x,
+                                        "screenY": screen_y,
+                                    }),
+                                );
+                            },
                         ) {
                             handles.hit_test_hook = Some(hit_hook);
                         }
