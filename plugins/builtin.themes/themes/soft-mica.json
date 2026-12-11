@@ -15,5 +15,8 @@
   "--td-danger": "#fb7185",
   "--td-success": "#2dd4bf",
   "--td-scrim-rgb": "255 255 255",
-  "--td-scrim-base-alpha": "0.12"
+  "--td-scrim-base-alpha": "0.12",
+  "--td-text-secondary": "#cbd5e1",
+  "--td-warning": "#fbbf24",
+  "--td-on-accent": "#0b1220"
 }

@@ -39,6 +39,11 @@
   background-color: var(--td-item-bg);
 }
 
+/* 窗口底色：入口 html 的 body 用，保证设置窗在深色主题下不是白底 */
+@utility td-window-surface {
+  background-color: var(--td-card-bg);
+}
+
 /* 悬停与次要底色：使用与主题文字相反的 scrim，深色主题自动变亮 */
 @utility td-surface-hover {
   background-color: rgb(
@@ -170,6 +175,21 @@
   transform: rotate(42deg);
 }
 /* 原生日期/时间控件跟随主题明暗（WebView2 默认会给一块白色原生控件） */
+/* 原生控件（checkbox / radio / select / 滚动条）跟随主题明暗：
+   只给 date/time 单独设过 color-scheme，复选框等会一直是系统白底 */
+:root[data-td-scheme="dark"] {
+  color-scheme: dark;
+}
+
+/* 原生控件的强调色也跟随主题（复选框勾选后的底色） */
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--td-accent);
+}
+:root[data-td-scheme="light"] {
+  color-scheme: light;
+}
 :root[data-td-scheme="dark"] input[type="date"],
 :root[data-td-scheme="dark"] input[type="time"],
 :root[data-td-scheme="dark"] input[type="datetime-local"] {

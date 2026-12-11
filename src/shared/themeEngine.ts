@@ -14,6 +14,9 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-card-radius": "14px",
       "--td-text-primary": "#0f172a",
       "--td-text-muted": "#475569",
+      "--td-text-secondary": "#1e293b",
+      "--td-warning": "#b45309",
+      "--td-on-accent": "#ffffff",
       "--td-item-bg": "rgba(255, 255, 255, 0.56)",
       "--td-scrim-rgb": "15 23 42",
       "--td-scrim-base-alpha": "0.1",
@@ -38,6 +41,9 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-card-radius": "14px",
       "--td-text-primary": "#0f172a",
       "--td-text-muted": "#334155",
+      "--td-text-secondary": "#1e293b",
+      "--td-warning": "#b45309",
+      "--td-on-accent": "#ffffff",
       "--td-item-bg": "rgba(255, 255, 255, 0.34)",
       "--td-scrim-rgb": "15 23 42",
       "--td-scrim-base-alpha": "0.1",
@@ -62,6 +68,9 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-card-radius": "14px",
       "--td-text-primary": "#f1f5f9",
       "--td-text-muted": "#94a3b8",
+      "--td-text-secondary": "#cbd5e1",
+      "--td-warning": "#fbbf24",
+      "--td-on-accent": "#0b1220",
       "--td-item-bg": "rgba(255, 255, 255, 0.06)",
       "--td-scrim-rgb": "255 255 255",
       "--td-scrim-base-alpha": "0.12",
@@ -108,6 +117,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     capsuleEnabled: true,
     capsulePinned: false,
   },
+  ignoredPluginVersions: {},
   enabledPlugins: [
     "builtin.themes",
     "builtin.clipboard",
@@ -313,6 +323,68 @@ export function schemeFromTokens(tokens: Record<string, string>): "light" | "dar
   return luminance > 0.5 ? "dark" : "light";
 }
 
+/**
+ * 主题基线：任何主题（内置、插件、第三方）都可以只声明自己关心的令牌，
+ * 缺的部分由此补齐。
+ *
+ * 为什么必须有：组件里有 `color: var(--td-text-secondary)` 这类写法，
+ * 一旦主题没给这个变量，声明就会「无效 → 继承」，最终可能继承到深色文字，
+ * 在深色主题上就是「字看不见」。插件主题不可能跟得上宿主每次新增令牌，
+ * 所以兜底必须放在宿主这一侧，而不是要求每个主题作者补全。
+ */
+const BASE_TOKENS_LIGHT: Record<string, string> = {
+  "--td-text-primary": "#0f172a",
+  "--td-text-secondary": "#475569",
+  "--td-text-muted": "#64748b",
+  "--td-warning": "#b45309",
+  "--td-on-accent": "#ffffff",
+  "--td-accent": "#2563eb",
+  "--td-accent-rgb": "37 99 235",
+  "--td-danger": "#e11d48",
+  "--td-danger-rgb": "225 29 72",
+  "--td-success": "#0f766e",
+  "--td-card-bg": "rgb(255 255 255 / 0.66)",
+  "--td-item-bg": "rgb(255 255 255 / 0.56)",
+  "--td-card-border": "rgb(255 255 255 / 0.78)",
+  "--td-card-radius": "14px",
+  "--td-scrim-rgb": "15 23 42",
+  "--td-avatar-1": "#4f7cf0",
+  "--td-avatar-2": "#d98a3d",
+  "--td-avatar-3": "#2f8d83",
+  "--td-avatar-4": "#8b5cf6",
+  "--td-avatar-5": "#db2777",
+  "--td-avatar-6": "#64748b",
+};
+
+const BASE_TOKENS_DARK: Record<string, string> = {
+  "--td-text-primary": "#f1f5f9",
+  "--td-text-secondary": "#cbd5e1",
+  "--td-text-muted": "#94a3b8",
+  "--td-warning": "#fbbf24",
+  "--td-on-accent": "#0b1220",
+  "--td-accent": "#38bdf8",
+  "--td-accent-rgb": "56 189 248",
+  "--td-danger": "#fb7185",
+  "--td-danger-rgb": "251 113 133",
+  "--td-success": "#2dd4bf",
+  "--td-card-bg": "rgb(34 40 52 / 0.72)",
+  "--td-item-bg": "rgb(255 255 255 / 0.06)",
+  "--td-card-border": "rgb(255 255 255 / 0.14)",
+  "--td-card-radius": "14px",
+  "--td-scrim-rgb": "255 255 255",
+  "--td-avatar-1": "#7aa2ff",
+  "--td-avatar-2": "#ffb27a",
+  "--td-avatar-3": "#6fd3c7",
+  "--td-avatar-4": "#c4b5fd",
+  "--td-avatar-5": "#f9a8d4",
+  "--td-avatar-6": "#94a3b8",
+};
+
+/** 某套明暗方案的完整基线令牌（测试会核对它覆盖了 UI 用到的每个令牌） */
+export function baseTokensFor(scheme: "light" | "dark"): Record<string, string> {
+  return scheme === "dark" ? { ...BASE_TOKENS_DARK } : { ...BASE_TOKENS_LIGHT };
+}
+
 export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
@@ -321,9 +393,12 @@ export function applyThemeTokens(
 ): void {
   const rootStyle = doc.documentElement.style;
   const normalized = normalizeSurfaceTokens(tokens);
+  const scheme = schemeFromTokens(normalized);
   // 原生控件（日期/时间选择器）跟随主题明暗，避免深色卡片里冒出白色控件
-  doc.documentElement.dataset.tdScheme = schemeFromTokens(normalized);
-  for (const [key, value] of Object.entries(normalized)) {
+  doc.documentElement.dataset.tdScheme = scheme;
+  // 先铺基线再叠主题：主题缺哪个令牌都不会留下"未定义 → 继承"的坑
+  const merged = { ...baseTokensFor(scheme), ...normalized };
+  for (const [key, value] of Object.entries(merged)) {
     if (key.startsWith("--td-")) {
       rootStyle.setProperty(key, value);
     }
@@ -369,3 +444,23 @@ export function applyThemeTokens(
   }
   styleEl.textContent = sanitizeThemeCss(cssText);
 }
+
+/**
+ * 所有合法的 `--td-*` 令牌名：内置主题自带的 + 运行时派生的。
+ *
+ * 新增界面只允许引用这里的令牌（设计文档 §11.1.1）。写死颜色或引用不存在的令牌，
+ * `themeTokens.test.ts` 会直接失败——这是"先扩令牌表再写组件"那条铁律的机制保障。
+ */
+export const THEME_TOKEN_NAMES: string[] = [
+  ...new Set([
+    ...BUILTIN_FALLBACK_THEMES.flatMap((theme) => Object.keys(theme.tokens)),
+    ...SURFACE_TOKEN_MAP.flatMap(([source, rgbKey, alphaKey]) => [
+      source,
+      rgbKey,
+      alphaKey,
+    ]),
+    ...COLOR_RGB_MAP.flatMap(([source, rgbKey]) => [source, rgbKey]),
+    "--td-alpha",
+    "--td-detail-scale",
+  ]),
+].sort();
