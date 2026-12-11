@@ -245,6 +245,38 @@ pub fn find_type_id_conflicts(
     conflicts
 }
 
+/// 把目录"移动"到目标，跨盘也成立。
+///
+/// 为什么不能只用 `fs::rename`：安装暂存目录在数据目录（C:），而插件目标目录
+/// 在程序安装目录（D:），跨卷 rename 会失败并报 `os error 17`
+/// （系统无法将文件移到不同的磁盘驱动器）。这时退回复制 + 删除源目录。
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "目标目录已存在",
+        ));
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    move_dir_by_copy(from, to)
+}
+
+/// rename 失败时的退路：复制过去再删源目录。
+fn move_dir_by_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Err(err) = crate::plugins::migration::copy_dir_all(from, to) {
+        // 别留半成品，否则下次安装会撞上"目标已存在"
+        let _ = fs::remove_dir_all(to);
+        return Err(err);
+    }
+    if let Err(err) = fs::remove_dir_all(from) {
+        // 复制已成功，源删不掉只影响清理，不算安装失败
+        eprintln!("[plugins] 清理安装暂存目录失败: {err}");
+    }
+    Ok(())
+}
+
 /// 把 staging 目录原子替换到用户插件目录；已存在则先备份为 .bak
 pub fn commit_staging(staging: &Path, target: &Path) -> Result<(), MarketError> {
     let stamp = SystemTime::now()
@@ -271,7 +303,7 @@ pub fn commit_staging(staging: &Path, target: &Path) -> Result<(), MarketError> 
         })?;
     }
 
-    match fs::rename(staging, target) {
+    match move_dir(staging, target) {
         Ok(()) => {
             if had_previous {
                 let _ = fs::remove_dir_all(&backup);
@@ -345,14 +377,23 @@ pub fn mirror_urls(url: &str) -> Vec<String> {
     list
 }
 
-fn staging_dir(cache_dir: &Path) -> PathBuf {
+/// 暂存目录：优先放在**目标插件目录同一卷**下的 `.staging`，
+/// 这样落地是一次同卷 rename（原子、快）。
+///
+/// 以前放在数据目录 cache（C:）里，而插件目标在程序目录（可能是 D:），
+/// 跨卷 rename 直接失败并报 `os error 17`（系统无法将文件移到不同的磁盘驱动器）。
+/// 目标卷不可写时（例如只读安装位置）再退回 cache 目录，由 `move_dir` 走复制路径。
+fn staging_dir(user_plugins_dir: &Path, cache_dir: &Path) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    cache_dir
-        .join("staging")
-        .join(format!("{}-{stamp}", std::process::id()))
+    let name = format!("{}-{stamp}", std::process::id());
+    let same_volume = user_plugins_dir.join(".staging");
+    if fs::create_dir_all(&same_volume).is_ok() {
+        return same_volume.join(name);
+    }
+    cache_dir.join("staging").join(name)
 }
 
 /// 执行一次完整安装（下载 → 校验 → 解包 → 清单校验 → 原子落地）
@@ -398,7 +439,7 @@ pub fn install_with_fetcher(
     verify_integrity(&bytes, &version.integrity)?;
 
     on_progress(STAGE_EXTRACTING, 0, None);
-    let staging = staging_dir(cache_dir);
+    let staging = staging_dir(user_plugins_dir, cache_dir);
     let result = (|| -> Result<InstallOutcome, MarketError> {
         extract_tarball(&bytes, &staging, cancel)?;
 
@@ -793,13 +834,16 @@ mod tests {
         }))
         .expect("构造插件条目");
 
-        // 把 cache 路径做成"文件"而不是目录，制造写入失败
+        // 目标卷与 cache 路径都做成"文件"而不是目录，制造写入失败
+        // （暂存优先放目标卷下的 .staging，两边都不可写才一定失败）
         let root = temp_dir("io-fail");
         let cache_as_file = root.join("cache");
         fs::write(&cache_as_file, b"not a dir").unwrap();
+        let plugins_as_file = root.join("plugins");
+        fs::write(&plugins_as_file, b"not a dir").unwrap();
 
         let err = install_with_fetcher(
-            &root.join("plugins"),
+            &plugins_as_file,
             &cache_as_file,
             &plugin,
             plugin.resolve_version(None).unwrap(),
@@ -1071,5 +1115,80 @@ mod tests {
         let err = extract_tarball(&bytes, &dest, Some(&flag)).expect_err("应被取消");
         assert_eq!(err.code, "E_CANCELLED");
         fs::remove_dir_all(&dest).ok();
+    }
+
+    #[test]
+    fn move_dir_moves_without_touching_target_when_exists() {
+        let root = temp_dir("move_exists");
+        let from = root.join("from");
+        let to = root.join("to");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("manifest.json"), "{}").unwrap();
+        fs::create_dir_all(&to).unwrap();
+
+        let err = move_dir(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        // 源和目标都还在，不能静默覆盖
+        assert!(from.exists() && to.exists());
+    }
+
+    #[test]
+    fn move_dir_by_copy_ports_tree_and_removes_source() {
+        // 这条覆盖"跨盘 rename 失败"的退路（真实 EXDEV 需要两个卷，单测环境不可靠）
+        let root = temp_dir("move_copy");
+        let from = root.join("staging");
+        let to = root.join("plugins").join("demo.plugin");
+        fs::create_dir_all(from.join("dist").join("assets")).unwrap();
+        fs::write(from.join("manifest.json"), "{\"id\":\"demo.plugin\"}").unwrap();
+        fs::write(from.join("dist").join("index.html"), "<html></html>").unwrap();
+        fs::write(from.join("dist").join("assets").join("a.txt"), "a").unwrap();
+
+        move_dir_by_copy(&from, &to).unwrap();
+
+        assert!(!from.exists(), "源目录应被清掉");
+        assert_eq!(
+            fs::read_to_string(to.join("manifest.json")).unwrap(),
+            "{\"id\":\"demo.plugin\"}"
+        );
+        assert!(to.join("dist").join("index.html").exists());
+        assert!(to.join("dist").join("assets").join("a.txt").exists());
+    }
+
+    #[test]
+    fn move_dir_by_copy_leaves_no_half_built_target_on_failure() {
+        let root = temp_dir("move_copy_fail");
+        let from = root.join("missing_source");
+        let to = root.join("target");
+        // 源不存在 → copy 失败 → 目标不能残留空壳
+        assert!(move_dir_by_copy(&from, &to).is_err());
+        assert!(!to.exists());
+    }
+
+    #[test]
+    fn staging_dir_prefers_target_volume() {
+        let root = temp_dir("staging_volume");
+        let plugins = root.join("plugins");
+        let cache = root.join("cache");
+
+        let staging = staging_dir(&plugins, &cache);
+
+        // 暂存放在目标同卷的 .staging 下：落地是同卷 rename，不会再报 os error 17
+        assert!(staging.starts_with(plugins.join(".staging")));
+        assert!(!staging.starts_with(&cache));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn staging_dir_falls_back_to_cache_when_target_unwritable() {
+        let root = temp_dir("staging_fallback");
+        // 目标目录位置是个文件 → 建不出 .staging → 退回 cache
+        let plugins_as_file = root.join("plugins");
+        fs::write(&plugins_as_file, b"x").unwrap();
+        let cache = root.join("cache");
+
+        let staging = staging_dir(&plugins_as_file, &cache);
+
+        assert!(staging.starts_with(cache.join("staging")));
+        fs::remove_dir_all(&root).ok();
     }
 }

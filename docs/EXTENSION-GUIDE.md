@@ -38,9 +38,10 @@
 - 插件目录由宿主扫描，目录名需与 `manifest.id` 一致。
 - 扫描顺序是「内置（`bundled/`）→ 旧数据目录 → 用户目录（`plugins/`）」，**同 `manifest.id` 时后面的覆盖前面的**：这样从市场装的新版本可以顶替内置版本，卸载后自动回退。
 - 用户插件统一放 `<exeDir>/plugins/`。程序目录不可写时（例如装在只读位置），宿主会自动回落到 `<dataRoot>/plugins/`，功能不受影响。
-- 老版本的插件在 `<dataRoot>/plugins/`：设置 → 插件管理 → 「迁移旧插件」会把它们搬到 `<exeDir>/plugins/`（幂等，目标已有同名插件则跳过）。
+- 老版本的插件在 `<dataRoot>/plugins/`：**启动时会自动搬**到 `<exeDir>/plugins/`（幂等，目标已有同名插件则跳过；程序目录不可写时保持原样）。设置页的「迁移旧插件」按钮是手动重试入口。
 - 升级应用不会动 `<exeDir>/plugins/`：安装包只往 `bundled/` 写内置插件，`plugins/` 不在安装清单里（`tauri.conf.json` 的 resources 映射可核对）。
 - `npm run tauri dev` 下，`<repo>/bundled-plugins/` 会被当作内置目录扫描；用户目录仍是 `target/debug/plugins/`，所以市场安装不会污染源码树。
+- 安装暂存目录放在**目标卷**的 `<exeDir>/plugins/.staging/`（同卷 rename 原子落地）；只有目标卷不可写时才退回数据目录的 cache。扫描会忽略以 `.` 开头的目录，所以 `.staging` 与 `.bak-*` 备份不会被当成插件。
 - 未在 `permissions` 声明的能力一律拒绝。
 - 插件被禁用时，其卡片不再出现在新建画廊；已存在的卡片显示为不可用而不是静默删除。
 - 插件被卸载时**只删插件目录**：卡片实例与卡片配置保存在 `cards.json` 的 `card.pluginConfig` 里，卸载后会显示「插件已卸载」灰卡，重装即恢复。

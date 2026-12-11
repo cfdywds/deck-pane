@@ -94,6 +94,29 @@ fn timestamp_stamp() -> String {
     chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
 }
 
+/// 把旧数据目录里的插件自动搬到程序目录（幂等）。
+///
+/// 为什么自动做：1.0.0 及以前市场装到 `%APPDATA%\deck-pane\plugins`，
+/// 用户升级后打开程序目录的 `plugins` 会是空的，误以为插件丢了。
+fn auto_migrate_legacy_plugins(paths: &crate::storage::paths::DataPaths) {
+    let source = &paths.legacy_plugins_dir;
+    let target = &paths.plugins_dir;
+    if !source.exists() || !target.exists() {
+        return;
+    }
+    if !crate::storage::paths::DataPaths::dir_is_writable(target) {
+        return;
+    }
+    match crate::plugins::migration::migrate_plugin_dirs(source, target) {
+        Ok(outcome) if !outcome.moved.is_empty() => eprintln!(
+            "[plugins] 已把 {} 个旧插件迁移到程序目录：{}",
+            outcome.moved.len(),
+            outcome.moved.join("、")
+        ),
+        Ok(_) => {}
+        Err(err) => eprintln!("[plugins] 自动迁移旧插件失败: {err}"),
+    }
+}
 /// 解析运行期路径；顺带做一次「旧内置插件残留」清理
 fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     let exe_dir = std::env::current_exe()
@@ -112,6 +135,10 @@ fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     paths
         .ensure_dirs()
         .map_err(|e| format!("初始化本地数据目录失败: {e}"))?;
+
+    // 首启动迁移：老版本的插件都在数据目录，自动搬到程序目录的 plugins。
+    // 幂等（目标已有同名插件就跳过），程序目录不可写时保持原样、功能不受影响。
+    auto_migrate_legacy_plugins(&paths);
 
     // 首启动清理：老版本把内置插件放在 <安装目录>\plugins，
     // 现在内置在 bundled\，那些同 id 同版本的残留会被当成"用户插件"扫出来。

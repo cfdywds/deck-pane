@@ -63,8 +63,8 @@ pub fn migrate_plugin_dirs(source: &Path, target: &Path) -> Result<MigrationOutc
     Ok(outcome)
 }
 
-/// 递归复制目录
-fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
+/// 递归复制目录（跨盘迁移与安装落地共用）
+pub(crate) fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
