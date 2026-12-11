@@ -241,12 +241,17 @@ mod tests {
             .unwrap()
     }
 
+    /// 把本地时间渲染成带偏移的 RFC3339。
+    /// 测试里**不能**写死 `+08:00`：CI 跑在 UTC 上，写死就会和 `at()` 造出的本地时间对不上，
+    /// 触发窗口判断整体偏移，表现为"只在 CI 挂"。
+    fn iso(local: DateTime<Local>) -> String {
+        local.to_rfc3339()
+    }
+
     #[test]
     fn fires_once_within_grace_window() {
         let mut store = ReminderStore::open_in_memory().unwrap();
-        store
-            .upsert(put_once("t1", "2026-12-10T09:00:00+08:00"))
-            .unwrap();
+        store.upsert(put_once("t1", &iso(at(9, 0)))).unwrap();
         let first = collect_due(&store, at(9, 2)).unwrap();
         assert_eq!(first.len(), 1);
         let second = collect_due(&store, at(9, 3)).unwrap();
@@ -256,14 +261,12 @@ mod tests {
     #[test]
     fn done_occurrence_is_skipped() {
         let mut store = ReminderStore::open_in_memory().unwrap();
-        let id = store
-            .upsert(put_once("t1", "2026-12-10T09:00:00+08:00"))
-            .unwrap()
-            .id;
+        let fire_at = at(9, 0);
+        let id = store.upsert(put_once("t1", &iso(fire_at))).unwrap().id;
         store
             .act(ReminderAct {
                 id,
-                occurrence_at: "2026-12-10T09:00:00+08:00".into(),
+                occurrence_at: iso(fire_at),
                 action: "done".into(),
                 note: None,
             })
