@@ -10,20 +10,34 @@ import { CardGalleryModal } from "../components/CardGalleryModal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 
-import { FloatingOrb } from "../components/FloatingOrb";
+import {
+  FloatingRadialStack,
+  type RadialPagePreview,
+} from "../components/FloatingRadialStack";
 
-import { PageDots } from "../components/PageDots";
+import { FloatingStack } from "../components/FloatingStack";
+
+import type { PageSummary } from "../components/PageDots";
 
 import { TodoSourcesProvider } from "../shared/todoSources";
 
 
 import { CardLayerProvider } from "../shared/cardLayer";
+import {
+  MAX_DESKTOP_PAGES,
+  PAGE_BAR_RESERVE_PX,
+  resolveCardPage,
+  shiftCardsAfterPageRemoval,
+} from "../shared/pagination";
+import { findSmartSlot } from "../shared/smartSlot";
 
 import {
 
   isTauriRuntime,
 
   listenCardReveal,
+
+  listenEvent,
 
   openSettingsWindow,
 
@@ -113,26 +127,31 @@ export function DesktopApp() {
   const viewportInitializedRef = useRef(false);
 
   const [page, setPage] = useState(() => Number(window.localStorage.getItem("td_desktop_page") ?? 0) || 0);
-  const [scrollByViewport, setScrollByViewport] = useState<Record<string, Record<number, number>>>(() => {
-    try {
-      const value: unknown = JSON.parse(window.localStorage.getItem("td_page_scroll_v1") ?? "{}");
-      return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, Record<number, number>> : {};
-    } catch { return {}; }
-  });
-  const viewportKey = `${Math.round(viewportWidth)}x${Math.round(viewportHeight)}`;
-  useEffect(() => {
-    try { window.localStorage.setItem("td_page_scroll_v1", JSON.stringify(scrollByViewport)); } catch { /* 受限存储时使用会话内状态 */ }
-  }, [scrollByViewport]);
-  // 显式页数：＋ 建空白页、－ 删空页；左栏宽度也可拖动调整，两者都持久化
+  // 已访问页集合：首屏按需懒挂载省内存，访问过即保活在 GPU 轨道中（最多 4 页），快滚零重挂载/零重复 IPC 卡顿
+  const [mountedPages, setMountedPages] = useState<number[]>(() => [
+    Math.max(0, Number(window.localStorage.getItem("td_desktop_page") ?? 0) || 0),
+  ]);
+  // 仅在 220ms 滑动过渡期间启用 will-change 并暂停高频 HitRect 回流上报
+  const [isSliding, setIsSliding] = useState(false);
+  const [dragEdgeHint, setDragEdgeHint] = useState<"prev" | "next" | null>(null);
+  // 显式页数：＋ 建空白页、－ 删任意空页；左栏宽度也可拖动调整，两者都持久化
   const [explicitPages, setExplicitPages] = useState<number>(() => {
     const raw = Number(window.localStorage.getItem("td_desktop_pages") ?? 1);
-    return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
+    return Number.isFinite(raw) && raw >= 1 ? Math.min(MAX_DESKTOP_PAGES, Math.floor(raw)) : 1;
   });
   const [leftPaneWidth, setLeftPaneWidth] = useState<number>(() => {
     const raw = Number(window.localStorage.getItem("td_desktop_left_width") ?? 0);
     return Number.isFinite(raw) && raw > 200 ? raw : 0;
   });
   const lastFlipRef = useRef(0);
+  const wheelAccumRef = useRef({ sum: 0, lastAt: 0 });
+  const slideTimerRef = useRef<number | null>(null);
+  const isSlidingRef = useRef(false);
+  const currentPageRef = useRef(page);
+  const paneLeftPxRef = useRef(0);
+  const pageCountRef = useRef(1);
+  // 记录正在执行拖拽缩放的卡片 ID，避免 mouseup 持久化时因尺寸已同步而误判为拖拽跨页
+  const resizingCardIdsRef = useRef<Set<string>>(new Set());
 
 
 
@@ -175,6 +194,8 @@ export function DesktopApp() {
     handleUndoLastLayout,
 
     handleUpdateCard,
+
+    handleBatchUpdateCards,
 
     handleViewportChange,
 
@@ -281,6 +302,10 @@ export function DesktopApp() {
     const rects: HitRect[] = [];
 
     nodes.forEach((node) => {
+      // 跳过离屏非激活分页内的卡片，避免无谓回流测量与误报离屏命中区
+      if (node.closest('[data-page-active="false"]')) {
+        return;
+      }
 
       const box = node.getBoundingClientRect();
 
@@ -319,11 +344,9 @@ export function DesktopApp() {
     let rafId = 0;
 
     const scheduleReport = () => {
-
-      if (rafId !== 0) {
-
+      // 翻页动画期间暂缓上报，防止强制同步回流打断 GPU 合成帧率；动画结束会统一上报一次
+      if (isSlidingRef.current || rafId !== 0) {
         return;
-
       }
 
       rafId = window.requestAnimationFrame(() => {
@@ -492,52 +515,28 @@ export function DesktopApp() {
 
 
   const handleOrbMove = useCallback(
-
     (xPct: number, yPct: number) => {
-
       setSettings((prev) => ({
-
         ...prev,
-
         orbPosition: { xPct, yPct },
-
       }));
-
     },
-
     [setSettings],
-
   );
-
-
 
   const handleOrbMoveEnd = useCallback(
-
     (xPct: number, yPct: number) => {
-
       setSettings((prev) => {
-
         const next: DockSettings = {
-
           ...prev,
-
           orbPosition: { xPct, yPct },
-
         };
-
         void saveSettings(next);
-
         return next;
-
       });
-
     },
-
     [setSettings],
-
   );
-
-
 
   const visibleCards = allCardsHidden ? [] : cards.filter((c) => !c.hidden);
 
@@ -588,47 +587,91 @@ export function DesktopApp() {
 
     }, 0);
 
-    return { pageCount: Math.max(maxIndex + 1, explicitPages), offsetFor: () => 0 };
+    return {
+      pageCount: Math.min(MAX_DESKTOP_PAGES, Math.max(maxIndex + 1, explicitPages)),
+      offsetFor: () => 0,
+    };
 
   }, [visibleCards, organizerCard, paneLeftPx, viewportWidth, explicitPages]);
 
   const currentPage = Math.min(page, pagedLayout.pageCount - 1);
+  currentPageRef.current = currentPage;
+  paneLeftPxRef.current = paneLeftPx;
+  pageCountRef.current = pagedLayout.pageCount;
 
   // 右栏分页几何：每页是独立坐标空间，卡片在页内自由摆放，永远不会叠到左栏上
-
   const paneWidthPx = Math.max(320, viewportWidth - paneLeftPx);
 
-  const pageIndexOf = (card: CardInstance): number => {
+  const pageIndexOf = useCallback(
+    (card: CardInstance): number =>
+      resolveCardPage(card, viewportWidth, paneLeftPx, paneWidthPx),
+    [viewportWidth, paneLeftPx, paneWidthPx],
+  );
 
-    if (card.desktopLayout.page !== undefined) return card.desktopLayout.page;
+  const inPageXOf = useCallback(
+    (card: CardInstance): number => {
+      const left = card.desktopLayout.xPct * viewportWidth;
+      if (card.desktopLayout.page !== undefined) return Math.max(0, left - paneLeftPx);
+      if (left < paneLeftPx - 0.5) {
+        return 0;
+      }
+      return Math.max(0, left - paneLeftPx - pageIndexOf(card) * paneWidthPx);
+    },
+    [viewportWidth, paneLeftPx, paneWidthPx, pageIndexOf],
+  );
 
-    const left = card.desktopLayout.xPct * viewportWidth;
-
-    if (left < paneLeftPx - 0.5) {
-
-      return 0;
-
+  const cancelSlideTimers = useCallback(() => {
+    if (slideTimerRef.current !== null) {
+      window.clearTimeout(slideTimerRef.current);
+      slideTimerRef.current = null;
     }
+  }, []);
 
-    return Math.max(0, Math.floor((left - paneLeftPx + 0.5) / paneWidthPx));
+  useEffect(() => cancelSlideTimers, [cancelSlideTimers]);
 
-  };
+  const finishSlide = useCallback(() => {
+    cancelSlideTimers();
+    isSlidingRef.current = false;
+    setIsSliding(false);
+    reportHitRects();
+  }, [cancelSlideTimers, reportHitRects]);
 
-  const inPageXOf = (card: CardInstance): number => {
+  /** 统一零延迟丝滑切页入口：单次状态更新直驱 GPU translate3d，快滚自动无缝转向不卡顿 */
+  const goToPage = useCallback(
+    (targetPage: number, overridePageCount?: number) => {
+      const limit = Math.max(1, overridePageCount ?? pagedLayout.pageCount);
+      const next = Math.min(limit - 1, Math.max(0, Math.floor(targetPage)));
+      const from = currentPageRef.current;
+      if (next === from) {
+        return false;
+      }
+      cancelSlideTimers();
+      setMountedPages((prev) => (prev.includes(next) ? prev : [...prev, next]));
+      setPage(next);
+      currentPageRef.current = next;
 
-    const left = card.desktopLayout.xPct * viewportWidth;
+      const reducedMotion =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reducedMotion) {
+        isSlidingRef.current = false;
+        setIsSliding(false);
+        return true;
+      }
 
-    if (card.desktopLayout.page !== undefined) return Math.max(0, left - paneLeftPx);
-
-    if (left < paneLeftPx - 0.5) {
-
-      return 0;
-
-    }
-
-    return Math.max(0, left - paneLeftPx - pageIndexOf(card) * paneWidthPx);
-
-  };
+      isSlidingRef.current = true;
+      setIsSliding(true);
+      // 250ms 兜底结束（略大于 220ms transition），动画完毕立刻撤掉 will-change 并校准一次命中矩形
+      slideTimerRef.current = window.setTimeout(() => {
+        slideTimerRef.current = null;
+        isSlidingRef.current = false;
+        setIsSliding(false);
+        reportHitRects();
+      }, 250);
+      return true;
+    },
+    [pagedLayout.pageCount, cancelSlideTimers, reportHitRects],
+  );
 
 
   // 页数与左栏宽度持久化
@@ -640,64 +683,207 @@ export function DesktopApp() {
   }, [leftPaneWidth]);
 
   // 页码持久化：重启后回到上次停留的页
-
   useEffect(() => {
-
     window.localStorage.setItem("td_desktop_page", String(currentPage));
-
   }, [currentPage]);
 
   // 完全落在左栏固定区内的卡片不参与平移（桌面整理卡本身即为左栏）
-
-  const fixedCardIds = new Set(
-
-    visibleCards
-
-      .filter(
-
-        (card) =>
-
-          paneLeftPx > 0 &&
-
-          (card.desktopLayout.page === undefined || card.id === organizerCard?.id) &&
-
-          card.desktopLayout.xPct * viewportWidth + card.desktopLayout.width <=
-
-            paneLeftPx,
-
-      )
-
-      .map((card) => card.id),
-
+  const fixedCardIds = useMemo(
+    () =>
+      new Set(
+        visibleCards
+          .filter(
+            (card) =>
+              paneLeftPx > 0 &&
+              (card.desktopLayout.page === undefined || card.id === organizerCard?.id) &&
+              card.desktopLayout.xPct * viewportWidth + card.desktopLayout.width <=
+                paneLeftPx,
+          )
+          .map((card) => card.id),
+      ),
+    [visibleCards, paneLeftPx, organizerCard, viewportWidth],
   );
 
-  const fixedCards = visibleCards.filter((card) => fixedCardIds.has(card.id));
+  const fixedCards = useMemo(
+    () => visibleCards.filter((card) => fixedCardIds.has(card.id)),
+    [visibleCards, fixedCardIds],
+  );
 
-  const pagedCards = visibleCards.filter((card) => !fixedCardIds.has(card.id));
-  const currentPageCards = pagedCards.filter((card) => pageIndexOf(card) === currentPage);
-  const canvasHeight = Math.max(viewportHeight, ...currentPageCards.map((card) =>
-    (card.desktopLayout.canvasY ?? card.desktopLayout.yPct * viewportHeight) + card.desktopLayout.height + 20,
-  ));
-  const maxScroll = Math.max(0, canvasHeight - viewportHeight);
-  const storedScroll = scrollByViewport[viewportKey]?.[currentPage];
-  const pageScroll = Math.min(typeof storedScroll === "number" && Number.isFinite(storedScroll) ? Math.max(0, storedScroll) : 0, maxScroll);
-  const updatePageScroll = (value: number) => setScrollByViewport((prev) => ({
-    ...prev, [viewportKey]: { ...prev[viewportKey], [currentPage]: Math.max(0, Math.min(maxScroll, value)) },
-  }));
-  useEffect(() => { reportHitRects(); }, [pageScroll, reportHitRects]);
-  useEffect(() => {
-    const onDragScroll = (event: Event) => {
-      const delta = Number((event as CustomEvent<number>).detail);
-      if (!Number.isFinite(delta)) return;
-      setScrollByViewport((prev) => ({ ...prev, [viewportKey]: { ...prev[viewportKey], [currentPage]: Math.max(0, Math.min(maxScroll, (prev[viewportKey]?.[currentPage] ?? 0) + delta)) } }));
-    };
-    window.addEventListener("td:desktop-drag-scroll", onDragScroll);
-    return () => window.removeEventListener("td:desktop-drag-scroll", onDragScroll);
-  }, [currentPage, maxScroll, viewportKey]);
+  const pagedCards = useMemo(
+    () => visibleCards.filter((card) => !fixedCardIds.has(card.id)),
+    [visibleCards, fixedCardIds],
+  );
+  const currentPageCards = useMemo(
+    () => pagedCards.filter((card) => pageIndexOf(card) === currentPage),
+    [pagedCards, pageIndexOf, currentPage],
+  );
+
+  // 各页卡片摘要：供底部内容页签与左右侧边翻页耳翼直接展示每页藏着什么卡片，避免后面页被遗忘
+  const pageSummaries = useMemo<PageSummary[]>(() => {
+    const count = pagedLayout.pageCount;
+    const buckets: PageSummary[] = Array.from({ length: count }, () => ({
+      cards: [],
+    }));
+    for (const card of pagedCards) {
+      const idx = Math.min(count - 1, Math.max(0, pageIndexOf(card)));
+      buckets[idx].cards.push({ id: card.id, title: card.title });
+    }
+    return buckets;
+  }, [pagedCards, pagedLayout.pageCount, pageIndexOf]);
+
+  const formatWingPreview = (targetPage: number): string => {
+    const list = pageSummaries[targetPage]?.cards ?? [];
+    if (list.length === 0) return `第 ${targetPage + 1} 页（空白页）`;
+    const names = list.slice(0, 3).map((c) => c.title).join("、");
+    return list.length > 3
+      ? `第 ${targetPage + 1} 页：${names} 等 ${list.length} 张`
+      : `第 ${targetPage + 1} 页：${names}`;
+  };
+
+  /** 侧边耳翼或分页栏滚轮切页（180ms 轻量冷却，快滚跟手不吞帧） */
+  const handleQuickWheelFlip = useCallback(
+    (event: React.WheelEvent) => {
+      if (pagedLayout.pageCount <= 1) return;
+      const raw =
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+          ? event.deltaX
+          : event.deltaY;
+      if (!raw) return;
+      event.stopPropagation();
+      const now = Date.now();
+      if (now - lastFlipRef.current < 180) return;
+      lastFlipRef.current = now;
+      goToPage(currentPageRef.current + Math.sign(raw));
+    },
+    [pagedLayout.pageCount, goToPage],
+  );
+
+  /** 将指定卡片安全移动到目标页的不重叠空位（支持移入新空白页） */
+  const handleMoveCardToPage = useCallback(
+    (cardId: string, rawTargetPage: number) => {
+      const target = cards.find((c) => c.id === cardId);
+      if (!target || fixedCardIds.has(cardId)) return;
+      const targetPage = Math.max(0, Math.min(MAX_DESKTOP_PAGES - 1, Math.floor(rawTargetPage)));
+      const sourcePage = pageIndexOf(target);
+      if (targetPage === sourcePage && target.desktopLayout.page !== undefined) return;
+
+      const left = organizerCard ? paneLeftPx + 14 : 0;
+      const usableW = Math.max(240, viewportWidth - left);
+      const usableH = Math.max(220, viewportHeight - PAGE_BAR_RESERVE_PX);
+      const occupiedOnTarget = pagedCards
+        .filter((c) => c.id !== cardId && pageIndexOf(c) === targetPage)
+        .map((c) => ({
+          x: Math.max(0, paneLeftPx + inPageXOf(c) - left),
+          y: c.desktopLayout.canvasY ?? Math.round(c.desktopLayout.yPct * viewportHeight),
+          width: c.desktopLayout.width,
+          height: c.desktopLayout.height,
+        }));
+
+      const slot = findSmartSlot(
+        { width: usableW, height: usableH },
+        occupiedOnTarget,
+        { width: target.desktopLayout.width, height: target.desktopLayout.height },
+      );
+
+      const nextX = slot ? left + slot.x : left + 16;
+      const nextY = slot ? slot.y : 20;
+      const nextW = slot ? slot.width : target.desktopLayout.width;
+      const nextH = slot ? slot.height : target.desktopLayout.height;
+
+      const nextPageCount = Math.max(pagedLayout.pageCount, explicitPages, targetPage + 1);
+      if (nextPageCount > explicitPages) {
+        setExplicitPages(nextPageCount);
+      }
+
+      handleUpdateLayout(
+        cardId,
+        {
+          ...target.desktopLayout,
+          page: targetPage,
+          xPct: Number((nextX / viewportWidth).toFixed(4)),
+          yPct: Number((nextY / viewportHeight).toFixed(4)),
+          canvasY: nextY,
+          width: nextW,
+          height: nextH,
+        },
+        true,
+      );
+      goToPage(targetPage, nextPageCount);
+    },
+    [
+      cards,
+      fixedCardIds,
+      pageIndexOf,
+      organizerCard,
+      paneLeftPx,
+      viewportWidth,
+      viewportHeight,
+      pagedCards,
+      inPageXOf,
+      pagedLayout.pageCount,
+      explicitPages,
+      handleUpdateLayout,
+      goToPage,
+    ],
+  );
+
+  /** 删除任意空白页（不再局限最后一页，后面页的卡片自动前移补齐） */
+  const canRemoveCurrentPage =
+    pagedLayout.pageCount > 1 && currentPageCards.length === 0;
+
+  const handleRemoveCurrentEmptyPage = useCallback(() => {
+    if (!canRemoveCurrentPage) return;
+    const removed = currentPage;
+    const nextCount = Math.max(1, pagedLayout.pageCount - 1);
+    const shifted = shiftCardsAfterPageRemoval(
+      cards,
+      removed,
+      viewportWidth,
+      paneLeftPx,
+      paneWidthPx,
+      fixedCardIds,
+      viewportHeight,
+    );
+    if (shifted) {
+      handleBatchUpdateCards(shifted, "card_change");
+    }
+    setExplicitPages(nextCount);
+    setMountedPages((prev) => prev.filter((p) => p < nextCount));
+    const target = Math.max(0, Math.min(removed, nextCount - 1));
+    if (target !== removed) {
+      goToPage(target, nextCount);
+    }
+  }, [
+    canRemoveCurrentPage,
+    currentPage,
+    pagedLayout.pageCount,
+    cards,
+    viewportWidth,
+    viewportHeight,
+    paneLeftPx,
+    paneWidthPx,
+    fixedCardIds,
+    handleBatchUpdateCards,
+    goToPage,
+  ]);
+
+  /** 拖拽卡片靠近左右边缘停留触发自动翻页（支持拖到最后一页右边缘自动开新页） */
+  const handleDragEdgeFlip = useCallback(
+    (direction: -1 | 1): boolean => {
+      const next = currentPageRef.current + direction;
+      if (next < 0 || next >= MAX_DESKTOP_PAGES) return false;
+      const nextCount = Math.max(pagedLayout.pageCount, explicitPages, next + 1);
+      if (nextCount > explicitPages) {
+        setExplicitPages(nextCount);
+      }
+      return goToPage(next, nextCount);
+    },
+    [pagedLayout.pageCount, explicitPages, goToPage],
+  );
 
 
 
-  // 拖拽落点夹取：卡片在当前页右栏屏幕坐标内自由拖动（不会侵入左栏），再映射回该页的全局坐标
+  // 拖拽落点夹取：卡片在当前页右栏屏幕坐标内自由拖动（不会侵入左栏），支持双向跨页并平滑滑动
   const handlePagedUpdateLayout = useCallback(
     (cardId: string, layout: DesktopRect, persist: boolean) => {
       const source = cards.find((card) => card.id === cardId);
@@ -706,22 +892,52 @@ export function DesktopApp() {
         return;
       }
 
-      const resizing =
+      const sizeChanged =
         source !== undefined &&
         (source.desktopLayout.width !== layout.width ||
           source.desktopLayout.height !== layout.height);
+      if (!persist && sizeChanged) {
+        resizingCardIdsRef.current.add(cardId);
+      }
+      const resizing = sizeChanged || resizingCardIdsRef.current.has(cardId);
+      if (persist) {
+        resizingCardIdsRef.current.delete(cardId);
+      }
       if (source?.desktopLayout.page !== undefined) {
+        const activePage = layout.page ?? currentPageRef.current;
         const right = Math.max(paneLeftPx, viewportWidth - layout.width - 8);
         const screenX = layout.xPct * viewportWidth;
-        const nextPage = persist && !resizing && screenX + layout.width > viewportWidth + 32 && currentPage + 1 < pagedLayout.pageCount
-          ? currentPage + 1 : source.desktopLayout.page;
-        const x = nextPage !== source.desktopLayout.page ? paneLeftPx + 16 : Math.min(right, Math.max(paneLeftPx, screenX));
-        if (nextPage !== source.desktopLayout.page) setPage(nextPage);
-        handleUpdateLayout(cardId, {
-          ...layout,
-          page: nextPage,
-          xPct: x / viewportWidth,
-        }, persist);
+        let nextPage = activePage;
+        if (persist && !resizing) {
+          if (screenX + layout.width > viewportWidth + 32 && activePage + 1 < MAX_DESKTOP_PAGES) {
+            nextPage = activePage + 1;
+          } else if (screenX < paneLeftPx - 32 && activePage > 0) {
+            nextPage = activePage - 1;
+          }
+        }
+        const crossChanged = nextPage !== source.desktopLayout.page;
+        const nextPageCount = Math.max(pagedLayout.pageCount, explicitPages, nextPage + 1);
+        if (crossChanged && nextPageCount > explicitPages) {
+          setExplicitPages(nextPageCount);
+        }
+        const x =
+          nextPage > activePage
+            ? paneLeftPx + 16
+            : nextPage < activePage
+              ? Math.max(paneLeftPx + 16, right - 16)
+              : Math.min(right, Math.max(paneLeftPx, screenX));
+        if (nextPage !== currentPageRef.current) {
+          goToPage(nextPage, nextPageCount);
+        }
+        handleUpdateLayout(
+          cardId,
+          {
+            ...layout,
+            page: nextPage,
+            xPct: Number((x / viewportWidth).toFixed(4)),
+          },
+          persist,
+        );
         return;
       }
 
@@ -734,17 +950,21 @@ export function DesktopApp() {
       );
       const clampedScreenX = Math.min(Math.max(screenX, minScreenX), maxScreenX);
 
-      let targetPage = currentPage;
-      let globalX = currentPage * pageWidthPx + clampedScreenX;
+      let targetPage = currentPageRef.current;
+      let globalX = targetPage * pageWidthPx + clampedScreenX;
       if (
         persist &&
         !resizing &&
         screenX + layout.width > paneLeftPx + pageWidthPx + 32 &&
-        currentPage + 1 < pagedLayout.pageCount
+        targetPage + 1 < MAX_DESKTOP_PAGES
       ) {
-        targetPage = currentPage + 1;
+        targetPage = targetPage + 1;
+        const nextPageCount = Math.max(pagedLayout.pageCount, explicitPages, targetPage + 1);
+        if (nextPageCount > explicitPages) {
+          setExplicitPages(nextPageCount);
+        }
         globalX = paneLeftPx + targetPage * pageWidthPx + 16;
-        setPage(targetPage);
+        goToPage(targetPage, nextPageCount);
       }
 
       // 避免 xPct 保留 4 位小数向零舍入导致落回上一页边界
@@ -764,7 +984,8 @@ export function DesktopApp() {
     },
     [
       cards,
-      currentPage,
+      explicitPages,
+      goToPage,
       handleUpdateLayout,
       organizerCard,
       pagedLayout.pageCount,
@@ -786,120 +1007,201 @@ export function DesktopApp() {
 
 
 
-  // 滚轮横向阈值 40px + 400ms 冷却，避免触控板一次滑动连翻多页
-
+  // 触控板横滑增量累加（180ms 窗口累计 > 40px）+ 340ms 冷却；支持 Alt+1~4 直达、鼠标侧键与 Shift/Alt+滚轮翻页
   useEffect(() => {
-
     const pageCount = pagedLayout.pageCount;
-
     if (pageCount <= 1) {
-
       return;
-
     }
 
     const onWheel = (event: WheelEvent) => {
-
-      const delta = event.shiftKey ? event.deltaY : event.deltaX;
-
-      if (Math.abs(delta) <= 40) {
-
+      const delta =
+        event.shiftKey || event.altKey ? event.deltaY : event.deltaX;
+      if (!Number.isFinite(delta) || delta === 0) {
         return;
-
       }
-
       const now = Date.now();
-
-      if (now - lastFlipRef.current < 400) {
-
+      if (now - lastFlipRef.current < 180) {
+        wheelAccumRef.current = { sum: 0, lastAt: now };
         return;
-
       }
+      if (now - wheelAccumRef.current.lastAt > 180) {
+        wheelAccumRef.current.sum = 0;
+      }
+      wheelAccumRef.current.lastAt = now;
+      wheelAccumRef.current.sum += delta;
 
+      if (Math.abs(wheelAccumRef.current.sum) <= 40) {
+        return;
+      }
+      const step = Math.sign(wheelAccumRef.current.sum);
+      wheelAccumRef.current.sum = 0;
       lastFlipRef.current = now;
-
-      setPage((prev) =>
-
-        Math.min(pageCount - 1, Math.max(0, prev + Math.sign(delta))),
-
-      );
-
+      goToPage(currentPageRef.current + step, pageCount);
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-
       const target = event.target as HTMLElement | null;
-
       const tag = target?.tagName ?? "";
-
       if (
-
         tag === "INPUT" ||
-
         tag === "TEXTAREA" ||
-
         tag === "SELECT" ||
-
         target?.isContentEditable
-
       ) {
-
         return;
-
       }
-
-      if (event.key === "ArrowRight") {
-
-        setPage((prev) => Math.min(pageCount - 1, prev + 1));
-
-      } else if (event.key === "ArrowLeft") {
-
-        setPage((prev) => Math.max(0, prev - 1));
-
-      } else if (event.key === "PageDown") {
-
-        setPage((prev) => Math.min(pageCount - 1, prev + 1));
-
-      } else if (event.key === "PageUp") {
-
-        setPage((prev) => Math.max(0, prev - 1));
-
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        const digit = Number(event.key);
+        if (digit >= 1 && digit <= pageCount) {
+          event.preventDefault();
+          goToPage(digit - 1, pageCount);
+          return;
+        }
       }
+      if (event.key === "ArrowRight" || event.key === "PageDown") {
+        goToPage(currentPageRef.current + 1, pageCount);
+      } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
+        goToPage(currentPageRef.current - 1, pageCount);
+      }
+    };
 
+    // 鼠标大拇指侧键（Back=3 / Forward=4）直接切上/下一页，并拦截 WebView2 默认历史导航
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button === 3) {
+        event.preventDefault();
+        goToPage(currentPageRef.current - 1, pageCount);
+      } else if (event.button === 4) {
+        event.preventDefault();
+        goToPage(currentPageRef.current + 1, pageCount);
+      }
     };
 
     window.addEventListener("wheel", onWheel, { passive: true });
-
     window.addEventListener("keydown", onKeyDown);
-
+    window.addEventListener("mouseup", onMouseUp);
     return () => {
-
       window.removeEventListener("wheel", onWheel);
-
       window.removeEventListener("keydown", onKeyDown);
-
+      window.removeEventListener("mouseup", onMouseUp);
     };
+  }, [pagedLayout.pageCount, goToPage]);
 
-  }, [pagedLayout.pageCount]);
-
-
-
-  // 翻页动画（220ms）结束后重算穿透命中矩形，避免过渡中间位置被固化
-
+  /** 右栏空白桌面/缝隙的 Rust 底层滚轮事件接入（仅在右栏区域且多页时触发，左栏互不干扰；用 ref 读取坐标防拖动整理卡时频繁重绑 IPC） */
+  const blankWheelEnabled = pagedLayout.pageCount > 1 && !allCardsHidden;
   useEffect(() => {
+    if (!blankWheelEnabled) {
+      return;
+    }
+    const unlistenPromise = listenEvent("desktop:blank-wheel", (payload) => {
+      const pageCount = pageCountRef.current;
+      if (pageCount <= 1) return;
+      const data = payload as {
+        delta?: number;
+        screenX?: number;
+      } | null;
+      const delta = Number(data?.delta ?? 0);
+      if (!Number.isFinite(delta) || delta === 0) return;
 
-    // 切页瞬间先同步一次，避免动画期间的旧命中区挡住点击
+      const curPaneLeft = paneLeftPxRef.current;
+      if (curPaneLeft > 0 && typeof data?.screenX === "number") {
+        const dpr = window.devicePixelRatio || 1;
+        const originX =
+          windowOriginRef.current?.x ?? Math.round((window.screenX || 0) * dpr);
+        const logicalX = (data.screenX - originX) / dpr;
+        if (logicalX < curPaneLeft) return;
+      }
 
-    reportHitRects();
+      const now = Date.now();
+      if (now - lastFlipRef.current < 180) {
+        wheelAccumRef.current = { sum: 0, lastAt: now };
+        return;
+      }
+      if (now - wheelAccumRef.current.lastAt > 180) {
+        wheelAccumRef.current.sum = 0;
+      }
+      wheelAccumRef.current.lastAt = now;
+      wheelAccumRef.current.sum += delta;
+      if (Math.abs(wheelAccumRef.current.sum) <= 40) return;
 
-    const timer = window.setTimeout(() => {
+      const step = Math.sign(wheelAccumRef.current.sum);
+      wheelAccumRef.current.sum = 0;
+      lastFlipRef.current = now;
+      goToPage(currentPageRef.current + step, pageCount);
+    });
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [blankWheelEnabled, goToPage]);
 
+  /** 右栏卡片区智能滚轮：标题栏直接翻页；无内部滚动条的卡片内容区让渡给翻页；有内部滚动条的卡片严格不抢滚轮 */
+  const handlePagedLayerWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      const pageCount = pagedLayout.pageCount;
+      if (
+        pageCount <= 1 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (event.deltaY === 0 || Math.abs(event.deltaY) < Math.abs(event.deltaX)) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest("input, textarea, select, [contenteditable=true]")) {
+        return;
+      }
+
+      const inHeader = Boolean(target.closest("header"));
+      if (!inHeader) {
+        const cardSection = target.closest<HTMLElement>("[data-card-id]");
+        if (cardSection) {
+          let node: HTMLElement | null = target;
+          while (node && node !== cardSection) {
+            const overflowY = window.getComputedStyle(node).overflowY;
+            if (
+              (overflowY === "auto" || overflowY === "scroll") &&
+              node.scrollHeight > node.clientHeight + 2
+            ) {
+              // 卡片内部有真实滚动空间：绝不抢滚轮，防止浏览长列表时误翻页
+              return;
+            }
+            node = node.parentElement;
+          }
+        }
+      }
+
+      event.stopPropagation();
+      const now = Date.now();
+      if (now - lastFlipRef.current < 180) {
+        wheelAccumRef.current = { sum: 0, lastAt: now };
+        return;
+      }
+      if (now - wheelAccumRef.current.lastAt > 180) {
+        wheelAccumRef.current.sum = 0;
+      }
+      wheelAccumRef.current.lastAt = now;
+      wheelAccumRef.current.sum += event.deltaY;
+      if (Math.abs(wheelAccumRef.current.sum) <= 40) {
+        return;
+      }
+      const step = Math.sign(wheelAccumRef.current.sum);
+      wheelAccumRef.current.sum = 0;
+      lastFlipRef.current = now;
+      goToPage(currentPageRef.current + step, pageCount);
+    },
+    [pagedLayout.pageCount, goToPage],
+  );
+
+  // 仅在非滑动静止态同步一次命中矩形，避免动画首帧同步回流打断 GPU 帧率
+  useEffect(() => {
+    if (!isSlidingRef.current) {
       reportHitRects();
-
-    }, 260);
-
-    return () => window.clearTimeout(timer);
-
+    }
   }, [currentPage, reportHitRects]);
 
 
@@ -1033,24 +1335,32 @@ export function DesktopApp() {
 
 
   const cardLayerValue = useMemo(() => {
-
     const rankMap = new Map(resolvedZOrder.map((id, idx) => [id, idx]));
-
     return {
-
       getCardZIndex: (cardId: string) => {
-
         const rank = rankMap.get(cardId);
-
         return rank === undefined ? 20 : 20 + Math.min(rank, 45);
-
       },
-
       bringToFront,
-
+      paneLeftPx,
+      pageCount: pagedLayout.pageCount,
+      maxPages: MAX_DESKTOP_PAGES,
+      currentPage,
+      isFixedCard: (cardId: string) => fixedCardIds.has(cardId),
+      onMoveCardToPage: handleMoveCardToPage,
+      onDragEdgeHint: setDragEdgeHint,
+      onDragEdgeFlip: handleDragEdgeFlip,
     };
-
-  }, [bringToFront, resolvedZOrder]);
+  }, [
+    bringToFront,
+    resolvedZOrder,
+    paneLeftPx,
+    pagedLayout.pageCount,
+    currentPage,
+    fixedCardIds,
+    handleMoveCardToPage,
+    handleDragEdgeFlip,
+  ]);
 
 
 
@@ -1086,7 +1396,7 @@ export function DesktopApp() {
 
 
 
-  // 胶囊里点「打开来源」：置顶并翻页到来源卡
+  // 胶囊里点「打开来源」：置顶并丝滑翻页到来源卡（兼容显式分页与旧横向坐标）
   useEffect(() => {
     const unlisten = listenCardReveal(({ cardId }) => {
       const target = cards.find((c) => c.id === cardId);
@@ -1094,34 +1404,84 @@ export function DesktopApp() {
         return;
       }
       bringToFront(target.id);
-      const centerX = target.desktopLayout.xPct * window.innerWidth + target.desktopLayout.width / 2;
-      const targetPage = Math.floor(Math.max(0, centerX - paneLeftPx) / Math.max(1, pageWidthPx));
-      if (targetPage > 0) {
-        setPage(targetPage);
+      if (fixedCardIds.has(target.id)) {
+        return;
+      }
+      const targetPage = pageIndexOf(target);
+      if (targetPage !== currentPageRef.current) {
+        goToPage(targetPage);
       }
     });
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [cards, paneLeftPx, pageWidthPx, bringToFront]);
+  }, [cards, fixedCardIds, pageIndexOf, bringToFront, goToPage]);
 
 
 
-  // 新建卡片直接按当前页右栏区间寻找不重叠空位落库，避免先闪在左栏或叠在已有卡片上
+  // 新建卡片直接按当前页右栏安全区寻位；当前页放不下时自动流转到下一页并平滑切换过去
   const handleCreateCardOnPage = useCallback(
     (draft: Parameters<typeof handleCreateCard>[0]) => {
-      const bounds = { minX: organizerCard ? paneLeftPx + 14 : 0, maxRight: viewportWidth, page: currentPage, legacyPageWidth: pageWidthPx, paneLeft: paneLeftPx };
+      const bounds = {
+        minX: organizerCard ? paneLeftPx + 14 : 0,
+        maxRight: viewportWidth,
+        page: currentPage,
+        legacyPageWidth: pageWidthPx,
+        paneLeft: paneLeftPx,
+      };
       const created = handleCreateCard(draft, bounds);
       if (!created) return false;
-      if (created?.canvasY !== undefined) {
-        const visibleBottom = pageScroll + viewportHeight;
-        if (created.canvasY + created.height > visibleBottom) {
-          setScrollByViewport((prev) => ({ ...prev, [viewportKey]: { ...prev[viewportKey], [currentPage]: created.canvasY! + created.height + 20 - viewportHeight } }));
+      if (created.page !== undefined) {
+        const nextCount = Math.max(pagedLayout.pageCount, explicitPages, created.page + 1);
+        if (nextCount > explicitPages) {
+          setExplicitPages(nextCount);
+        }
+        if (created.page !== currentPageRef.current) {
+          goToPage(created.page, nextCount);
         }
       }
       return true;
     },
-    [cards, currentPage, handleCreateCard, organizerCard, pageWidthPx, paneLeftPx, viewportWidth, viewportHeight, viewportKey, pageScroll],
+    [
+      currentPage,
+      explicitPages,
+      goToPage,
+      handleCreateCard,
+      organizerCard,
+      pageWidthPx,
+      pagedLayout.pageCount,
+      paneLeftPx,
+      viewportWidth,
+    ],
+  );
+
+  // 一键重排紧凑布局：归位左栏、每页按紧凑 Bento 网格排布，并同步收紧多余空尾页
+  const handleAlignDesktopCompact = useCallback(() => {
+    setLeftPaneWidth(0);
+    const arrangedCount = handleApplyRecommendedLayout();
+    if (arrangedCount !== null) {
+      setExplicitPages(arrangedCount);
+      if (currentPageRef.current >= arrangedCount) {
+        goToPage(arrangedCount - 1, arrangedCount);
+      }
+    }
+  }, [handleApplyRecommendedLayout, goToPage]);
+
+  // 恢复隐藏卡片时若自动流转到了其他页，同步翻过去方便立刻看到
+  const handleRestoreCardOnPage = useCallback(
+    (cardId: string) => {
+      const restored = handleRestoreCard(cardId);
+      if (restored?.page !== undefined) {
+        const nextCount = Math.max(pagedLayout.pageCount, explicitPages, restored.page + 1);
+        if (nextCount > explicitPages) {
+          setExplicitPages(nextCount);
+        }
+        if (restored.page !== currentPageRef.current) {
+          goToPage(restored.page, nextCount);
+        }
+      }
+    },
+    [explicitPages, goToPage, handleRestoreCard, pagedLayout.pageCount],
   );
 
   const renderDesktopCard = (card: CardInstance) => (
@@ -1161,105 +1521,252 @@ export function DesktopApp() {
 
 
 
-  return (
+  /** 渲染单个分页槽位（首屏懒挂载、访问过即保活，配合 contain 隔离重排，快滚 0 卡顿） */
+  const renderPageSlot = (slotPage: number) => {
+    const isActive = slotPage === currentPage;
+    const isMounted = isActive || mountedPages.includes(slotPage);
+    const slotCards = isMounted
+      ? pagedCards.filter((card) => pageIndexOf(card) === slotPage)
+      : [];
+    const showEmptyGuide =
+      isMounted &&
+      !allCardsHidden &&
+      slotCards.length === 0 &&
+      pagedLayout.pageCount > 1;
+    const slotWidthPx = Math.round(pageWidthPx);
 
-    <main
-
-      ref={canvasRef}
-
-      data-window="desktop"
-
-      className="relative w-screen h-screen overflow-hidden bg-transparent select-none"
-
-    >
-
-      {viewportError && <div role="alert" data-hit-region="modal" className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] max-w-[90vw] rounded-xl border td-border-soft td-modal-surface px-4 py-3 text-sm text-[var(--td-text-primary)]">{viewportError}</div>}
-
-      <TodoSourcesProvider cards={cards}>
-
-        <CardLayerProvider value={cardLayerValue}>
-
-
-        {/* 右栏只渲染当前页：每页独立坐标空间，页内自由摆放，永远不会叠到左栏上 */}
-
-        <div id="desktop-page-content" data-testid="desktop-paged-layer" data-canvas-height={canvasHeight} data-scroll-offset={pageScroll} style={{ position: "absolute", inset: 0, "--td-page-scroll": `${pageScroll}px` } as React.CSSProperties} onWheel={(event) => {
-          const target = event.target as HTMLElement;
-          let node: HTMLElement | null = target;
-          let hasInnerScroll = false;
-          while (node && node !== event.currentTarget) {
-            const overflowY = window.getComputedStyle(node).overflowY;
-            if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
-              hasInnerScroll = true;
-              break;
-            }
-            node = node.parentElement;
-          }
-          if (maxScroll > 0 && event.deltaY !== 0 && !event.shiftKey && target.closest("[data-card-id]") && !hasInnerScroll && !target.closest("button, input, textarea, select, [contenteditable=true]")) {
-            event.preventDefault();
-            event.stopPropagation();
-            updatePageScroll(pageScroll + event.deltaY);
-          }
-        }}>
-
-          {pagedCards
-
-            .filter((card) => pageIndexOf(card) === currentPage)
-
-            .map((card) =>
-
-              renderDesktopCard({
-
-                ...card,
-
-                desktopLayout: {
-
-                  ...card.desktopLayout,
-
-                  xPct: Number(
-
-                    ((paneLeftPx + inPageXOf(card)) / viewportWidth).toFixed(4),
-
-                  ),
-
-                },
-
-              }),
-
-            )}
-
-        </div>
-
-        {maxScroll > 0 && (
-          <div data-hit-region="scrollbar" className="fixed right-1 top-10 bottom-16 z-[69] flex w-9 flex-col items-center rounded-full border td-border-soft td-modal-surface shadow-lg" title="滚动桌面页面">
-          <button type="button" aria-label="向上滚动页面" title="向上滚动" className="h-9 w-9 shrink-0 text-lg text-[var(--td-text-primary)]" onClick={() => updatePageScroll(pageScroll - Math.max(120, viewportHeight * 0.7))}>▲</button>
-          <input
-            role="scrollbar"
-            aria-label="桌面页面滚动"
-            aria-controls="desktop-page-content"
-            aria-valuemin={0}
-            aria-valuemax={maxScroll}
-            aria-valuenow={pageScroll}
-            type="range"
-            min={0}
-            max={maxScroll}
-            value={pageScroll}
-            onChange={(event) => updatePageScroll(Number(event.target.value))}
-            onWheel={(event) => { event.preventDefault(); updatePageScroll(pageScroll + event.deltaY); }}
-            style={{ flex: 1, minHeight: 0, width: 24, writingMode: "vertical-lr", direction: "rtl", accentColor: "var(--td-accent)" }}
-          />
-          <button type="button" aria-label="向下滚动页面" title="向下滚动" className="h-9 w-9 shrink-0 text-lg text-[var(--td-text-primary)]" onClick={() => updatePageScroll(pageScroll + Math.max(120, viewportHeight * 0.7))}>▼</button>
-          <button type="button" aria-label="重新适配当前页" title="重新适配当前页" className="mb-1 h-9 w-9 shrink-0 text-xs text-[var(--td-text-primary)]" onClick={() => {
-            const viewport = { width: viewportWidth, height: viewportHeight };
-            if (handleViewportChange(viewport, viewport, currentPage)) updatePageScroll(0);
-          }}>整理</button>
+    return (
+      <div
+        key={`page-slot-${slotPage}`}
+        data-page-slot={slotPage}
+        data-page-active={isActive ? "true" : "false"}
+        aria-hidden={isActive ? undefined : true}
+        className="relative h-full shrink-0"
+        style={{
+          width: `${slotWidthPx}px`,
+          pointerEvents: isActive ? "auto" : "none",
+          contain: "layout style",
+        }}
+      >
+        {slotCards.map((card) =>
+          renderDesktopCard({
+            ...card,
+            desktopLayout: {
+              ...card.desktopLayout,
+              xPct: Number(
+                ((paneLeftPx + inPageXOf(card)) / viewportWidth).toFixed(4),
+              ),
+            },
+          }),
+        )}
+        {showEmptyGuide && (
+          <div className="absolute inset-0 flex items-center justify-center pb-14 pointer-events-none">
+            <div
+              data-testid="empty-page-guide"
+              data-hit-region={isActive ? "card" : undefined}
+              className="pointer-events-auto max-w-[300px] rounded-2xl border border-dashed td-border-soft td-surface px-5 py-4 text-center shadow-sm"
+            >
+              <div className="text-xs font-semibold text-[var(--td-text-primary)]">
+                第 {slotPage + 1} 页为空白页
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--td-text-muted)]">
+                点击下方添加新卡片，或从其他页卡片的「⋯」菜单 / 拖到屏幕边缘移入
+              </p>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  data-testid="empty-page-add-card"
+                  onClick={() => setGalleryOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110 transition-all cursor-pointer"
+                >
+                  ＋ 添加卡片
+                </button>
+                {canRemoveCurrentPage && slotPage === currentPage && (
+                  <button
+                    type="button"
+                    data-testid="empty-page-delete"
+                    onClick={handleRemoveCurrentEmptyPage}
+                    className="px-3 py-1.5 rounded-xl border td-border-soft td-surface-hover text-[11px] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] transition-colors cursor-pointer"
+                  >
+                    删除空白页
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
+      </div>
+    );
+  };
 
-        {fixedCards.map(renderDesktopCard)}
+  const trackSlotWidthPx = Math.round(pageWidthPx);
+  const trackTranslateX = -currentPage * trackSlotWidthPx;
+  const pageCardCounts = useMemo(
+    () => pageSummaries.map((item) => item.cards.length),
+    [pageSummaries],
+  );
+  // 迷你几何缩略图（纯坐标归一化，零截图、零额外 DOM 挂载）
+  const radialPagePreviews = useMemo<RadialPagePreview[]>(() => {
+    const usableW = Math.max(240, pageWidthPx);
+    const usableH = Math.max(200, viewportHeight - PAGE_BAR_RESERVE_PX);
+    return Array.from({ length: pagedLayout.pageCount }, (_, pIdx) => {
+      const list = pagedCards.filter((c) => pageIndexOf(c) === pIdx);
+      return {
+        cardCount: list.length,
+        wireframes: list.map((card, cIdx) => {
+          const x = Math.max(0, Math.min(92, (inPageXOf(card) / usableW) * 100));
+          const yPx =
+            card.desktopLayout.canvasY ??
+            card.desktopLayout.yPct * viewportHeight;
+          const y = Math.max(0, Math.min(88, (yPx / usableH) * 100));
+          const w = Math.max(
+            12,
+            Math.min(100 - x, (card.desktopLayout.width / usableW) * 100),
+          );
+          const h = Math.max(
+            14,
+            Math.min(100 - y, (card.desktopLayout.height / usableH) * 100),
+          );
+          return {
+            xPct: Number(x.toFixed(1)),
+            yPct: Number(y.toFixed(1)),
+            wPct: Number(w.toFixed(1)),
+            hPct: Number(h.toFixed(1)),
+            accent: cIdx === 0,
+          };
+        }),
+      };
+    });
+  }, [
+    pagedLayout.pageCount,
+    pagedCards,
+    pageIndexOf,
+    inPageXOf,
+    pageWidthPx,
+    viewportHeight,
+  ]);
 
-      </CardLayerProvider>
+  return (
+    <main
+      ref={canvasRef}
+      data-window="desktop"
+      className="relative w-screen h-screen overflow-hidden bg-transparent select-none"
+    >
+      {viewportError && (
+        <div
+          role="alert"
+          data-hit-region="modal"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] max-w-[90vw] rounded-xl border td-border-soft td-modal-surface px-4 py-3 text-sm text-[var(--td-text-primary)]"
+        >
+          {viewportError}
+        </div>
+      )}
 
-        </TodoSourcesProvider>
+      <TodoSourcesProvider cards={cards}>
+        <CardLayerProvider value={cardLayerValue}>
+          {/* 右栏分页裁剪视口：像素级 GPU translate3d 连续滑轨 + 首屏懒挂载访问即保活，快滚零重挂载、零回流卡顿 */}
+          <div
+            id="desktop-page-content"
+            data-testid="desktop-paged-layer"
+            data-sliding={isSliding ? "true" : "false"}
+            onWheel={handlePagedLayerWheel}
+            style={{
+              position: "fixed",
+              top: 0,
+              bottom: 0,
+              left: `${paneLeftPx}px`,
+              width: `${trackSlotWidthPx}px`,
+              overflow: "hidden",
+            }}
+          >
+            <div
+              data-testid="desktop-slide-track"
+              onTransitionEnd={(e) => {
+                if (e.target === e.currentTarget && e.propertyName === "transform") {
+                  finishSlide();
+                }
+              }}
+              style={{
+                display: "flex",
+                width: `${pagedLayout.pageCount * trackSlotWidthPx}px`,
+                height: "100%",
+                transform: `translate3d(${trackTranslateX}px, 0, 0)`,
+                transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+                willChange: isSliding ? "transform" : "auto",
+              }}
+            >
+              {Array.from({ length: pagedLayout.pageCount }, (_, idx) =>
+                renderPageSlot(idx),
+              )}
+            </div>
+
+            {/* 拖拽卡片靠近左右边缘时的轻量跨页视觉引导（纯 CSS 渐变，零模糊零开销） */}
+            {dragEdgeHint === "prev" && (
+              <div
+                data-testid="drag-edge-hint-prev"
+                style={{
+                  background:
+                    "linear-gradient(to right, rgb(var(--td-accent-rgb) / 0.22), transparent)",
+                }}
+                className="pointer-events-none absolute inset-y-3 left-0 z-[67] flex w-14 items-center justify-start pl-2 rounded-r-2xl"
+              >
+                <span className="rounded-lg bg-[var(--td-accent)] px-1.5 py-1 text-[10px] font-medium text-white shadow">
+                  ‹ 上页
+                </span>
+              </div>
+            )}
+            {dragEdgeHint === "next" && (
+              <div
+                data-testid="drag-edge-hint-next"
+                style={{
+                  background:
+                    "linear-gradient(to left, rgb(var(--td-accent-rgb) / 0.22), transparent)",
+                }}
+                className="pointer-events-none absolute inset-y-3 right-0 z-[67] flex w-14 items-center justify-end pr-2 rounded-l-2xl"
+              >
+                <span className="rounded-lg bg-[var(--td-accent)] px-1.5 py-1 text-[10px] font-medium text-white shadow">
+                  {currentPage + 1 < pagedLayout.pageCount ? "下页 ›" : "＋ 新页"}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {fixedCards.map(renderDesktopCard)}
+
+          {/* 右栏左右中段轻盈翻页耳翼：多页时不用大老远跑到底部，鼠标在屏幕中段即可点击或滚轮丝滑切页 */}
+          {!allCardsHidden && pagedLayout.pageCount > 1 && currentPage > 0 && (
+            <button
+              type="button"
+              data-hit-region="card"
+              data-testid="page-wing-prev"
+              aria-label="左侧切到上一页"
+              title={`上一页 · ${formatWingPreview(currentPage - 1)}（支持滚轮切换）`}
+              style={{ left: `${Math.round(paneLeftPx) + 6}px` }}
+              onClick={() => goToPage(currentPage - 1)}
+              onWheel={handleQuickWheelFlip}
+              className="fixed top-1/2 -translate-y-1/2 z-[67] h-16 w-6 flex items-center justify-center rounded-full border td-border-soft td-surface text-base text-[var(--td-text-primary)] opacity-45 hover:opacity-100 hover:w-7 shadow-md transition-all cursor-pointer"
+            >
+              ‹
+            </button>
+          )}
+          {!allCardsHidden &&
+            pagedLayout.pageCount > 1 &&
+            currentPage < pagedLayout.pageCount - 1 && (
+              <button
+                type="button"
+                data-hit-region="card"
+                data-testid="page-wing-next"
+                aria-label="右侧切到下一页"
+                title={`下一页 · ${formatWingPreview(currentPage + 1)}（支持滚轮切换）`}
+                onClick={() => goToPage(currentPage + 1)}
+                onWheel={handleQuickWheelFlip}
+                className="fixed right-1.5 top-1/2 -translate-y-1/2 z-[67] h-16 w-6 flex items-center justify-center rounded-full border td-border-soft td-surface text-base text-[var(--td-text-primary)] opacity-45 hover:opacity-100 hover:w-7 shadow-md transition-all cursor-pointer"
+              >
+                ›
+              </button>
+            )}
+        </CardLayerProvider>
+      </TodoSourcesProvider>
 
 
 
@@ -1377,122 +1884,63 @@ export function DesktopApp() {
 
 
 
-      {(
-
-        <div data-hit-region="card" className="fixed bottom-3 left-1/2 z-[68] -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full border td-border-soft td-surface shadow-xl">
-
-          <button
-
-            type="button"
-
-            data-testid="page-prev"
-
-            aria-label="上一页"
-
-            onClick={() => setPage((prev) => Math.max(0, prev - 1))}
-
-            disabled={currentPage === 0}
-
-            className="px-1 text-xs leading-none rounded-md td-surface-hover text-[var(--td-text-muted)] disabled:opacity-30"
-
-          >
-
-            ‹
-
-          </button>
-
-          <PageDots
-
-            page={currentPage}
-
-            pageCount={pagedLayout.pageCount}
-
-            onJump={setPage}
-
-          />
-
-          <button
-
-            type="button"
-
-            data-testid="page-add"
-            aria-label="新建空白页"
-            title="新建空白页"
-            disabled={pagedLayout.pageCount >= 4}
-            onClick={() => {
-              const next = Math.min(4, Math.max(explicitPages, pagedLayout.pageCount) + 1);
-              setExplicitPages(next);
-              setPage(next - 1);
-            }}
-            className="px-1 text-xs leading-none rounded-md td-surface-hover text-[var(--td-text-muted)]"
-          >
-            ＋
-          </button>
-          <button
-            type="button"
-            data-testid="page-remove"
-            aria-label="删除当前空白页"
-            title="删除当前空白页（仅空页可删）"
-            disabled={explicitPages <= 1 || currentPage !== explicitPages - 1 || pagedCards.some((card) => pageIndexOf(card) === currentPage)}
-            onClick={() => {
-              if (explicitPages <= 1 || currentPage !== explicitPages - 1 || pagedCards.some((card) => pageIndexOf(card) === currentPage)) return;
-              setExplicitPages(explicitPages - 1);
-              setPage(Math.max(0, Math.min(currentPage, explicitPages - 2)));
-            }}
-            className="px-1 text-xs leading-none rounded-md td-surface-hover text-[var(--td-text-muted)] disabled:opacity-30"
-          >
-            －
-          </button>
-          <button
-            type="button"
-            data-testid="page-next"
-
-            aria-label="下一页"
-
-            onClick={() => setPage((prev) => Math.min(pagedLayout.pageCount - 1, prev + 1))}
-
-            disabled={currentPage >= pagedLayout.pageCount - 1}
-
-            className="px-1 text-xs leading-none rounded-md td-surface-hover text-[var(--td-text-muted)] disabled:opacity-30"
-
-          >
-
-            ›
-
-          </button>
-
-        </div>
-
+      {(settings.orbStyle ?? "stack") === "radial-stack" ? (
+        <FloatingRadialStack
+          xPct={settings.orbPosition.xPct}
+          yPct={settings.orbPosition.yPct}
+          currentPage={currentPage}
+          pageCount={pagedLayout.pageCount}
+          explicitPages={explicitPages}
+          pagePreviews={radialPagePreviews}
+          canRemoveCurrentPage={canRemoveCurrentPage}
+          allCardsHidden={allCardsHidden}
+          onMove={handleOrbMove}
+          onMoveEnd={handleOrbMoveEnd}
+          onPageChange={(target) => goToPage(target)}
+          onAddPage={() => {
+            const next = Math.min(
+              MAX_DESKTOP_PAGES,
+              Math.max(explicitPages, pagedLayout.pageCount) + 1,
+            );
+            setExplicitPages(next);
+            goToPage(next - 1, next);
+          }}
+          onRemovePage={handleRemoveCurrentEmptyPage}
+          onNewCard={() => setGalleryOpen(true)}
+          onCycleTheme={handleCycleTheme}
+          onAlignDesktop={handleAlignDesktopCompact}
+          onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
+          onOpenSettings={() => void openSettingsWindow()}
+        />
+      ) : (
+        <FloatingStack
+          xPct={settings.orbPosition.xPct}
+          yPct={settings.orbPosition.yPct}
+          currentPage={currentPage}
+          pageCount={pagedLayout.pageCount}
+          explicitPages={explicitPages}
+          pageCardCounts={pageCardCounts}
+          canRemoveCurrentPage={canRemoveCurrentPage}
+          allCardsHidden={allCardsHidden}
+          onMove={handleOrbMove}
+          onMoveEnd={handleOrbMoveEnd}
+          onPageChange={(target) => goToPage(target)}
+          onAddPage={() => {
+            const next = Math.min(
+              MAX_DESKTOP_PAGES,
+              Math.max(explicitPages, pagedLayout.pageCount) + 1,
+            );
+            setExplicitPages(next);
+            goToPage(next - 1, next);
+          }}
+          onRemovePage={handleRemoveCurrentEmptyPage}
+          onNewCard={() => setGalleryOpen(true)}
+          onCycleTheme={handleCycleTheme}
+          onAlignDesktop={handleAlignDesktopCompact}
+          onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
+          onOpenSettings={() => void openSettingsWindow()}
+        />
       )}
-
-
-
-      <FloatingOrb
-
-        xPct={settings.orbPosition.xPct}
-
-        yPct={settings.orbPosition.yPct}
-
-        allCardsHidden={allCardsHidden}
-
-        onMove={handleOrbMove}
-
-        onMoveEnd={handleOrbMoveEnd}
-
-        onNewCard={() => setGalleryOpen(true)}
-
-        onCycleTheme={handleCycleTheme}
-
-        onAlignDesktop={() => {
-          setLeftPaneWidth(0);
-          handleApplyRecommendedLayout();
-        }}
-
-        onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
-
-        onOpenSettings={() => void openSettingsWindow()}
-
-      />
 
 
 
@@ -1508,7 +1956,7 @@ export function DesktopApp() {
 
       hiddenCards={hiddenCards}
 
-        onRestoreCard={handleRestoreCard}
+        onRestoreCard={handleRestoreCardOnPage}
 
         onAddStarterCards={() => {
 
@@ -1519,8 +1967,7 @@ export function DesktopApp() {
         }}
 
         onApplyRecommendedLayout={() => {
-          setLeftPaneWidth(0);
-          handleApplyRecommendedLayout();
+          handleAlignDesktopCompact();
           setGalleryOpen(false);
         }}
 

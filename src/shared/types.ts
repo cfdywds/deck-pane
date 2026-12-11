@@ -106,6 +106,9 @@ export interface OrganizerTileSize {
   grid: number;
 }
 
+/** 桌面悬浮控制球样式：stack = 卡片堆叠面板，radial-stack = 环形快捷菜单 + 堆叠页卡 */
+export type OrbStyle = "stack" | "radial-stack";
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
@@ -122,6 +125,8 @@ export interface DockSettings {
   privacy: PrivacySettings;
   customDataDir?: string;
   orbPosition: OrbPosition;
+  /** 桌面悬浮球交互与视觉样式（默认 stack） */
+  orbStyle?: OrbStyle;
   hotkeys: HotkeyConfig;
   enabledPlugins: string[];
   /** 已忽略的插件更新：插件 id → 被忽略的版本号 */

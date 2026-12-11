@@ -1463,6 +1463,68 @@ export function SettingsApp({
               })()}
             </div>
 
+            <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2.5">
+              <div>
+                <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
+                  桌面悬浮球样式
+                </h3>
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                  切换悬浮控制球展开后的视觉与分页布局，支持悬停展开、滚轮切页与自由拖拽
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  {
+                    id: "stack" as const,
+                    title: "卡片堆叠面板",
+                    desc: "左侧竖排快捷工具 + 右侧堆叠工作区与完整页表",
+                  },
+                  {
+                    id: "radial-stack" as const,
+                    title: "环形菜单 + 堆叠页卡",
+                    desc: "五向环形悬浮按钮 + 景深迷你布局缩略图，全元素跟随主题",
+                  },
+                ].map((opt) => {
+                  const active = (settings.orbStyle ?? "stack") === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`orb-style-${opt.id}`}
+                      onClick={() =>
+                        void updateAndSaveSettings(
+                          {
+                            ...settings,
+                            orbStyle: opt.id,
+                          },
+                          `已切换悬浮球样式为「${opt.title}」`,
+                        )
+                      }
+                      className={`text-left rounded-xl border p-3 transition cursor-pointer ${
+                        active
+                          ? "border-[var(--td-accent)] bg-[var(--td-item-bg)]"
+                          : "border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--td-text-primary)]">
+                          {opt.title}
+                        </span>
+                        {active && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[var(--td-accent)] text-[var(--td-on-accent)]">
+                            当前
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-[var(--td-text-secondary)] mt-1 leading-relaxed">
+                        {opt.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
 
             <div className="grid grid-cols-2 gap-3">
               {availableThemes.map((theme) => {

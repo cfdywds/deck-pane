@@ -104,6 +104,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     xPct: 0.94,
     yPct: 0.85,
   },
+  orbStyle: "stack",
   hotkeys: {
     toggleDrawer: "Alt+\\",
     newCard: "Ctrl+Alt+N",

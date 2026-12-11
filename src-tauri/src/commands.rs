@@ -137,6 +137,10 @@ impl Default for PrivacySettingsData {
     }
 }
 
+fn default_orb_style() -> String {
+    "stack".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
@@ -153,6 +157,9 @@ pub struct DockSettingsData {
     pub card_opacity: f64,
     pub custom_data_dir: Option<String>,
     pub orb_position: OrbPositionData,
+    /// 桌面悬浮控制球样式（"stack" | "radial-stack"）
+    #[serde(default = "default_orb_style")]
+    pub orb_style: String,
     pub hotkeys: HotkeyConfig,
     pub enabled_plugins: Vec<String>,
     pub privacy: PrivacySettingsData,
@@ -178,6 +185,7 @@ impl Default for DockSettingsData {
             card_opacity: 0.66,
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
+            orb_style: default_orb_style(),
             hotkeys: HotkeyConfig::default(),
             privacy: PrivacySettingsData::default(),
             reminders: ReminderSettings::default(),
