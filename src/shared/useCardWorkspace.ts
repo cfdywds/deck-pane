@@ -22,7 +22,13 @@ import type { LoadedTheme } from "./ipc";
 import { desktopRectsOverlap } from "./layoutEngine";
 import { findEmptyDesktopSlot, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
-import { placeWithVerticalExpansion } from "./smartSlot";
+import {
+  arrangeCompactPagedLayout,
+  findCrossPageSlot,
+  MAX_DESKTOP_PAGES,
+  PAGE_BAR_RESERVE_PX,
+  resolveCardPage,
+} from "./pagination";
 import { removeCardWithoutReflow } from "./layoutEngine";
 import { appendLayoutHistorySnapshot } from "./layoutHistory";
 import { restoreCardsFromLayoutSnapshot } from "./layoutHistory";
@@ -743,7 +749,19 @@ export function useCardWorkspace({
     };
   }, [saveCards]);
 
-  // 恢复已隐藏卡片的显示状态并持久化
+  // 批量更新卡片（如删除中间空白页后整体前移后续页码，只写一次盘）
+  const handleBatchUpdateCards = useCallback(
+    (next: CardInstance[], reason: LayoutHistoryReason = "card_change") => {
+      const prev = cardsRef.current;
+      cardsRef.current = next;
+      setCards(next);
+      void saveCards(next);
+      commitHistorySnapshot(prev, next, reason);
+    },
+    [commitHistorySnapshot],
+  );
+
+  // 恢复已隐藏卡片的显示状态并持久化（优先恢复在原页一屏内，放不下自动流转到有空位的页）
   const handleRestoreCard = useCallback(
     (cardId: string) => {
       const prev = cardsRef.current;
@@ -760,7 +778,7 @@ export function useCardWorkspace({
       const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
       const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
       const pageWidth = Math.max(320, vp.width - pane);
-      const pageOf = (card: CardInstance) => card.desktopLayout.page ?? Math.max(0, Math.floor((card.desktopLayout.xPct * vp.width - pane + 0.5) / pageWidth));
+      const pageOf = (card: CardInstance) => resolveCardPage(card, vp.width, pane, pageWidth);
       const page = pageOf(target);
       const left = pane ? pane + 14 : 0;
       const toRect = (card: CardInstance) => ({
@@ -770,16 +788,50 @@ export function useCardWorkspace({
         height: card.desktopLayout.height,
       });
       const desired = toRect(target);
-      const occupied = prev.filter((card) => !card.hidden && card.id !== cardId && (!pane || card.pluginTypeId !== "desktop-organizer") && pageOf(card) === page).map(toRect);
-      const overlaps = occupied.some((other) => desired.x < other.x + other.width + 14 && desired.x + desired.width + 14 > other.x && desired.y < other.y + other.height + 14 && desired.y + desired.height + 14 > other.y);
+      const getOccupied = (p: number) =>
+        prev
+          .filter(
+            (card) =>
+              !card.hidden &&
+              card.id !== cardId &&
+              (!pane || card.pluginTypeId !== "desktop-organizer") &&
+              pageOf(card) === p,
+          )
+          .map(toRect);
+      const occupied = getOccupied(page);
+      const usableHeight = Math.max(220, vp.height - PAGE_BAR_RESERVE_PX);
+      const overlaps =
+        desired.y + desired.height > usableHeight ||
+        occupied.some(
+          (other) =>
+            desired.x < other.x + other.width + 14 &&
+            desired.x + desired.width + 14 > other.x &&
+            desired.y < other.y + other.height + 14 &&
+            desired.y + desired.height + 14 > other.y,
+        );
       let layout = target.desktopLayout;
       if (overlaps) {
-        const placed = placeWithVerticalExpansion({ width: vp.width - left, height: vp.height }, occupied, desired);
-        if (!placed) {
+        const cross = findCrossPageSlot({
+          preferredPage: page,
+          pageWidth: vp.width - left,
+          pageHeight: usableHeight,
+          getOccupied,
+          desired: { width: desired.width, height: desired.height },
+          maxPages: MAX_DESKTOP_PAGES,
+        });
+        if (!cross) {
           setViewportError("当前屏幕空间不足，无法安全恢复卡片；卡片数据已保留。");
           return;
         }
-        layout = { ...layout, page, xPct: (left + placed.slot.x) / vp.width, yPct: placed.slot.y / vp.height, canvasY: placed.slot.y, width: placed.slot.width, height: placed.slot.height };
+        layout = {
+          ...layout,
+          page: cross.page,
+          xPct: Number(((left + cross.slot.x) / vp.width).toFixed(4)),
+          yPct: Number((cross.slot.y / vp.height).toFixed(4)),
+          canvasY: cross.slot.y,
+          width: cross.slot.width,
+          height: cross.slot.height,
+        };
       }
       const next = prev.map((c) =>
         c.id === cardId ? { ...c, hidden: false, desktopLayout: layout } : c,
@@ -788,6 +840,7 @@ export function useCardWorkspace({
       setCards(next);
       void saveCards(next, !overlaps && !enableLayoutHistory);
       commitHistorySnapshot(prev, next, "card_change");
+      return layout;
     },
     [commitHistorySnapshot, enableLayoutHistory],
   );
@@ -838,13 +891,39 @@ export function useCardWorkspace({
         const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
         const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
         const left = pane ? pane + 14 : 0;
-        const page = Math.min(3, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
+        const preferredPage = Math.min(MAX_DESKTOP_PAGES - 1, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
         const pageWidth = Math.max(320, vp.width - pane);
-        const pageOf = (card: CardInstance) => card.desktopLayout.page ?? Math.max(0, Math.floor((card.desktopLayout.xPct * vp.width - pane + 0.5) / pageWidth));
-        const occupied = next.filter((card) => !card.hidden && (!pane || card.pluginTypeId !== "desktop-organizer") && pageOf(card) === page).map((card) => ({ x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? pageOf(card) * pageWidth : 0) - left, y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height, width: card.desktopLayout.width, height: card.desktopLayout.height }));
-        const placed = placeWithVerticalExpansion({ width: vp.width - left, height: vp.height }, occupied, { width: tpl.preferredLayout.width, height: tpl.preferredLayout.height });
-        if (!placed) { setViewportError("当前屏幕空间不足，无法安全补齐卡片；已有布局未改变。"); return; }
-        slot = { page, xPct: (left + placed.slot.x) / vp.width, yPct: placed.slot.y / vp.height, canvasY: placed.slot.y, width: placed.slot.width, height: placed.slot.height };
+        const pageOf = (card: CardInstance) => resolveCardPage(card, vp.width, pane, pageWidth);
+        const getOccupied = (p: number) =>
+          next
+            .filter((card) => !card.hidden && (!pane || card.pluginTypeId !== "desktop-organizer") && pageOf(card) === p)
+            .map((card) => ({
+              x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? pageOf(card) * pageWidth : 0) - left,
+              y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height,
+              width: card.desktopLayout.width,
+              height: card.desktopLayout.height,
+            }));
+        const usableHeight = Math.max(220, vp.height - PAGE_BAR_RESERVE_PX);
+        const cross = findCrossPageSlot({
+          preferredPage,
+          pageWidth: vp.width - left,
+          pageHeight: usableHeight,
+          getOccupied,
+          desired: { width: tpl.preferredLayout.width, height: tpl.preferredLayout.height },
+          maxPages: MAX_DESKTOP_PAGES,
+        });
+        if (!cross) {
+          setViewportError("当前屏幕空间不足，无法安全补齐卡片；已有布局未改变。");
+          return;
+        }
+        slot = {
+          page: cross.page,
+          xPct: Number(((left + cross.slot.x) / vp.width).toFixed(4)),
+          yPct: Number((cross.slot.y / vp.height).toFixed(4)),
+          canvasY: cross.slot.y,
+          width: cross.slot.width,
+          height: cross.slot.height,
+        };
       }
       next = [
         ...next,
@@ -872,39 +951,22 @@ export function useCardWorkspace({
     }
   }, [commitHistorySnapshot]);
 
-  // 将现有桌面卡片一键重排为推荐紧凑布局（左侧大桌面整理卡 + 右侧非等高错落双列）
-  const handleApplyRecommendedLayout = useCallback(() => {
+  // 将现有桌面卡片一键重排为推荐紧凑布局（左侧桌面整理卡归位 + 右侧按页自适应多列 Bento 紧致排布）
+  const handleApplyRecommendedLayout = useCallback((): number | null => {
     const vp = getViewportSizeRef.current();
     const prev = cardsRef.current;
-    let next: CardInstance[];
-    if (prev.some((card) => card.desktopLayout.page !== undefined)) {
-      const organizer = prev.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer");
-      const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
-      const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
-      const left = pane ? pane + 14 : 0;
-      const pageWidth = Math.max(320, vp.width - pane);
-      const pages = new Map<number, Array<{ x: number; y: number; width: number; height: number }>>();
-      const heights = new Map<number, number>();
-      let failed = false;
-      next = prev.map((card) => {
-        if (card.hidden || (pane && card.id === organizer?.id)) return card;
-        const rect = card.desktopLayout;
-        const page = rect.page ?? Math.max(0, Math.floor((rect.xPct * vp.width - pane + 0.5) / pageWidth));
-        const occupied = pages.get(page) ?? [];
-        const placed = placeWithVerticalExpansion({ width: vp.width - left, height: heights.get(page) ?? vp.height }, occupied, { width: rect.width, height: rect.height });
-        if (!placed) { failed = true; return card; }
-        pages.set(page, [...occupied, placed.slot]);
-        heights.set(page, placed.canvasHeight);
-        return { ...card, desktopLayout: { ...rect, page, xPct: (left + placed.slot.x) / vp.width, yPct: placed.slot.y / vp.height, canvasY: placed.slot.y, width: placed.slot.width, height: placed.slot.height } };
-      });
-      if (failed) { setViewportError("当前屏幕空间不足，无法安全重排布局；已有布局未改变。"); return; }
-    } else {
-      next = applyCompactStarterBento(prev, vp, false);
+    const arranged = arrangeCompactPagedLayout(prev, vp);
+    if (!arranged) {
+      setViewportError("当前屏幕空间不足，无法安全重排布局；已有布局未改变。");
+      return null;
     }
+    setViewportError(null);
+    const next = arranged.cards;
     cardsRef.current = next;
     setCards(next);
     void saveCards(next);
     commitHistorySnapshot(prev, next, "compact_bento");
+    return arranged.pageCount;
   }, [commitHistorySnapshot]);
 
   const handleCreateCard = useCallback(
@@ -923,7 +985,7 @@ export function useCardWorkspace({
           const organizer = prev.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer");
           const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
           const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
-          const page = Math.min(3, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
+          const page = Math.min(MAX_DESKTOP_PAGES - 1, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
           bounds = { minX: pane ? pane + 14 : 0, maxRight: vp.width, page, legacyPageWidth: Math.max(320, vp.width - pane), paneLeft: pane };
         } catch { bounds = { page: 0, minX: 0, maxRight: vp.width, legacyPageWidth: vp.width, paneLeft: 0 }; }
       }
@@ -931,20 +993,40 @@ export function useCardWorkspace({
       if (bounds.page !== undefined) {
         const left = bounds.minX ?? 0;
         const right = bounds.maxRight ?? vp.width;
-        const oldPage = (card: CardInstance) => card.desktopLayout.page ?? Math.max(0, Math.floor((card.desktopLayout.xPct * vp.width - (bounds.paneLeft ?? 0) + 0.5) / (bounds.legacyPageWidth ?? vp.width)));
-        const occupied = prev.filter((card) => !card.hidden && (!(bounds.paneLeft ?? 0) || card.pluginTypeId !== "desktop-organizer") && oldPage(card) === bounds.page).map((card) => ({
-          x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? oldPage(card) * (bounds.legacyPageWidth ?? vp.width) : 0) - left,
-          y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height,
-          width: card.desktopLayout.width,
-          height: card.desktopLayout.height,
-        }));
-        const placed = placeWithVerticalExpansion({ width: right - left, height: vp.height }, occupied, draft.defaultSize);
-        if (!placed) {
+        const legacyWidth = bounds.legacyPageWidth ?? vp.width;
+        const paneLeft = bounds.paneLeft ?? 0;
+        const oldPage = (card: CardInstance) => resolveCardPage(card, vp.width, paneLeft, legacyWidth);
+        const getOccupied = (p: number) =>
+          prev
+            .filter((card) => !card.hidden && (!paneLeft || card.pluginTypeId !== "desktop-organizer") && oldPage(card) === p)
+            .map((card) => ({
+              x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? oldPage(card) * legacyWidth : 0) - left,
+              y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height,
+              width: card.desktopLayout.width,
+              height: card.desktopLayout.height,
+            }));
+        const usableHeight = Math.max(220, vp.height - PAGE_BAR_RESERVE_PX);
+        const cross = findCrossPageSlot({
+          preferredPage: bounds.page,
+          pageWidth: right - left,
+          pageHeight: usableHeight,
+          getOccupied,
+          desired: draft.defaultSize,
+          maxPages: MAX_DESKTOP_PAGES,
+        });
+        if (!cross) {
           setViewportError("当前屏幕空间不足，无法安全添加该卡片；请调整屏幕设置后重试。");
           return;
         }
         setViewportError(null);
-        slot = { page: bounds.page, xPct: (left + placed.slot.x) / vp.width, yPct: placed.slot.y / vp.height, canvasY: placed.slot.y, width: placed.slot.width, height: placed.slot.height };
+        slot = {
+          page: cross.page,
+          xPct: Number(((left + cross.slot.x) / vp.width).toFixed(4)),
+          yPct: Number((cross.slot.y / vp.height).toFixed(4)),
+          canvasY: cross.slot.y,
+          width: cross.slot.width,
+          height: cross.slot.height,
+        };
       } else {
         slot = findEmptyDesktopSlot(prev, draft.defaultSize, vp, bounds);
       }
@@ -1036,6 +1118,7 @@ export function useCardWorkspace({
     dismissLayoutNotice,
     handleUndoLastLayout,
     handleUpdateCard,
+    handleBatchUpdateCards,
     handleViewportChange,
     handleUpdateLayout,
     handleDeleteCard,

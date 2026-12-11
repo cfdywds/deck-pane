@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useCardLayer } from "../shared/cardLayer";
+import { MAX_DESKTOP_PAGES, PAGE_BAR_RESERVE_PX } from "../shared/pagination";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 
@@ -20,9 +21,11 @@ interface Props {
 }
 
 const MIN_CARD_WIDTH = 224;
-/** 桌面最多允许 4 页横向空间，卡片可被拖到后续页（翻页只做视图平移） */
-const MAX_DESKTOP_PAGES = 4;
 const MIN_CARD_HEIGHT = 176;
+/** 拖拽卡片靠近左右边缘触发跨页引导与停留自动翻页的像素热区 */
+const DRAG_EDGE_ZONE_PX = 28;
+/** 光标在边缘停留后自动翻页的延迟（ms） */
+const DRAG_EDGE_HOLD_MS = 450;
 
 /**
  * 桌面悬浮卡片容器外壳：日常隐藏编辑按钮，悬停标题栏淡入 + 与 ⋯ 控制按钮
@@ -42,7 +45,19 @@ export function CardShell({
 }: Props) {
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
-  const { zIndex: desktopZIndex, bringToFront } = useCardLayer(card.id);
+  const {
+    zIndex: desktopZIndex,
+    bringToFront,
+    paneLeftPx,
+    isFixed,
+    pageCount,
+    maxPages,
+    currentPage,
+    onMoveCardToPage,
+    onDragEdgeHint,
+    onDragEdgeFlip,
+  } = useCardLayer(card.id);
+  const inPagedSlot = !isDrawer && !isFixed && onMoveCardToPage !== undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(card.title);
@@ -92,55 +107,138 @@ export function CardShell({
     const startY = e.clientY;
     const baseX = Math.round(card.desktopLayout.xPct * vpW);
     const baseY = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vpH);
-    const canvas = e.currentTarget.closest("[data-canvas-height]") as HTMLElement | null;
-    const canvasHeight = Number(canvas?.dataset.canvasHeight) || vpH;
-    const startScroll = Number(canvas?.dataset.scrollOffset) || 0;
-    let lastX = startX;
-    let lastY = startY;
-    let autoScrollFrame = 0;
+    let activePage = currentPage;
+    let edgeHint: "prev" | "next" | null = null;
+    let edgeTimer: number | null = null;
+    // 停留自动翻页后锁定边缘，避免松手瞬间再次触发跨页导致一次操作连翻两页
+    let flippedByHold = false;
     let latestLayout = card.desktopLayout;
+
+    const clearEdgeTimer = () => {
+      if (edgeTimer !== null) {
+        window.clearTimeout(edgeTimer);
+        edgeTimer = null;
+      }
+    };
+
+    const updateEdgeHint = (next: "prev" | "next" | null) => {
+      if (edgeHint === next) return;
+      edgeHint = next;
+      onDragEdgeHint?.(next);
+      clearEdgeTimer();
+      if (next && onDragEdgeFlip) {
+        const direction: -1 | 1 = next === "prev" ? -1 : 1;
+        edgeTimer = window.setTimeout(() => {
+          edgeTimer = null;
+          if (onDragEdgeFlip(direction)) {
+            activePage = Math.max(0, Math.min(maxPages - 1, activePage + direction));
+            flippedByHold = true;
+            edgeHint = null;
+            onDragEdgeHint?.(null);
+            // 翻入新页后将卡片坐标钳回页内合法区间，避免松手时因仍处于边缘越界坐标触发二次跨页
+            const safeMinX = Math.max(8, paneLeftPx + 16);
+            const safeMaxX = Math.max(safeMinX, vpW - latestLayout.width - 16);
+            const landedX = direction > 0 ? safeMinX : safeMaxX;
+            latestLayout = {
+              ...latestLayout,
+              page: activePage,
+              xPct: Number((landedX / vpW).toFixed(4)),
+            };
+            onUpdateLayout(card.id, latestLayout, false);
+          }
+        }, DRAG_EDGE_HOLD_MS);
+      }
+    };
 
     const computeSnappedLayout = (clientX: number, clientY: number): DesktopRect => {
       const rawX = baseX + (clientX - startX);
-      const scrollDelta = (Number(canvas?.dataset.scrollOffset) || 0) - startScroll;
-      const rawY = baseY + (clientY - startY) + scrollDelta;
+      const rawY = baseY + (clientY - startY);
       const snappedX = Math.round(rawX / 16) * 16;
       const snappedY = Math.round(rawY / 16) * 16;
       const maxX = Math.max(8, vpW * MAX_DESKTOP_PAGES - card.desktopLayout.width - 8);
-      const maxY = Math.max(8, canvasHeight - card.desktopLayout.height - 8);
+      const bottomReserve = inPagedSlot ? PAGE_BAR_RESERVE_PX : 8;
+      const maxY = Math.max(8, vpH - card.desktopLayout.height - bottomReserve);
       const clampedX = Math.max(8, Math.min(maxX, snappedX));
       const clampedY = Math.max(8, Math.min(maxY, snappedY));
       return {
         ...card.desktopLayout,
+        ...(card.desktopLayout.page !== undefined ? { page: activePage } : {}),
         xPct: Number((clampedX / vpW).toFixed(4)),
         yPct: Number((clampedY / vpH).toFixed(4)),
         ...(card.desktopLayout.canvasY !== undefined ? { canvasY: clampedY } : {}),
       };
     };
 
-    const onAutoScroll = () => {
-      autoScrollFrame = 0;
-      const direction = lastY < 48 ? -1 : lastY > vpH - 48 ? 1 : 0;
-      if (!direction) return;
-      window.dispatchEvent(new CustomEvent("td:desktop-drag-scroll", { detail: direction * 12 }));
-      latestLayout = computeSnappedLayout(lastX, lastY);
-      onUpdateLayout(card.id, latestLayout, false);
-      autoScrollFrame = window.requestAnimationFrame(onAutoScroll);
-    };
+    let lastClientX = startX;
+    let movedHorizontally = false;
 
     const onMouseMove = (mv: MouseEvent) => {
-      lastX = mv.clientX;
-      lastY = mv.clientY;
-      latestLayout = computeSnappedLayout(lastX, lastY);
+      lastClientX = mv.clientX;
+      if (Math.abs(mv.clientX - startX) > 12) {
+        movedHorizontally = true;
+      }
+      latestLayout = computeSnappedLayout(mv.clientX, mv.clientY);
       onUpdateLayout(card.id, latestLayout, false);
-      if (!autoScrollFrame && (lastY < 48 || lastY > vpH - 48)) autoScrollFrame = window.requestAnimationFrame(onAutoScroll);
+      if (inPagedSlot) {
+        const inPrevEdge = activePage > 0 && mv.clientX <= paneLeftPx + DRAG_EDGE_ZONE_PX;
+        const inNextEdge = activePage + 1 < maxPages && mv.clientX >= vpW - DRAG_EDGE_ZONE_PX;
+        if (!inPrevEdge && !inNextEdge) {
+          flippedByHold = false;
+          updateEdgeHint(null);
+        } else if (!flippedByHold) {
+          updateEdgeHint(inPrevEdge ? "prev" : "next");
+        }
+      }
     };
 
     const onMouseUp = () => {
-      if (autoScrollFrame) window.cancelAnimationFrame(autoScrollFrame);
+      clearEdgeTimer();
+      const releaseEdge = edgeHint;
+      edgeHint = null;
+      onDragEdgeHint?.(null);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
-      onUpdateLayout(card.id, latestLayout, true);
+      // 仅对显式分页卡片，在真正拖动到边缘热区松手且未由停留自动翻页时触发跨页信号
+      let finalLayout = latestLayout;
+      if (inPagedSlot && flippedByHold && card.desktopLayout.page !== undefined) {
+        const safeMinX = Math.max(8, paneLeftPx);
+        const safeMaxX = Math.max(safeMinX, vpW - latestLayout.width - 8);
+        const clampedScreenX = Math.max(
+          safeMinX,
+          Math.min(safeMaxX, latestLayout.xPct * vpW),
+        );
+        finalLayout = {
+          ...latestLayout,
+          page: activePage,
+          xPct: Number((clampedScreenX / vpW).toFixed(4)),
+        };
+      } else if (
+        inPagedSlot &&
+        !flippedByHold &&
+        movedHorizontally &&
+        card.desktopLayout.page !== undefined &&
+        releaseEdge === "prev" &&
+        activePage > 0 &&
+        lastClientX <= paneLeftPx + DRAG_EDGE_ZONE_PX
+      ) {
+        finalLayout = {
+          ...latestLayout,
+          xPct: Number(((paneLeftPx - 48) / vpW).toFixed(4)),
+        };
+      } else if (
+        inPagedSlot &&
+        !flippedByHold &&
+        movedHorizontally &&
+        releaseEdge === "next" &&
+        activePage + 1 < maxPages &&
+        lastClientX >= vpW - DRAG_EDGE_ZONE_PX
+      ) {
+        finalLayout = {
+          ...latestLayout,
+          xPct: Number(((vpW - latestLayout.width + 48) / vpW).toFixed(4)),
+        };
+      }
+      onUpdateLayout(card.id, finalLayout, true);
     };
 
     window.addEventListener("mousemove", onMouseMove);
@@ -162,9 +260,9 @@ export function CardShell({
     const baseH = card.desktopLayout.height;
     const leftPx = Math.round(card.desktopLayout.xPct * vpW);
     const topPx = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vpH);
-    const canvasHeight = Number((e.currentTarget.closest("[data-canvas-height]") as HTMLElement | null)?.dataset.canvasHeight) || vpH;
-    const maxW = Math.max(MIN_CARD_WIDTH, vpW * MAX_DESKTOP_PAGES - leftPx - 8);
-    const maxH = Math.max(MIN_CARD_HEIGHT, canvasHeight - topPx - 8);
+    const maxW = Math.max(MIN_CARD_WIDTH, vpW - leftPx - 8);
+    const bottomReserve = inPagedSlot ? PAGE_BAR_RESERVE_PX : 8;
+    const maxH = Math.max(MIN_CARD_HEIGHT, vpH - topPx - bottomReserve);
     let latestLayout = card.desktopLayout;
 
     const computeResizedLayout = (clientX: number, clientY: number): DesktopRect => {
@@ -206,6 +304,13 @@ export function CardShell({
     setMenuOpen(false);
   };
 
+  const vpW = Math.max(window.innerWidth, 320);
+  const vpH = Math.max(window.innerHeight, 240);
+  const resolvedTopPx =
+    card.desktopLayout.canvasY !== undefined
+      ? Math.max(8, Math.min(card.desktopLayout.canvasY, Math.max(8, vpH - PAGE_BAR_RESERVE_PX - 80)))
+      : undefined;
+
   const sectionStyle = isDrawer
     ? {
         backgroundColor: "var(--td-card-bg)",
@@ -214,8 +319,13 @@ export function CardShell({
         color: "var(--td-text-primary)",
       }
     : {
-        left: `${card.desktopLayout.xPct * 100}%`,
-        top: card.desktopLayout.canvasY !== undefined ? `calc(${card.desktopLayout.canvasY}px - var(--td-page-scroll, 0px))` : `calc(${card.desktopLayout.yPct * 100}% - var(--td-page-scroll, 0px))`,
+        left: inPagedSlot
+          ? `${Math.max(0, Math.round(card.desktopLayout.xPct * vpW - paneLeftPx))}px`
+          : `${card.desktopLayout.xPct * 100}%`,
+        top:
+          resolvedTopPx !== undefined
+            ? `${resolvedTopPx}px`
+            : `${card.desktopLayout.yPct * 100}%`,
         width: `${card.desktopLayout.width}px`,
         height: isCollapsed ? "44px" : `${card.desktopLayout.height}px`,
         zIndex: desktopZIndex,
@@ -233,7 +343,7 @@ export function CardShell({
             ? "w-full shrink-0"
             : "w-full shrink-0 min-h-[240px] max-h-[340px]"
       }`
-    : "group/card fixed z-20 flex flex-col border shadow-[0_12px_30px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.42)] transition-shadow";
+    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border shadow-[0_12px_30px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.42)] transition-shadow`;
 
   return (
     <section
@@ -425,6 +535,52 @@ export function CardShell({
                 >
                   {card.pinnedInDrawer ? "取消固定到抽屉" : "固定到抽屉"}
                 </button>
+
+                {onMoveCardToPage && (
+                  <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
+                    <div className="text-[10px] text-[var(--td-text-muted)]">
+                      移动到页面
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {Array.from({ length: pageCount }, (_, pIdx) => {
+                        const isCurrent = pIdx === currentPage;
+                        return (
+                          <button
+                            key={pIdx}
+                            type="button"
+                            disabled={isCurrent}
+                            data-testid={`card-move-page-${pIdx}`}
+                            onClick={() => {
+                              setMenuOpen(false);
+                              onMoveCardToPage(pIdx);
+                            }}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                              isCurrent
+                                ? "bg-[var(--td-accent)] text-white cursor-default"
+                                : "td-surface-hover text-[var(--td-text-primary)] hover:brightness-95"
+                            }`}
+                          >
+                            {pIdx + 1}
+                          </button>
+                        );
+                      })}
+                      {pageCount < maxPages && (
+                        <button
+                          type="button"
+                          data-testid="card-move-page-new"
+                          title="新建空白页并将卡片移入"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onMoveCardToPage(pageCount);
+                          }}
+                          className="px-2 py-0.5 rounded-md text-[11px] font-medium td-surface-hover text-[var(--td-accent)] hover:brightness-95"
+                        >
+                          + 新页
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <button
                   type="button"
