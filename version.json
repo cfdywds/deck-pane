@@ -13,5 +13,20 @@
     "市场列表显示插件真实卡片截图与独立图标；索引新增 screenshots 字段（宿主侧兼容旧索引）",
     "版本进入 1.0.0：插件契约（manifest / 索引 format 1）自此稳定"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v1.0.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "d4be8cf44e6374a4c485298e2ace7b594dbb8d849dd10c59e40d049f6728f318",
+      "size": 5641219,
+      "sizeText": "5.38 MiB"
+    },
+    {
+      "name": "DeckPane-v1.0.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "4599f0084cb991d09e745c1211d713ead350aac29b8bc8f9848dfd053ae99fb7",
+      "size": 4606215,
+      "sizeText": "4.39 MiB"
+    }
+  ]
 }
