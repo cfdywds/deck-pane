@@ -16,17 +16,22 @@
 ## 2. 目录与加载
 
 ```text
-plugins/                     # 内置插件（随安装包，只读）
-<dataRoot>/plugins/          # 用户插件（市场安装、手动放入，可写）
+<exeDir>/bundled/            # 随应用分发（安装包每次覆盖，宿主管线只读）
+└── builtin.todo/
+<exeDir>/plugins/            # 用户插件：市场安装 / npm / 手动解压，三种方式都落这里
 └── my.plugin/
     ├── manifest.json      # 唯一必需的入口
     ├── index.html         # 卡片入口（沙箱 iframe 加载）
     ├── style.css
     └── assets/
+<dataRoot>/plugins/          # 旧位置（1.0.0 及以前），只读扫描 + 一次性迁移来源
 ```
 
 - 插件目录由宿主扫描，目录名需与 `manifest.id` 一致。
-- 扫描顺序是「内置目录 → 用户目录」，**同 `manifest.id` 时用户目录覆盖内置**：这样从市场装的新版本可以顶替内置版本，卸载后自动回退。
+- 扫描顺序是「内置（`bundled/`）→ 旧数据目录 → 用户目录（`plugins/`）」，**同 `manifest.id` 时后面的覆盖前面的**：这样从市场装的新版本可以顶替内置版本，卸载后自动回退。
+- 用户插件统一放 `<exeDir>/plugins/`。程序目录不可写时（例如装在只读位置），宿主会自动回落到 `<dataRoot>/plugins/`，功能不受影响。
+- 老版本的插件在 `<dataRoot>/plugins/`：设置 → 插件管理 → 「迁移旧插件」会把它们搬到 `<exeDir>/plugins/`（幂等，目标已有同名插件则跳过）。
+- 升级应用不会动 `<exeDir>/plugins/`：安装包只往 `bundled/` 写内置插件，`plugins/` 不在安装清单里（`tauri.conf.json` 的 resources 映射可核对）。
 - 未在 `permissions` 声明的能力一律拒绝。
 - 插件被禁用时，其卡片不再出现在新建画廊；已存在的卡片显示为不可用而不是静默删除。
 - 插件被卸载时**只删插件目录**：卡片实例与卡片配置保存在 `cards.json` 的 `card.pluginConfig` 里，卸载后会显示「插件已卸载」灰卡，重装即恢复。
@@ -214,7 +219,7 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 ## 9. 本地开发与调试
 
-1. 将插件目录放到 `plugins/<id>/`，`manifest.json` 的 `id` 与目录名一致；
+1. 将插件目录放到 `<exeDir>/plugins/<id>/`（程序目录下的 `plugins`，与市场安装同一个位置），`manifest.json` 的 `id` 与目录名一致；
 2. 启动 `npm run tauri dev`，宿主会扫描并加载；修改 `entry` 内容后重新打开卡片即可看到变化（主题/清单改动需要重启宿主）；
 3. 宿主会把校验错误写入控制台与设置窗的插件列表，先修清单再排查渲染；
 4. 新增卡片在桌面态与抽屉态都要自测一遍。

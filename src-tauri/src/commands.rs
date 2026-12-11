@@ -2852,10 +2852,8 @@ pub fn reload_plugins_state(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<Vec<LoadedPlugin>, String> {
-    let scanned = scan_plugin_dirs(&[
-        state.paths.plugins_dir.clone(),
-        state.paths.user_plugins_dir.clone(),
-    ]);
+    // 顺序：内置 → 旧数据目录 → 程序目录；后面的覆盖前面的，所以用户装的优先
+    let scanned = scan_plugin_dirs(&state.paths.plugin_scan_dirs());
     let mut guard = state
         .plugins
         .lock()
@@ -5272,7 +5270,7 @@ pub async fn install_plugin(
     use crate::plugins::market::{self, MarketError};
 
     let cache_dir = state.paths.cache_dir.clone();
-    let user_dir = state.paths.user_plugins_dir.clone();
+    let install_dir = state.paths.plugin_install_dir();
 
     // 1) 拿索引（缓存优先）：不跟随 dist-tags，只用索引里钉死的版本
     let payload = {
@@ -5356,9 +5354,10 @@ pub async fn install_plugin(
     // 3) 下载 + 落地（阻塞任务）
     let progress_app = app.clone();
     let progress_name = name.clone();
+    let install_target = install_dir.clone();
     let install_result = tauri::async_runtime::spawn_blocking(move || {
         installer::install(
-            &user_dir,
+            &install_target,
             &cache_dir,
             &plugin,
             &chosen,
@@ -5420,7 +5419,7 @@ pub async fn install_plugin(
         conflicts = installer::find_type_id_conflicts(&new_plugin.manifest, &others);
     }
     if !conflicts.is_empty() {
-        let target = state.paths.user_plugins_dir.join(&outcome.plugin_id);
+        let target = install_dir.join(&outcome.plugin_id);
         let _ = fs::remove_dir_all(&target);
         let _ = reload_plugins_state(&app, &state);
         let detail = conflicts
@@ -5495,6 +5494,48 @@ pub struct UninstallOutcome {
     pub path: Option<String>,
 }
 
+/// 旧插件目录迁移结果
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMigrationReport {
+    pub moved: Vec<String>,
+    pub skipped: Vec<String>,
+    pub target_dir: String,
+}
+
+/// 把旧数据目录（%APPDATA%\deck-pane\plugins）里的插件搬到程序目录的 plugins。
+///
+/// 为什么需要：1.0.0 及以前市场装到数据目录，改成程序目录后老用户会"看不到插件"。
+/// 幂等：目标已存在就跳过（不覆盖用户后来装的版本），源目录为空时直接返回。
+#[tauri::command]
+pub fn migrate_legacy_plugins(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PluginMigrationReport, String> {
+    let source = state.paths.legacy_plugins_dir.clone();
+    let target_root = state.paths.plugins_dir.clone();
+
+    if !source.exists() {
+        return Ok(PluginMigrationReport {
+            moved: Vec::new(),
+            skipped: Vec::new(),
+            target_dir: target_root.to_string_lossy().to_string(),
+        });
+    }
+    if !crate::storage::paths::DataPaths::dir_is_writable(&target_root) {
+        return Err("程序目录不可写，插件仍保留在数据目录（功能不受影响）".to_string());
+    }
+
+    let outcome = crate::plugins::migration::migrate_plugin_dirs(&source, &target_root)?;
+
+    let _ = reload_plugins_state(&app, &state);
+    let _ = app.emit("plugin:plugins-changed", ());
+    Ok(PluginMigrationReport {
+        moved: outcome.moved,
+        skipped: outcome.skipped,
+        target_dir: target_root.to_string_lossy().to_string(),
+    })
+}
 /// 卸载插件：只删用户目录下的插件目录，不动卡片数据
 #[tauri::command]
 pub fn uninstall_plugin(
@@ -5506,26 +5547,33 @@ pub fn uninstall_plugin(
 
     crate::plugins::market::validate_plugin_id(&plugin_id)?;
 
-    let target = state.paths.user_plugins_dir.join(&plugin_id);
-    let builtin_target = state.paths.plugins_dir.join(&plugin_id);
+    let bundled_target = state.paths.bundled_plugins_dir.join(&plugin_id);
+    let program_target = state.paths.plugins_dir.join(&plugin_id);
+    let legacy_target = state.paths.legacy_plugins_dir.join(&plugin_id);
 
-    if !target.exists() {
-        // 没在用户目录：可能随程序分发（含旧版本残留），也可能就是内置核心插件
-        let (kind, path) = if builtin_target.exists() {
-            (
-                "bundled",
-                Some(builtin_target.to_string_lossy().to_string()),
-            )
-        } else {
-            ("core", None)
-        };
+    if bundled_target.exists() {
+        // 随应用分发：安装包会重新铺，删了只能重装应用恢复
         return Ok(UninstallOutcome {
             removed: false,
-            kind: kind.to_string(),
+            kind: "bundled".to_string(),
             plugin_id,
-            path,
+            path: Some(bundled_target.to_string_lossy().to_string()),
         });
     }
+
+    // 用户装的可能在新位置（程序目录）或旧位置（数据目录），两处都认
+    let target = if program_target.exists() {
+        program_target
+    } else if legacy_target.exists() {
+        legacy_target
+    } else {
+        return Ok(UninstallOutcome {
+            removed: false,
+            kind: "core".to_string(),
+            plugin_id,
+            path: None,
+        });
+    };
 
     fs::remove_dir_all(&target).map_err(|err| {
         MarketError::new_public("E_IO", "删除插件目录失败", Some(err.to_string()))

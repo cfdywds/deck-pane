@@ -38,7 +38,7 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../plugins/": "plugins/",
+      "../plugins/": "bundled/",
       "icons/icon.ico": "icons/app-v2.ico"
     },
     "windows": {

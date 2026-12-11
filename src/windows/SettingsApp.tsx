@@ -17,7 +17,7 @@ import { listenSettingsUpdated } from "../shared/ipc";
 import { loadCards } from "../shared/ipc";
 import { loadLayoutHistory } from "../shared/ipc";
 import { loadSettings } from "../shared/ipc";
-import { reloadPlugins } from "../shared/ipc";
+import { migrateLegacyPlugins, reloadPlugins } from "../shared/ipc";
 import { uninstallPlugin } from "../shared/ipc";
 import { checkPluginUpdates } from "../shared/ipc";
 import { type PluginUpdateInfo } from "../shared/ipc";
@@ -562,6 +562,33 @@ export function SettingsApp({
       setReloadingPlugins(false);
     }
   };
+  const [migratingPlugins, setMigratingPlugins] = useState(false);
+  const handleMigrateLegacyPlugins = async () => {
+    setMigratingPlugins(true);
+    try {
+      const report = await migrateLegacyPlugins();
+      if (report.moved.length === 0 && report.skipped.length === 0) {
+        setStatusNotice("没有需要迁移的旧插件（已是最新目录结构）");
+      } else if (report.moved.length === 0) {
+        setStatusNotice(
+          `跳过 ${report.skipped.length} 个（目标目录已有同名插件）：${report.skipped.join("、")}`,
+        );
+      } else {
+        const skippedNote =
+          report.skipped.length > 0 ? `，跳过 ${report.skipped.join("、")}` : "";
+        setStatusNotice(
+          `已迁移 ${report.moved.length} 个插件到 ${report.targetDir}${skippedNote}`,
+        );
+      }
+      const reloaded = await reloadPlugins();
+      setPlugins(reloaded);
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : "迁移旧插件失败");
+    } finally {
+      setMigratingPlugins(false);
+    }
+  };
+
 
   const handleRestoreDesktopIcons = async () => {
     try {
@@ -1573,14 +1600,30 @@ export function SettingsApp({
                   插件运行在 sandbox 隔离环境中，仅可访问已声明并启用的能力权限
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={reloadingPlugins}
-                onClick={() => void handleReloadPlugins()}
-                className="px-3.5 py-1.5 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] disabled:opacity-60"
-              >
-                {reloadingPlugins ? "重载中..." : "热重载插件"}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="plugins-migrate-legacy"
+                  disabled={migratingPlugins}
+                  onClick={() => void handleMigrateLegacyPlugins()}
+                  title="把旧版本装到数据目录的插件搬到程序目录，三种安装方式从此只有一个位置"
+                  className="px-3 py-1.5 rounded-xl border text-[11px] disabled:opacity-60"
+                  style={{
+                    borderColor: "var(--td-card-border)",
+                    color: "var(--td-text-secondary)",
+                  }}
+                >
+                  {migratingPlugins ? "迁移中..." : "迁移旧插件"}
+                </button>
+                <button
+                  type="button"
+                  disabled={reloadingPlugins}
+                  onClick={() => void handleReloadPlugins()}
+                  className="px-3.5 py-1.5 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] disabled:opacity-60"
+                >
+                  {reloadingPlugins ? "重载中..." : "热重载插件"}
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5">

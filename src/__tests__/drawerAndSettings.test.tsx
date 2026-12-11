@@ -23,6 +23,7 @@ const ipcMocks = vi.hoisted(() => ({
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
   listPlugins: vi.fn(),
+  migrateLegacyPlugins: vi.fn(),
   reloadPlugins: vi.fn(),
   uninstallPlugin: vi.fn(
     async (): Promise<{
@@ -90,6 +91,7 @@ vi.mock("../shared/ipc", () => ({
   loadSettings: ipcMocks.loadSettings,
   saveSettings: ipcMocks.saveSettings,
   listPlugins: ipcMocks.listPlugins,
+  migrateLegacyPlugins: ipcMocks.migrateLegacyPlugins,
   reloadPlugins: ipcMocks.reloadPlugins,
   uninstallPlugin: ipcMocks.uninstallPlugin,
   checkPluginUpdates: ipcMocks.checkPluginUpdates,
@@ -612,6 +614,35 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(screen.getByText(/已卸载插件/)).toBeInTheDocument();
   });
 
+  it("点「迁移旧插件」会把数据目录里的插件搬到程序目录并提示结果", async () => {
+    ipcMocks.migrateLegacyPlugins.mockResolvedValueOnce({
+      moved: ["builtin.commands", "custom.pixel-buddy"],
+      skipped: [],
+      targetDir: "D:\\soft\\Deck Pane\\plugins",
+    });
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByTestId("plugins-migrate-legacy"));
+    await waitFor(() => expect(ipcMocks.migrateLegacyPlugins).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByText(/已迁移 2 个插件到 D:\\soft\\Deck Pane\\plugins/)).toBeInTheDocument(),
+    );
+    expect(ipcMocks.reloadPlugins).toHaveBeenCalled();
+  });
+
+  it("没有旧插件可迁移时给出明确提示，而不是静默", async () => {
+    ipcMocks.migrateLegacyPlugins.mockResolvedValueOnce({
+      moved: [],
+      skipped: [],
+      targetDir: "D:\\soft\\Deck Pane\\plugins",
+    });
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByTestId("plugins-migrate-legacy"));
+    await waitFor(() =>
+      expect(screen.getByText(/没有需要迁移的旧插件/)).toBeInTheDocument(),
+    );
+  });
   it("随应用分发的插件给出「删不掉、可手动清理」的提示，不再谎称内置", async () => {
     ipcMocks.uninstallPlugin.mockResolvedValueOnce({
       removed: false,

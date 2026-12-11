@@ -95,10 +95,13 @@ pub struct DataPaths {
     pub notes_dir: PathBuf,
     pub vault_file: PathBuf,
     pub db_file: PathBuf,
-    /// 内置插件目录（随应用安装，只读；覆盖安装会被重写）
+    /// 随应用分发的内置插件目录（安装包每次覆盖，宿主管线不往里写东西）
+    pub bundled_plugins_dir: PathBuf,
+    /// 三种安装方式的统一落点：程序安装目录下的 plugins。
+    /// 市场安装、手动解压、npm 拷包都落在这里；不可写时由 [`Self::plugin_install_dir`] 回落。
     pub plugins_dir: PathBuf,
-    /// 用户插件目录（数据根下，可写；市场安装、更新的插件落在这里）
-    pub user_plugins_dir: PathBuf,
+    /// 旧位置（1.0.0 及以前市场装到数据根下）：只读扫描 + 一次性迁移来源
+    pub legacy_plugins_dir: PathBuf,
     pub cache_dir: PathBuf,
 }
 
@@ -125,8 +128,9 @@ impl DataPaths {
             notes_dir: root.join("notes"),
             vault_file: root.join("vault").join("secrets.enc"),
             db_file,
+            bundled_plugins_dir: exe_dir.join("bundled"),
             plugins_dir: exe_dir.join("plugins"),
-            user_plugins_dir: root.join("plugins"),
+            legacy_plugins_dir: root.join("plugins"),
             cache_dir: root.join("cache"),
             config_dir,
             root,
@@ -142,7 +146,7 @@ impl DataPaths {
             &self.snapshots_dir,
             &self.notes_dir,
             vault_parent,
-            &self.user_plugins_dir,
+            &self.legacy_plugins_dir,
             &self.cache_dir,
         ];
 
@@ -150,7 +154,48 @@ impl DataPaths {
             fs::create_dir_all(dir)?;
         }
 
+        // 程序目录下的插件目录：装在只读位置（如 Program Files）时创建会失败，
+        // 这时不能整机启动失败，回落到旧数据目录由 plugin_install_dir 负责。
+        let _ = fs::create_dir_all(&self.plugins_dir);
+
         Ok(())
+    }
+
+    /// 目录是否可写（不存在则尝试创建）。用于判断插件能否装进程序目录。
+    pub fn dir_is_writable(dir: &Path) -> bool {
+        if fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let probe = dir.join(format!(".td-write-probe-{}", std::process::id()));
+        match fs::write(&probe, b"1") {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 插件安装目标目录：优先程序目录 plugins（三种方式统一位置），
+    /// 不可写时回落到数据目录下的旧位置，保证功能不因权限失效。
+    pub fn plugin_install_dir(&self) -> PathBuf {
+        if Self::dir_is_writable(&self.plugins_dir) {
+            self.plugins_dir.clone()
+        } else {
+            self.legacy_plugins_dir.clone()
+        }
+    }
+
+    /// 扫描顺序：内置 → 旧数据目录 → 程序目录（后者覆盖前者，保证用户装的优先）
+    pub fn plugin_scan_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            self.bundled_plugins_dir.clone(),
+            self.legacy_plugins_dir.clone(),
+        ];
+        if self.plugins_dir != self.legacy_plugins_dir {
+            dirs.push(self.plugins_dir.clone());
+        }
+        dirs
     }
 }
 
@@ -193,15 +238,16 @@ mod tests {
             custom_root.join("vault").join("secrets.enc")
         );
         assert_eq!(resolved.db_file, custom_root.join(DB_FILE_NAME));
+        assert_eq!(resolved.bundled_plugins_dir, exe_dir.join("bundled"));
         assert_eq!(resolved.plugins_dir, exe_dir.join("plugins"));
-        assert_eq!(resolved.user_plugins_dir, custom_root.join("plugins"));
+        assert_eq!(resolved.legacy_plugins_dir, custom_root.join("plugins"));
         assert_eq!(resolved.cache_dir, custom_root.join("cache"));
 
         resolved.ensure_dirs().unwrap();
         assert!(resolved.snapshots_dir.exists());
         assert!(resolved.notes_dir.exists());
         assert!(resolved.vault_file.parent().unwrap().exists());
-        assert!(resolved.user_plugins_dir.exists());
+        assert!(resolved.legacy_plugins_dir.exists());
         assert!(resolved.cache_dir.exists());
 
         fs::remove_dir_all(&root).ok();
@@ -217,6 +263,7 @@ mod tests {
         let resolved = DataPaths::resolve(None, &exe_dir);
         assert_eq!(resolved.root, portable_dir);
         assert_eq!(resolved.config_dir, portable_dir.join("config"));
+        assert_eq!(resolved.bundled_plugins_dir, exe_dir.join("bundled"));
         assert_eq!(resolved.plugins_dir, exe_dir.join("plugins"));
 
         fs::remove_dir_all(&root).ok();
@@ -257,5 +304,36 @@ mod tests {
         assert_eq!(fallback.root, portable_dir);
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn install_dir_prefers_program_dir_and_scan_order_puts_it_last() {
+        let root = temp_dir("install_order");
+        let exe_dir = root.join("app");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let resolved = DataPaths::resolve(Some(&root.join("data")), &exe_dir);
+
+        // 可写时装到程序目录
+        assert_eq!(resolved.plugin_install_dir(), exe_dir.join("plugins"));
+
+        let scan = resolved.plugin_scan_dirs();
+        assert_eq!(scan.first(), Some(&exe_dir.join("bundled")));
+        assert_eq!(scan.last(), Some(&exe_dir.join("plugins")));
+    }
+
+    #[test]
+    fn install_dir_falls_back_when_program_dir_unwritable() {
+        let root = temp_dir("install_fallback");
+        // 用一个"父级是文件"的路径，制造必然不可写的目录
+        let blocker = root.join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        let exe_dir = blocker.join("app");
+        let resolved = DataPaths::resolve(Some(&root.join("data")), &exe_dir);
+
+        // 程序目录建不出来 → 回落到数据目录的插件位置，功能不能因权限失效
+        assert_eq!(
+            resolved.plugin_install_dir(),
+            root.join("data").join("plugins")
+        );
     }
 }

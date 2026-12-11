@@ -1632,6 +1632,24 @@ export function uninstallPlugin(pluginId: string): Promise<UninstallOutcome> {
   }));
 }
 
+/** 旧插件目录迁移结果：moved=搬成功，skipped=目标已存在或失败 */
+export interface PluginMigrationReport {
+  moved: string[];
+  skipped: string[];
+  targetDir: string;
+}
+
+/**
+ * 把旧数据目录（%APPDATA%\deck-pane\plugins）里的插件搬到程序目录的 plugins。
+ * 幂等：目标已存在则跳过。
+ */
+export function migrateLegacyPlugins(): Promise<PluginMigrationReport> {
+  return safeInvoke<PluginMigrationReport>("migrate_legacy_plugins", undefined, () => ({
+    moved: [],
+    skipped: [],
+    targetDir: "",
+  }));
+}
 export function checkPluginUpdates(): Promise<PluginUpdateInfo[]> {
   return safeInvoke("check_plugin_updates", undefined, () => []);
 }

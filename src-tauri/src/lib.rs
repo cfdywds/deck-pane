@@ -476,8 +476,7 @@ pub fn run() {
             let clipboard = ClipboardDb::open(&paths.db_file)?;
             let mail_db = MailDb::open(&paths.db_file)?;
             let vault_session = VaultSession::open(&paths.vault_file, None);
-            let loaded_plugins =
-                scan_plugin_dirs(&[paths.plugins_dir.clone(), paths.user_plugins_dir.clone()]);
+            let loaded_plugins = scan_plugin_dirs(&paths.plugin_scan_dirs());
             let hit_tracker = HitRegionTracker::default();
 
             // 打开提醒存储；调度器每 30 秒查表，不再依赖内存计划表
@@ -662,6 +661,7 @@ pub fn run() {
             commands::install_plugin,
             commands::cancel_plugin_install,
             commands::uninstall_plugin,
+            commands::migrate_legacy_plugins,
             commands::check_plugin_updates,
             commands::save_note,
             commands::read_note,

@@ -557,4 +557,35 @@ mod tests {
 
         fs::remove_dir_all(&root).ok();
     }
+
+    #[test]
+    fn program_dir_overrides_legacy_and_bundled() {
+        // 三个目录同 id：程序目录 > 旧数据目录 > 内置
+        let root = create_temp_dir("three_dirs");
+        let bundled = root.join("bundled");
+        let legacy = root.join("legacy");
+        let program = root.join("program");
+        for (base, title) in [
+            (&bundled, "内置版"),
+            (&legacy, "旧数据目录版"),
+            (&program, "程序目录版"),
+        ] {
+            let dir = base.join("builtin.commands");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("manifest.json"),
+                format!(
+                    r#"{{"apiVersion":"1.0","id":"builtin.commands","name":"{title}","version":"1.0.0","permissions":[],"contributes":{{}}}}"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let loaded = scan_plugin_dirs(&[bundled, legacy, program]);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].manifest.name, "程序目录版");
+        assert_eq!(loaded[0].source, "user");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

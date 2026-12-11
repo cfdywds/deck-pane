@@ -20,7 +20,7 @@ if hasattr(sys.stderr, "reconfigure"):
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 RELEASE_DIR = ROOT_DIR / "src-tauri" / "target" / "release"
 NSIS_DIR = RELEASE_DIR / "bundle" / "nsis"
-PLUGINS_DIR = RELEASE_DIR / "plugins"
+PLUGINS_DIR = RELEASE_DIR / "bundled"
 PLUGINS_SRC_DIR = ROOT_DIR / "plugins"
 APP_ICON_SRC = ROOT_DIR / "src-tauri" / "icons" / "icon.ico"
 MIN_ARTIFACT_BYTES = 1_000_000
@@ -69,7 +69,7 @@ def copy_plugins_tree(dest_plugins: pathlib.Path) -> list[str]:
         )
         manifest = target_dir / "manifest.json"
         if manifest.exists():
-            plugin_manifests.append(f"plugins/{entry.name}/manifest.json")
+            plugin_manifests.append(f"bundled/{entry.name}/manifest.json")
     return plugin_manifests
 
 
@@ -94,15 +94,17 @@ def build_portable_zip(tag: str, zip_path: pathlib.Path) -> list[str]:
             raise FileNotFoundError(f"未找到应用图标文件: {icon_source}")
         shutil.copy2(icon_source, icons_dir / "app-v2.ico")
 
-        plugin_manifests = copy_plugins_tree(staging / "plugins")
+        plugin_manifests = copy_plugins_tree(staging / "bundled")
 
         readme_text = (
             f"Deck Pane {tag} (Windows x64 便携版)\n"
             "=====================================\n"
             "1. 直接双击 deck-pane.exe 即可运行（不写系统安装目录）。\n"
-            "2. 如需完全便携存储，请在本目录手动新建 data 文件夹（./data/），"
-            "配置、随笔与加密保险箱会自动落入该目录；否则默认存入 %APPDATA%\\tool-dock 或 deck-pane 数据目录。\n"
-            "3. 系统托盘图标支持随时退出程序、开关双态抽屉或还原桌面图标。\n"
+            "2. 随应用分发的内置插件在 bundled\\ 目录；"
+            "自己装的插件放 plugins\\ 目录（市场 / npm / 手动三种方式都落在这里）。\n"
+            "3. 如需完全便携存储，请在本目录手动新建 data 文件夹（./data/），"
+            "配置、随笔与加密保险箱会自动落入该目录；否则默认存入 %APPDATA%\\deck-pane。\n"
+            "4. 系统托盘图标支持随时退出程序、开关双态抽屉或还原桌面图标。\n"
         )
         (staging / "PORTABLE-README.txt").write_text(
             readme_text, encoding="utf-8"
