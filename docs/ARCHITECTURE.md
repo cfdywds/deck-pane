@@ -41,7 +41,7 @@
 ```text
 deck-pane/
 ├── index.html / drawer.html / settings.html   # 三窗体 HTML 入口
-├── plugins/                                   # 内置主题与官方插件清单/资产
+├── bundled-plugins/                           # 随应用分发的内置插件源（构建时映射成安装目录的 bundled/）
 │   ├── builtin.themes/                        # 内置主题 tokens (light-frosted / soft-mica / adaptive-clear)
 │   └── builtin.{desktop-organizer,todo,clipboard,commands,monitor-pomodoro}/
 ├── docs/
@@ -163,7 +163,7 @@ flowchart LR
 ## 6. 开发新卡片的标准步骤与验证门禁
 
 ### 新增一种扩展卡片的标准改动路径
-1. **声明清单与类型**：新扩展卡片一律以插件形式在 `plugins/builtin.<name>/manifest.json` 声明 `contributes.cardTypes`（明确 `unique` 与 `rendering: "sandbox" | "native"`，不再扩展 `CardKind`）。
+1. **声明清单与类型**：新扩展卡片一律以插件形式在 `bundled-plugins/<id>/manifest.json`（随应用分发）或用户插件目录的 `plugins/<id>/manifest.json` 中声明 `contributes.cardTypes`（明确 `unique` 与 `rendering: "sandbox" | "native"`，不再扩展 `CardKind`）。
 2. **后端支撑（按需）**：在 `src-tauri/src/storage/`（或业务子模块）建立持久化与单元测试，在 `src-tauri/src/commands.rs` 新增命令并于 `src-tauri/src/lib.rs` 的 `invoke_handler!` 注册（涉及独立存储时广播 `state:<domain>-updated` 且受隐私锁保护的命令须调用 `ensure_mail_unlocked` 类门禁）。
 3. **卡片组件 / 沙箱页面**：沙箱插件走 `PluginCardHost.tsx` + RPC Bridge；官方原生渲染卡片在 `src/components/` 新建 `<Name>Card.tsx` 并用 `<CardShell>` 包裹（含 `collapsed`、`variant="desktop" | "drawer"` 与弹窗 `data-hit-region="modal"` 适配），然后在 `src/components/CardContent.tsx` 分发对应 `pluginTypeId`。
 4. **测试补齐**：在 `src/__tests__/` 增加组件测试（模拟桌面/抽屉状态、隐私锁与跨窗口事件广播）并在 Rust 侧补单测。

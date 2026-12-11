@@ -37,7 +37,7 @@
 
 ## 内置卡片与扩展插件
 
-核心卡片直接内置宿主，其余扩展能力全部以 `plugins/<id>/manifest.json` 声明式接入（共 7 个官方内置插件包）：
+核心卡片直接内置宿主，其余扩展能力全部以 `<id>/manifest.json` 声明式接入：其中 **4 个核心插件随应用分发**（源码在 `bundled-plugins/`，安装后落在 `<安装目录>\bundled\`），剪贴板、快捷命令台、系统监控番茄钟这 3 个从插件市场安装：
 
 | 分组 | 卡片 / 插件 | 实例约束 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -54,6 +54,16 @@
 | 官方主题 | 主题资产包 (`builtin.themes`) | 主题扩展 | 提供 3 套官方磨砂 / 玻璃 / 云母设计令牌主题 |
 
 > 「唯一」卡片在画廊创建过一次后置灰并标记「已添加」，同时有后端/工作区双重防重复守卫（已隐藏卡片同样计入）。
+
+### 插件怎么装
+
+| 方式 | 操作 | 落点 |
+| :--- | :--- | :--- |
+| 插件市场（推荐） | 设置 → 插件管理 → 发现 → 安装 | `<安装目录>\plugins\<插件id>\` |
+| npm | `npm install @deckpane/xxx` 后把包目录拷过去 | 同上 |
+| 手动 | 下载 Release 的 `.tgz`，解压后整个目录拷过去，再点「热重载插件」 | 同上 |
+
+三种方式装出来的是同一份插件，**只维护 `<安装目录>\plugins\` 一个位置**；随应用分发的内置插件在 `<安装目录>\bundled\`，升级时只覆盖后者，用户插件不受影响。1.0.0 及以前装在 `%APPDATA%\deck-pane\plugins\` 的插件，升级后首次启动会自动迁移过来（程序目录不可写时保留原处）。
 
 ---
 
@@ -129,7 +139,7 @@ cargo test --manifest-path src-tauri/Cargo.toml                        # Rust �
 ```text
 deck-pane/
 ├── index.html / drawer.html / settings.html   # 桌面、边缘抽屉、设置中心三窗体入口
-├── plugins/                                   # 官方内置 7 个卡片与主题插件
+├── bundled-plugins/                           # 随应用分发的 4 个内置插件源（构建时映射成安装目录的 bundled/）
 ├── src/
 │   ├── windows/       # DesktopApp / DrawerApp / SettingsApp
 │   ├── components/    # CardShell、LayoutHistoryPanel、FloatingOrb 及各类卡片

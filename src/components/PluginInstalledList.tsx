@@ -36,7 +36,11 @@ export function PluginInstalledList({
           color: "var(--td-text-muted)",
         }}
       >
-        暂未扫描到本地插件，可将插件放入 plugins/ 后点击“热重载插件”
+        还没有安装用户插件：点上方「发现」从市场安装，或把插件目录放到{" "}
+        <code className="text-[var(--td-text-secondary)]">
+          &lt;安装目录&gt;\plugins
+        </code>
+        {" "}后点「热重载插件」
       </div>
     );
   }
