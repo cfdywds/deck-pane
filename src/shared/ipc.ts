@@ -1636,6 +1636,8 @@ export function uninstallPlugin(pluginId: string): Promise<UninstallOutcome> {
 export interface PluginMigrationReport {
   moved: string[];
   skipped: string[];
+  /** 顺带清掉的旧内置插件残留（移到 plugin-backups，可手工恢复） */
+  pruned: string[];
   targetDir: string;
 }
 
@@ -1647,6 +1649,7 @@ export function migrateLegacyPlugins(): Promise<PluginMigrationReport> {
   return safeInvoke<PluginMigrationReport>("migrate_legacy_plugins", undefined, () => ({
     moved: [],
     skipped: [],
+    pruned: [],
     targetDir: "",
   }));
 }

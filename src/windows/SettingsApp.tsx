@@ -544,7 +544,7 @@ export function SettingsApp({
         setStatusNotice(`${name} 是内置核心插件，无法卸载，只能禁用`);
       }
       const reloaded = await reloadPlugins();
-      setPlugins(reloaded);
+      setPlugins(Array.isArray(reloaded) ? reloaded : plugins);
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : "卸载插件失败");
     }
@@ -554,8 +554,9 @@ export function SettingsApp({
     setReloadingPlugins(true);
     try {
       const reloaded = await reloadPlugins();
-      setPlugins(reloaded);
-      setStatusNotice(`插件热重载完成，共加载 ${reloaded.length} 个插件`);
+      const nextPlugins = Array.isArray(reloaded) ? reloaded : plugins;
+      setPlugins(nextPlugins);
+      setStatusNotice(`插件热重载完成，共加载 ${nextPlugins.length} 个插件`);
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : "热重载插件失败");
     } finally {
@@ -567,8 +568,15 @@ export function SettingsApp({
     setMigratingPlugins(true);
     try {
       const report = await migrateLegacyPlugins();
+      const pruned = Array.isArray(report.pruned) ? report.pruned : [];
+      const prunedNote =
+        pruned.length > 0 ? `；顺带清理了 ${pruned.length} 个旧内置残留` : "";
       if (report.moved.length === 0 && report.skipped.length === 0) {
-        setStatusNotice("没有需要迁移的旧插件（已是最新目录结构）");
+        setStatusNotice(
+          prunedNote
+            ? `没有需要迁移的旧插件${prunedNote}（已移到 plugin-backups，可手工恢复）`
+            : "没有需要迁移的旧插件（已是最新目录结构）",
+        );
       } else if (report.moved.length === 0) {
         setStatusNotice(
           `跳过 ${report.skipped.length} 个（目标目录已有同名插件）：${report.skipped.join("、")}`,
@@ -577,11 +585,11 @@ export function SettingsApp({
         const skippedNote =
           report.skipped.length > 0 ? `，跳过 ${report.skipped.join("、")}` : "";
         setStatusNotice(
-          `已迁移 ${report.moved.length} 个插件到 ${report.targetDir}${skippedNote}`,
+          `已迁移 ${report.moved.length} 个插件到 ${report.targetDir}${skippedNote}${prunedNote}`,
         );
       }
       const reloaded = await reloadPlugins();
-      setPlugins(reloaded);
+      setPlugins(Array.isArray(reloaded) ? reloaded : plugins);
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : "迁移旧插件失败");
     } finally {

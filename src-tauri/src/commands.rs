@@ -5500,6 +5500,8 @@ pub struct UninstallOutcome {
 pub struct PluginMigrationReport {
     pub moved: Vec<String>,
     pub skipped: Vec<String>,
+    /// 顺带清理掉的旧内置插件残留（移到 plugin-backups，可手工恢复）
+    pub pruned: Vec<String>,
     pub target_dir: String,
 }
 
@@ -5519,6 +5521,7 @@ pub fn migrate_legacy_plugins(
         return Ok(PluginMigrationReport {
             moved: Vec::new(),
             skipped: Vec::new(),
+            pruned: Vec::new(),
             target_dir: target_root.to_string_lossy().to_string(),
         });
     }
@@ -5527,12 +5530,21 @@ pub fn migrate_legacy_plugins(
     }
 
     let outcome = crate::plugins::migration::migrate_plugin_dirs(&source, &target_root)?;
+    // 顺手清一次旧内置插件残留（幂等；版本不同会保留）
+    let pruned = crate::plugins::migration::prune_stale_bundled_copies(
+        &target_root,
+        &state.paths.bundled_plugins_dir,
+        &state.paths.root.join("plugin-backups").join("stale-manual"),
+    )
+    .map(|outcome| outcome.moved)
+    .unwrap_or_default();
 
     let _ = reload_plugins_state(&app, &state);
     let _ = app.emit("plugin:plugins-changed", ());
     Ok(PluginMigrationReport {
         moved: outcome.moved,
         skipped: outcome.skipped,
+        pruned,
         target_dir: target_root.to_string_lossy().to_string(),
     })
 }

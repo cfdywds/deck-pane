@@ -78,6 +78,87 @@ fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 清理结果：moved=已挪走的旧内置副本，kept=版本不同因此保留的
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneOutcome {
+    pub moved: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// 把用户目录里"旧版内置插件的残留副本"挪到备份目录。
+///
+/// 场景：1.0.0 及以前内置插件放在 `<安装目录>\plugins`，改成 `bundled\` 之后
+/// 这些老目录仍留在 `plugins\` 里，会被当成"用户装的"扫出来 —— 设置页出现两份同名插件，
+/// 而且内置那几个还能被卸载（删了只能重装应用恢复）。
+///
+/// 判定规则（保守）：
+/// - 只在 `plugins/<id>` 与 `bundled/<id>` **同 id 且同版本**时挪走；
+/// - 版本不同（用户可能装了更新的市场版本）一概保留，记入 kept 让人自己决定；
+/// - 挪到备份目录而不是直接删，误判也能手工恢复。
+pub fn prune_stale_bundled_copies(
+    user_dir: &Path,
+    bundled_dir: &Path,
+    backup_dir: &Path,
+) -> Result<PruneOutcome, String> {
+    let mut outcome = PruneOutcome::default();
+
+    if !user_dir.exists() || !bundled_dir.exists() {
+        return Ok(outcome);
+    }
+
+    let entries = fs::read_dir(user_dir).map_err(|err| format!("读取插件目录失败: {err}"))?;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let bundled_peer = bundled_dir.join(&name);
+        if !bundled_peer.exists() {
+            continue; // 只有用户目录有：正常情况，别动
+        }
+
+        let user_version = read_manifest_version(&entry.path());
+        let bundled_version = read_manifest_version(&bundled_peer);
+        if user_version.is_none() || user_version != bundled_version {
+            // 版本不同或读不到清单：保守保留
+            outcome.kept.push(name);
+            continue;
+        }
+
+        let dest = backup_dir.join(&name);
+        if dest.exists() {
+            outcome.kept.push(name);
+            continue;
+        }
+        if fs::create_dir_all(backup_dir).is_err() {
+            outcome.kept.push(name);
+            continue;
+        }
+        match fs::rename(entry.path(), &dest) {
+            Ok(_) => outcome.moved.push(name),
+            Err(_) => match copy_dir_all(&entry.path(), &dest)
+                .and_then(|_| fs::remove_dir_all(entry.path()))
+            {
+                Ok(_) => outcome.moved.push(name),
+                Err(_) => outcome.kept.push(name),
+            },
+        }
+    }
+
+    outcome.moved.sort();
+    outcome.kept.sort();
+    Ok(outcome)
+}
+
+/// 读 manifest 里的 version（读不到就返回 None，调用方按"不确定"保守处理）
+fn read_manifest_version(plugin_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(plugin_dir.join("manifest.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +259,76 @@ mod tests {
 
         assert_eq!(first.moved.len(), 1);
         assert!(second.moved.is_empty() && second.skipped.is_empty());
+    }
+
+    fn seed_manifest(root: &Path, id: &str, version: &str) {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            format!("{{\"id\":\"{id}\",\"version\":\"{version}\"}}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prune_moves_same_version_copy_and_keeps_newer() {
+        let root = temp_dir("prune");
+        let user = root.join("plugins");
+        let bundled = root.join("bundled");
+        let backup = root.join("backup");
+
+        // 旧内置残留：同 id 同版本 → 该挪走
+        seed_manifest(&user, "builtin.todo", "1.0.0");
+        seed_manifest(&bundled, "builtin.todo", "1.0.0");
+        // 用户从市场装了更新版本：版本更高 → 保留
+        seed_manifest(&user, "builtin.themes", "1.2.0");
+        seed_manifest(&bundled, "builtin.themes", "1.0.0");
+        // 纯用户插件：内置没有 → 不碰
+        seed_manifest(&user, "custom.pixel-buddy", "1.0.0");
+
+        let outcome = prune_stale_bundled_copies(&user, &bundled, &backup).unwrap();
+
+        assert_eq!(outcome.moved, vec!["builtin.todo".to_string()]);
+        assert_eq!(outcome.kept, vec!["builtin.themes".to_string()]);
+        // 挪到备份而不是删掉
+        assert!(backup.join("builtin.todo").join("manifest.json").exists());
+        assert!(!user.join("builtin.todo").exists());
+        // 保留的与纯用户插件原样不动
+        assert!(user.join("builtin.themes").exists());
+        assert!(user.join("custom.pixel-buddy").exists());
+    }
+
+    #[test]
+    fn prune_is_noop_when_bundled_or_user_dir_missing() {
+        let root = temp_dir("prune_noop");
+        let user = root.join("plugins");
+        fs::create_dir_all(&user).unwrap();
+        seed_manifest(&user, "builtin.todo", "1.0.0");
+
+        let outcome =
+            prune_stale_bundled_copies(&user, &root.join("nope"), &root.join("bak")).unwrap();
+
+        assert!(outcome.moved.is_empty() && outcome.kept.is_empty());
+        assert!(user.join("builtin.todo").exists());
+    }
+
+    #[test]
+    fn prune_keeps_plugin_with_unreadable_manifest() {
+        let root = temp_dir("prune_bad_manifest");
+        let user = root.join("plugins");
+        let bundled = root.join("bundled");
+        fs::create_dir_all(user.join("builtin.mail")).unwrap();
+        fs::write(
+            user.join("builtin.mail").join("manifest.json"),
+            "{ not json",
+        )
+        .unwrap();
+        seed_manifest(&bundled, "builtin.mail", "1.0.0");
+
+        let outcome = prune_stale_bundled_copies(&user, &bundled, &root.join("bak")).unwrap();
+
+        assert!(outcome.moved.is_empty());
+        assert_eq!(outcome.kept, vec!["builtin.mail".to_string()]);
     }
 }

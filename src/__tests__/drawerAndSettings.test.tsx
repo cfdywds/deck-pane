@@ -618,6 +618,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     ipcMocks.migrateLegacyPlugins.mockResolvedValueOnce({
       moved: ["builtin.commands", "custom.pixel-buddy"],
       skipped: [],
+      pruned: ["builtin.todo"],
       targetDir: "D:\\soft\\Deck Pane\\plugins",
     });
     render(<SettingsApp />);
@@ -625,8 +626,10 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     fireEvent.click(screen.getByTestId("plugins-migrate-legacy"));
     await waitFor(() => expect(ipcMocks.migrateLegacyPlugins).toHaveBeenCalled());
     await waitFor(() =>
-      expect(screen.getByText(/已迁移 2 个插件到 D:\\soft\\Deck Pane\\plugins/)).toBeInTheDocument(),
+      expect(screen.getByText(/已迁移 2 个插件到/)).toBeInTheDocument(),
     );
+    // 旧内置残留的清理结果要一并告知（否则用户以为没动作）
+    expect(screen.getByText(/顺带清理了 1 个旧内置残留/)).toBeInTheDocument();
     expect(ipcMocks.reloadPlugins).toHaveBeenCalled();
   });
 
@@ -634,6 +637,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     ipcMocks.migrateLegacyPlugins.mockResolvedValueOnce({
       moved: [],
       skipped: [],
+      pruned: [],
       targetDir: "D:\\soft\\Deck Pane\\plugins",
     });
     render(<SettingsApp />);

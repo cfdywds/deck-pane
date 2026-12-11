@@ -89,7 +89,12 @@ impl RuntimeHandles {
     }
 }
 
-/// 解析应用运行期数据目录与引导指针文件路径，并在开发环境下回退工作区 plugins 目录
+/// 备份目录名用的时间戳（本地时间，精确到秒）
+fn timestamp_stamp() -> String {
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+}
+
+/// 解析运行期路径；顺带做一次「旧内置插件残留」清理
 fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -107,6 +112,35 @@ fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     paths
         .ensure_dirs()
         .map_err(|e| format!("初始化本地数据目录失败: {e}"))?;
+
+    // 首启动清理：老版本把内置插件放在 <安装目录>\plugins，
+    // 现在内置在 bundled\，那些同 id 同版本的残留会被当成"用户插件"扫出来。
+    // 挪进 <dataRoot>\plugin-backups\ 而不是删除，误判可手工恢复。
+    if paths.bundled_plugins_dir.exists() {
+        let backup = paths
+            .root
+            .join("plugin-backups")
+            .join(format!("stale-{}", timestamp_stamp()));
+        match crate::plugins::migration::prune_stale_bundled_copies(
+            &paths.plugins_dir,
+            &paths.bundled_plugins_dir,
+            &backup,
+        ) {
+            Ok(outcome) if !outcome.moved.is_empty() => eprintln!(
+                "[plugins] 已清理 {} 个旧内置插件残留（备份在 {}）：{}",
+                outcome.moved.len(),
+                backup.display(),
+                outcome.moved.join("、")
+            ),
+            Ok(outcome) if !outcome.kept.is_empty() => eprintln!(
+                "[plugins] 检测到与内置同名但版本不同的插件，已保留：{}",
+                outcome.kept.join("、")
+            ),
+            Ok(_) => {}
+            Err(err) => eprintln!("[plugins] 清理旧内置插件失败: {err}"),
+        }
+    }
+
     Ok((paths, bootstrap_file))
 }
 
