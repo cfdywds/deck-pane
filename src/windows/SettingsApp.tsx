@@ -1,6 +1,8 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
+import { PluginMarketPanel } from "../components/PluginMarketPanel";
+import { PluginInstalledList } from "../components/PluginInstalledList";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
 import { exportBackupJson, openDataDir } from "../shared/ipc";
 import { getAdjacentEdges } from "../shared/ipc";
@@ -16,6 +18,9 @@ import { loadCards } from "../shared/ipc";
 import { loadLayoutHistory } from "../shared/ipc";
 import { loadSettings } from "../shared/ipc";
 import { reloadPlugins } from "../shared/ipc";
+import { uninstallPlugin } from "../shared/ipc";
+import { checkPluginUpdates } from "../shared/ipc";
+import { type PluginUpdateInfo } from "../shared/ipc";
 import { restoreDesktopIconsIfDirty } from "../shared/ipc";
 import { saveCards } from "../shared/ipc";
 import { saveLayoutHistory } from "../shared/ipc";
@@ -226,6 +231,20 @@ export function SettingsApp({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [reminderTestNotice, setReminderTestNotice] = useState<string | null>(null);
   const [reloadingPlugins, setReloadingPlugins] = useState(false);
+  /** 插件管理页的子 Tab：已安装 / 发现 */
+  const [pluginsSubTab, setPluginsSubTab] = useState<"installed" | "discover">(
+    "installed",
+  );
+  /** 可更新的插件（只提醒，不自动装） */
+  const [pluginUpdates, setPluginUpdates] = useState<PluginUpdateInfo[]>([]);
+  /** 已装插件版本表：pluginId → version（供市场页判断"可更新"） */
+  const installedVersionMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const plugin of plugins) {
+      map[plugin.manifest.id] = plugin.manifest.version;
+    }
+    return map;
+  }, [plugins]);
 
   const settingsRef = useRef<DockSettings>(settings);
   settingsRef.current = settings;
@@ -352,6 +371,19 @@ export function SettingsApp({
       alpha: settings.cardOpacity,
     });
   }, [activeTheme, settings.cardOpacity]);
+
+  /** 忽略当前提示的所有更新：记下 插件 id → 版本，重新检查后同版本不再提示 */
+  const handleIgnorePluginUpdates = useCallback(async () => {
+    if (pluginUpdates.length === 0) return;
+    const nextIgnored = { ...settings.ignoredPluginVersions };
+    for (const item of pluginUpdates) {
+      nextIgnored[item.pluginId] = item.latest;
+    }
+    setSettings({ ...settings, ignoredPluginVersions: nextIgnored });
+    await saveSettings({ ...settings, ignoredPluginVersions: nextIgnored });
+    const remaining = await checkPluginUpdates().catch(() => []);
+    setPluginUpdates(remaining);
+  }, [pluginUpdates, settings]);
 
   const updateAndSaveSettings = useCallback(
     async (next: DockSettings, notice?: string) => {
@@ -483,6 +515,41 @@ export function SettingsApp({
     );
   };
 
+  /** 只在"插件管理 → 已安装"页可见时检查一次更新（只提醒，不自动装） */
+  useEffect(() => {
+    if (activeTab !== "plugins" || pluginsSubTab !== "installed") return;
+    let cancelled = false;
+    void checkPluginUpdates()
+      .then((list) => {
+        if (!cancelled) setPluginUpdates(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, pluginsSubTab, plugins]);
+
+  const handleUninstallPlugin = async (pluginId: string, name: string) => {
+    try {
+      const outcome = await uninstallPlugin(pluginId);
+      if (outcome.removed) {
+        setStatusNotice(`已卸载插件：${name}（卡片与数据保留）`);
+      } else if (outcome.kind === "bundled") {
+        // 在程序安装目录里：可能是老版本随包分发残留，安装包升级不会删它
+        setStatusNotice(
+          `${name} 位于应用安装目录（${outcome.path ?? "plugins"}），随程序分发，无法卸载；` +
+            `如需彻底移除，关掉应用后删除该目录再启动`,
+        );
+      } else {
+        setStatusNotice(`${name} 是内置核心插件，无法卸载，只能禁用`);
+      }
+      const reloaded = await reloadPlugins();
+      setPlugins(reloaded);
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : "卸载插件失败");
+    }
+  };
+
   const handleReloadPlugins = async () => {
     setReloadingPlugins(true);
     try {
@@ -568,15 +635,15 @@ export function SettingsApp({
   return (
     <div
       data-window="settings"
-      className="h-screen overflow-hidden bg-slate-50 text-slate-900 flex text-xs select-none"
+      className="h-screen overflow-hidden bg-[var(--td-item-bg)] text-[var(--td-text-primary)] flex text-xs select-none"
     >
-      <aside className="w-52 shrink-0 h-full overflow-y-auto border-r border-slate-200 bg-white p-4 flex flex-col justify-between">
+      <aside className="w-52 shrink-0 h-full overflow-y-auto border-r border-[var(--td-card-border)] bg-[var(--td-card-bg)] p-4 flex flex-col justify-between">
         <div className="space-y-4">
           <div className="px-2">
-            <h1 className="text-sm font-bold tracking-tight text-slate-900">
+            <h1 className="text-sm font-bold tracking-tight text-[var(--td-text-primary)]">
               Deck Pane 工具坞
             </h1>
-            <p className="text-[11px] text-slate-500 mt-0.5">设置与插件中心</p>
+            <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">设置与插件中心</p>
           </div>
 
           <nav className="space-y-1">
@@ -589,8 +656,8 @@ export function SettingsApp({
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full text-left px-3 py-2 rounded-xl font-medium border transition duration-150 ${
                     active
-                      ? "bg-blue-600 border-blue-600 text-white shadow-[0_3px_10px_rgba(37,99,235,0.35)]"
-                      : "bg-gradient-to-r from-blue-500/[0.06] via-white to-white border-slate-200/90 text-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] hover:text-slate-900 hover:border-blue-500/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_4px_12px_rgba(15,23,42,0.08)]"
+                      ? "bg-[var(--td-accent)] border-[var(--td-accent)] text-[var(--td-on-accent)] shadow-[0_3px_10px_rgb(var(--td-accent-rgb)/0.35)]"
+                      : "bg-gradient-to-r from-transparent via-transparent to-transparent border-[var(--td-card-border)] text-[var(--td-text-secondary)] shadow-none hover:text-[var(--td-text-primary)] hover:border-[var(--td-accent)] hover:shadow-none"
                   }`}
                 >
                   {tab.label}
@@ -600,19 +667,19 @@ export function SettingsApp({
           </nav>
         </div>
 
-        <div className="px-2 pt-4 border-t border-slate-100 text-[10px] text-slate-400">
+        <div className="px-2 pt-4 border-t border-[var(--td-card-border)] text-[10px] text-[var(--td-text-muted)]">
           Deck Pane 双模桌面引擎
         </div>
       </aside>
 
       <main className="flex-1 h-full min-h-0 p-6 overflow-y-auto space-y-5">
         {statusNotice && (
-          <div className="rounded-xl px-3.5 py-2 bg-blue-50 border border-blue-200 text-blue-800 flex items-center justify-between">
+          <div className="rounded-xl px-3.5 py-2 bg-[var(--td-item-bg)] border border-[var(--td-card-border)] text-[var(--td-text-primary)] flex items-center justify-between">
             <span>{statusNotice}</span>
             <button
               type="button"
               onClick={() => setStatusNotice(null)}
-              className="text-blue-500 hover:text-blue-700 px-1"
+              className="text-[var(--td-accent)] hover:text-[var(--td-accent)] px-1"
             >
               ×
             </button>
@@ -620,19 +687,19 @@ export function SettingsApp({
         )}
 
         {activeTab === "general" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div>
               <h2 className="text-sm font-semibold">通用与双态控制</h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                 桌面态与边缘抽屉共享同一份卡片配置，互为双态入口
               </p>
             </div>
 
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[var(--td-card-border)]">
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">开机自启</div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">
                     登录 Windows 时自动启动 Deck Pane 常驻托盘
                   </div>
                 </div>
@@ -652,7 +719,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">锁定桌面卡片位置与尺寸</div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">
                     开启后禁止拖拽移动桌面卡片及右下角缩放手柄
                   </div>
                 </div>
@@ -672,7 +739,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">全屏静默免打扰</div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">
                     检测到全屏游戏、演示或视频播放时暂停边缘悬停呼出
                   </div>
                 </div>
@@ -692,7 +759,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">单击打开应用与文件</div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">
                     默认双击打开应用、文件与快捷方式；开启后单击条目即可直接打开
                   </div>
                 </div>
@@ -711,17 +778,17 @@ export function SettingsApp({
               </label>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="pt-3 border-t border-[var(--td-card-border)] space-y-2.5">
               <div>
-                <h3 className="text-xs font-semibold text-slate-800">
+                <h3 className="text-xs font-semibold text-[var(--td-text-primary)]">
                   侧边滑出抽屉显示卡片
                 </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                   桌面整理菜单卡默认仅驻留桌面，可按需开启或隐藏任意卡片在侧边抽屉中的显示
                 </p>
               </div>
               {cards.filter((c) => !c.hidden).length === 0 ? (
-                <div className="text-[11px] text-slate-400 py-2">
+                <div className="text-[11px] text-[var(--td-text-muted)] py-2">
                   暂无可配置卡片
                 </div>
               ) : (
@@ -736,9 +803,9 @@ export function SettingsApp({
                       return (
                         <label
                           key={card.id}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70 cursor-pointer"
                         >
-                          <span className="truncate font-medium text-slate-700">
+                          <span className="truncate font-medium text-[var(--td-text-secondary)]">
                             {card.title}
                           </span>
                           <input
@@ -768,7 +835,7 @@ export function SettingsApp({
               <button
                 type="button"
                 onClick={() => void toggleDrawer()}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 text-white font-medium hover:bg-blue-700 transition"
+                className="px-3.5 py-2 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] transition"
               >
                 立即切换抽屉显隐
               </button>
@@ -778,10 +845,10 @@ export function SettingsApp({
 
         {activeTab === "reminders" && (
           <>
-            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
               <div>
                 <h2 className="text-sm font-semibold">提醒通道</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                   到点提醒走哪条路；卡片自己的设置优先级更高，这里是全局默认
                 </p>
               </div>
@@ -824,25 +891,25 @@ export function SettingsApp({
                       }
                       className={`w-full text-left flex items-start gap-2.5 rounded-xl border px-3 py-2.5 ${
                         active
-                          ? "border-blue-600 bg-blue-600/[0.04]"
-                          : "border-slate-200 hover:border-blue-500/45"
+                          ? "border-[var(--td-accent)] bg-[var(--td-item-bg)]"
+                          : "border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
                       }`}
                     >
                       <span
                         className={`mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border ${
-                          active ? "border-[4px] border-blue-600" : "border-slate-400"
+                          active ? "border-[4px] border-[var(--td-accent)]" : "border-[var(--td-text-muted)]"
                         }`}
                       />
                       <span className="min-w-0">
                         <span className="flex items-center gap-1.5 font-semibold">
                           {option.label}
                           {option.recommended && (
-                            <span className="rounded-full bg-blue-600/10 px-1.5 py-0.5 text-[9px] font-semibold text-blue-600">
+                            <span className="rounded-full bg-[var(--td-item-bg)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--td-accent)]">
                               推荐
                             </span>
                           )}
                         </span>
-                        <span className="mt-0.5 block text-[11px] text-slate-500">
+                        <span className="mt-0.5 block text-[11px] text-[var(--td-text-secondary)]">
                           {option.desc}
                         </span>
                       </span>
@@ -852,11 +919,11 @@ export function SettingsApp({
               </div>
             </section>
 
-            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="text-sm font-semibold">勿扰时段</h2>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
+                  <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                     时段内的提醒只进通知中心；结束后胶囊会带着未读角标回来
                   </p>
                 </div>
@@ -880,15 +947,15 @@ export function SettingsApp({
                   }
                 />
               </div>
-              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
                 <div>
                   <div className="font-medium">时段</div>
-                  <div className="text-[11px] text-slate-500">支持跨零点，例如 22:00 — 07:00</div>
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">支持跨零点，例如 22:00 — 07:00</div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="time"
-                    className="rounded-lg border border-slate-200 px-2 py-1"
+                    className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
                     value={settings.reminders?.quietHours?.start ?? "22:00"}
                     onChange={(e) =>
                       void updateAndSaveSettings({
@@ -904,10 +971,10 @@ export function SettingsApp({
                       })
                     }
                   />
-                  <span className="text-slate-400">—</span>
+                  <span className="text-[var(--td-text-muted)]">—</span>
                   <input
                     type="time"
-                    className="rounded-lg border border-slate-200 px-2 py-1"
+                    className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
                     value={settings.reminders?.quietHours?.end ?? "07:00"}
                     onChange={(e) =>
                       void updateAndSaveSettings({
@@ -927,20 +994,20 @@ export function SettingsApp({
               </div>
             </section>
 
-            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
               <div>
                 <h2 className="text-sm font-semibold">新建提醒的默认值</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                   卡片里没有单独设置时用它；已有提醒不会被改写
                 </p>
               </div>
-              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
                 <div>
                   <div className="font-medium">默认提前量</div>
-                  <div className="text-[11px] text-slate-500">在设定的时间点之前多少分钟提醒</div>
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">在设定的时间点之前多少分钟提醒</div>
                 </div>
                 <select
-                  className="rounded-lg border border-slate-200 px-2 py-1"
+                  className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
                   data-testid="reminder-lead"
                   value={String(settings.reminders?.defaultLeadMinutes ?? 0)}
                   onChange={(e) =>
@@ -961,11 +1028,11 @@ export function SettingsApp({
               </div>
             </section>
 
-            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="text-sm font-semibold">胶囊</h2>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
+                  <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                     屏幕顶部居中的那条提醒，不抢焦点、不占任务栏
                   </p>
                 </div>
@@ -988,7 +1055,7 @@ export function SettingsApp({
                 <label className="mt-3 flex items-center justify-between gap-3">
                   <div>
                     <div className="font-medium">胶囊常驻显示</div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-[var(--td-text-secondary)]">
                       开启后胶囊一直挂在屏幕顶部；没有待提醒时保持折叠态，显示「没有待提醒」
                     </div>
                   </div>
@@ -1008,23 +1075,23 @@ export function SettingsApp({
                     className="td-switch"
                   />
                 </label>
-              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
                 <div>
                   <div className="font-medium">隐藏 5 分钟后自动回收</div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-[var(--td-text-secondary)]">
                     下次到点重新创建；常驻会一直占着屏幕顶部一条，所以不做成开关
                   </div>
                 </div>
-                <span className="rounded-full bg-blue-600/10 px-2 py-0.5 text-[9px] font-semibold text-blue-600">
+                <span className="rounded-full bg-[var(--td-item-bg)] px-2 py-0.5 text-[9px] font-semibold text-[var(--td-accent)]">
                   固定行为
                 </span>
               </div>
             </section>
 
-            <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-3">
+            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
               <div>
                 <h2 className="text-sm font-semibold">验证一下</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                   生成一条 15 秒后的提醒，用来确认从数据到弹出的整条链路是通的
                 </p>
               </div>
@@ -1042,12 +1109,12 @@ export function SettingsApp({
                         ),
                       );
                   }}
-                  className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white"
+                  className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-[var(--td-on-accent)]"
                   style={{ background: "var(--td-accent)" }}
                 >
                   发送测试提醒
                 </button>
-                <span className="text-[11px] text-slate-500">
+                <span className="text-[11px] text-[var(--td-text-secondary)]">
                   {reminderTestNotice ?? "测试提醒不会进入待办，也不会被统计"}
                 </span>
               </div>
@@ -1056,16 +1123,16 @@ export function SettingsApp({
         )}
 
         {activeTab === "edge" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-5">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
             <div>
               <h2 className="text-sm font-semibold">边缘触发条与热区灵敏度</h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                 仅在停靠边中段 30%~70% 挂载 4px 原生感应条，避开屏幕四角与相邻显示器跨屏边
               </p>
             </div>
 
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-col items-center gap-3">
-              <div className="text-[11px] text-slate-500">
+            <div className="rounded-2xl bg-[var(--td-item-bg)] border border-[var(--td-card-border)] p-4 flex flex-col items-center gap-3">
+              <div className="text-[11px] text-[var(--td-text-secondary)]">
                 可视化四向边缘选择（当前停靠：{settings.dockEdge}）
               </div>
               <div className="grid grid-cols-3 grid-rows-3 gap-2 w-72 items-center justify-items-center">
@@ -1082,8 +1149,8 @@ export function SettingsApp({
                     }
                     className={`w-full px-3 py-1.5 rounded-lg border font-medium transition ${
                       settings.dockEdge === edge.id
-                        ? "bg-blue-600 text-white border-blue-600"
-                        : "bg-white border-slate-200 hover:border-blue-400"
+                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
                     }`}
                   >
                     {edge.label}
@@ -1104,8 +1171,8 @@ export function SettingsApp({
                     }
                     className={`w-full px-3 py-2 rounded-lg border font-medium transition ${
                       settings.dockEdge === edge.id
-                        ? "bg-blue-600 text-white border-blue-600"
-                        : "bg-white border-slate-200 hover:border-blue-400"
+                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
                     }`}
                   >
                     {edge.label}
@@ -1113,7 +1180,7 @@ export function SettingsApp({
                   </button>
                 ))}
 
-                <div className="w-full h-16 rounded-xl border-2 border-dashed border-slate-300 bg-white flex items-center justify-center text-[11px] text-slate-400">
+                <div className="w-full h-16 rounded-xl border-2 border-dashed border-[var(--td-card-border)] bg-[var(--td-card-bg)] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
                   主显示器屏幕
                 </div>
 
@@ -1129,8 +1196,8 @@ export function SettingsApp({
                     }
                     className={`w-full px-3 py-2 rounded-lg border font-medium transition ${
                       settings.dockEdge === edge.id
-                        ? "bg-blue-600 text-white border-blue-600"
-                        : "bg-white border-slate-200 hover:border-blue-400"
+                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
                     }`}
                   >
                     {edge.label}
@@ -1151,8 +1218,8 @@ export function SettingsApp({
                     }
                     className={`w-full px-3 py-1.5 rounded-lg border font-medium transition ${
                       settings.dockEdge === edge.id
-                        ? "bg-blue-600 text-white border-blue-600"
-                        : "bg-white border-slate-200 hover:border-blue-400"
+                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
                     }`}
                   >
                     {edge.label}
@@ -1165,7 +1232,7 @@ export function SettingsApp({
 
             <div className="grid grid-cols-2 gap-4">
               <label className="block space-y-1.5">
-                <span className="font-medium text-slate-700">
+                <span className="font-medium text-[var(--td-text-secondary)]">
                   边缘悬停防抖延迟（ms）
                 </span>
                 <input
@@ -1181,13 +1248,13 @@ export function SettingsApp({
                       hoverDebounceMs: value,
                     });
                   }}
-                  className="w-full rounded-xl px-3 py-2 border border-slate-200 bg-slate-50 font-mono"
+                  className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
                 />
               </label>
 
 
               <label className="block space-y-1.5">
-                <span className="font-medium text-slate-700">
+                <span className="font-medium text-[var(--td-text-secondary)]">
                   移出抽屉自动收起延迟（ms）
                 </span>
                 <input
@@ -1203,7 +1270,7 @@ export function SettingsApp({
                       hideDelayMs: value,
                     });
                   }}
-                  className="w-full rounded-xl px-3 py-2 border border-slate-200 bg-slate-50 font-mono"
+                  className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
                 />
               </label>
             </div>
@@ -1211,11 +1278,11 @@ export function SettingsApp({
         )}
 
         {activeTab === "hotkeys" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold">全局快捷键录制</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                   点击对应按键框后按下组合键即可绑定，系统会自动检测跨动作冲突
                 </p>
               </div>
@@ -1232,14 +1299,14 @@ export function SettingsApp({
                     "已恢复默认全局快捷键",
                   );
                 }}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-[11px]"
+                className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] hover:bg-[var(--td-item-bg)] text-[11px]"
               >
                 恢复默认快捷键
               </button>
             </div>
 
             {hotkeyError && (
-              <div className="rounded-xl px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700">
+              <div className="rounded-xl px-3 py-2 bg-[var(--td-item-bg)] border border-[var(--td-danger)] text-[var(--td-danger)]">
                 {hotkeyError}
               </div>
             )}
@@ -1250,11 +1317,11 @@ export function SettingsApp({
                 return (
                   <div
                     key={field.key}
-                    className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50/70"
+                    className="flex items-center justify-between p-3 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70"
                   >
                     <div>
                       <div className="font-medium">{field.label}</div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-[var(--td-text-secondary)]">
                         {field.desc}
                       </div>
                     </div>
@@ -1269,8 +1336,8 @@ export function SettingsApp({
                       onKeyDown={(e) => handleHotkeyKeyDown(field.key, e)}
                       className={`min-w-40 px-3 py-1.5 rounded-xl font-mono text-center border transition ${
                         isRecording
-                          ? "bg-blue-600 text-white border-blue-600 ring-2 ring-blue-300"
-                          : "bg-white text-slate-800 border-slate-200 hover:border-blue-400"
+                          ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)] ring-2 ring-[var(--td-accent)]"
+                          : "bg-[var(--td-card-bg)] text-[var(--td-text-primary)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
                       }`}
                     >
                       {isRecording
@@ -1285,15 +1352,15 @@ export function SettingsApp({
         )}
 
         {activeTab === "themes" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div>
               <h2 className="text-sm font-semibold">主题与外观</h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                 包含内置 3 套高颜磨砂/云母主题及已启用插件贡献的主题资产
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+            <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2">
               {(() => {
                 const currentPct = Math.round(settings.cardOpacity * 100);
                 const recommendedOpacity =
@@ -1304,7 +1371,7 @@ export function SettingsApp({
                 return (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-slate-700">
+                      <span className="text-xs font-medium text-[var(--td-text-secondary)]">
                         卡片透明度
                       </span>
                       <div className="flex items-center gap-2">
@@ -1317,12 +1384,12 @@ export function SettingsApp({
                                 cardOpacity: recommendedOpacity,
                               });
                             }}
-                            className="text-[10px] text-blue-600 hover:underline"
+                            className="text-[10px] text-[var(--td-accent)] hover:underline"
                           >
                             恢复主题默认 ({recommendedPct}%)
                           </button>
                         )}
-                        <span className="text-[11px] font-mono text-slate-600">
+                        <span className="text-[11px] font-mono text-[var(--td-text-secondary)]">
                           {currentPct}%
                           {isSolid
                             ? "（实心）"
@@ -1347,13 +1414,13 @@ export function SettingsApp({
                           ),
                         });
                       }}
-                      className="w-full accent-blue-600"
+                      className="w-full accent-[var(--td-accent)]"
                     />
-                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500">
+                    <div className="flex items-center justify-between text-[10px] font-medium text-[var(--td-text-secondary)]">
                       <span>通透</span>
                       <span>实心</span>
                     </div>
-                    <p className="text-[10px] text-slate-500">
+                    <p className="text-[10px] text-[var(--td-text-secondary)]">
                       100% 为完全不透明（实心），切换主题时自动同步为该主题默认透明度；低于 55% 时自动加文字阴影保证可读。
                     </p>
                   </>
@@ -1384,36 +1451,36 @@ export function SettingsApp({
                     }
                     className={`text-left p-3.5 rounded-2xl border transition space-y-2 ${
                       selected
-                        ? "border-blue-600 ring-2 ring-blue-100 bg-blue-50/40"
-                        : "border-slate-200 hover:border-blue-300 bg-white"
+                        ? "border-[var(--td-accent)] ring-2 ring-[var(--td-card-border)] bg-[var(--td-item-bg)]"
+                        : "border-[var(--td-card-border)] hover:border-[var(--td-accent)] bg-[var(--td-card-bg)]"
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900">
+                      <span className="font-semibold text-[var(--td-text-primary)]">
                         {theme.name}
                       </span>
                       {selected && (
-                        <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px]">
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--td-accent)] text-[var(--td-on-accent)] text-[10px]">
                           当前使用
                         </span>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span
-                        className="w-5 h-5 rounded-md border border-slate-300"
+                        className="w-5 h-5 rounded-md border border-[var(--td-card-border)]"
                         style={{
                           backgroundColor:
                             theme.tokens["--td-card-bg"] ?? "#ffffff",
                         }}
                       />
                       <span
-                        className="w-5 h-5 rounded-md border border-slate-300"
+                        className="w-5 h-5 rounded-md border border-[var(--td-card-border)]"
                         style={{
                           backgroundColor:
                             theme.tokens["--td-accent"] ?? "#2563eb",
                         }}
                       />
-                      <span className="text-[10px] font-mono text-slate-500">
+                      <span className="text-[10px] font-mono text-[var(--td-text-secondary)]">
                         {theme.id}
                       </span>
                     </div>
@@ -1496,13 +1563,13 @@ export function SettingsApp({
         )}
 
         {activeTab === "plugins" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold">
                   已安装插件与主题 ({plugins.length})
                 </h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                   插件运行在 sandbox 隔离环境中，仅可访问已声明并启用的能力权限
                 </p>
               </div>
@@ -1510,92 +1577,112 @@ export function SettingsApp({
                 type="button"
                 disabled={reloadingPlugins}
                 onClick={() => void handleReloadPlugins()}
-                className="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white font-medium hover:bg-blue-700 disabled:opacity-60"
+                className="px-3.5 py-1.5 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] disabled:opacity-60"
               >
                 {reloadingPlugins ? "重载中..." : "热重载插件"}
               </button>
             </div>
 
-            {plugins.length === 0 ? (
-              <div className="py-10 text-center text-slate-400 border border-dashed border-slate-200 rounded-2xl">
-                暂未扫描到本地插件，可将插件放入 plugins/ 后点击“热重载插件”
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: "installed", label: `已安装 (${plugins.length})` },
+                  { id: "discover", label: "发现" },
+                ] as const
+              ).map((tab) => {
+                const active = pluginsSubTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-testid={`plugins-subtab-${tab.id}`}
+                    onClick={() => setPluginsSubTab(tab.id)}
+                    className="px-3 py-1 rounded-full text-[11px] border transition-colors"
+                    style={{
+                      borderColor: active
+                        ? "var(--td-accent)"
+                        : "var(--td-card-border)",
+                      color: active
+                        ? "var(--td-accent)"
+                        : "var(--td-text-muted)",
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {pluginsSubTab === "installed" && pluginUpdates.length > 0 && (
+              <div
+                data-testid="plugin-updates-banner"
+                className="rounded-xl border px-3 py-2 text-[12px] flex items-center justify-between gap-3"
+                style={{
+                  borderColor: "var(--td-accent)",
+                  background: "rgba(var(--td-card-rgb) / 0.55)",
+                  color: "var(--td-text-primary)",
+                }}
+              >
+                <span>
+                  有 {pluginUpdates.length} 个更新可用：
+                  {pluginUpdates
+                    .map((item) => `${item.name} ${item.current}→${item.latest}`)
+                    .join("、")}
+                  （不会自动安装）
+                </span>
+                <span className="shrink-0 flex items-center gap-3">
+                  <button
+                    type="button"
+                    data-testid="plugin-updates-ignore"
+                    onClick={handleIgnorePluginUpdates}
+                    className="underline text-[11px]"
+                    style={{ color: "var(--td-text-muted)" }}
+                  >
+                    忽略这些版本
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPluginsSubTab("discover")}
+                    className="underline text-[11px]"
+                    style={{ color: "var(--td-accent)" }}
+                  >
+                    去更新
+                  </button>
+                </span>
               </div>
+            )}
+
+            {pluginsSubTab === "discover" ? (
+              <PluginMarketPanel
+                installedIds={plugins.map((plugin) => plugin.manifest.id)}
+                installedVersions={installedVersionMap}
+                onPluginsChanged={handleReloadPlugins}
+              />
             ) : (
-              <div className="space-y-2.5">
-                {plugins.map((plugin) => {
-                  const enabled = settings.enabledPlugins.includes(
-                    plugin.manifest.id,
-                  );
-                  return (
-                    <div
-                      key={plugin.manifest.id}
-                      className="flex items-center justify-between gap-4 p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50"
-                    >
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-slate-900">
-                            {plugin.manifest.name}
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-mono">
-                            v{plugin.manifest.version}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            {plugin.manifest.id}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="text-[10px] text-slate-500 mr-1">
-                            权限:
-                          </span>
-                          {plugin.manifest.permissions.length === 0 ? (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px]">
-                              无权限
-                            </span>
-                          ) : (
-                            plugin.manifest.permissions.map((perm) => (
-                              <span
-                                key={perm}
-                                className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-mono"
-                              >
-                                {perm}
-                              </span>
-                            ))
-                          )}
-                        </div>
-                      </div>
-
-                      <label className="flex items-center gap-2 cursor-pointer shrink-0">
-                        <span className="text-[11px] text-slate-600">
-                          {enabled ? "已启用" : "已禁用"}
-                        </span>
-                        <input
-                          type="checkbox"
-                          data-testid={`plugin-toggle-${plugin.manifest.id}`}
-                          checked={enabled}
-                          onChange={() => handleTogglePlugin(plugin.manifest.id)}
-                          className="td-switch"
-                        />
-                      </label>
-                    </div>
-                  );
-                })}
-              </div>
+              <PluginInstalledList
+                plugins={plugins}
+                enabledPlugins={settings.enabledPlugins}
+                onToggle={handleTogglePlugin}
+                onUninstall={(pluginId, name) =>
+                  void handleUninstallPlugin(pluginId, name)
+                }
+              />
             )}
           </section>
         )}
 
         {activeTab === "privacy" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div>
               <h2 className="text-sm font-semibold">隐私与安全</h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                 密钥保险箱与邮箱聚合在锁定时不挂载正文，解锁优先使用 Windows Hello
               </p>
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-medium text-slate-700">自动锁超时</div>
+              <div className="text-xs font-medium text-[var(--td-text-secondary)]">自动锁超时</div>
               <div className="flex flex-wrap gap-1.5">
                 {[0, 1, 3, 5, 10, 15].map((minutes) => {
                   const active = settings.privacy.autoLockMinutes === minutes;
@@ -1613,8 +1700,8 @@ export function SettingsApp({
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] border ${
                         active
-                          ? "border-blue-600 bg-blue-50 text-blue-700 font-medium"
-                          : "border-slate-200 text-slate-600 hover:border-blue-300"
+                          ? "border-[var(--td-accent)] bg-[var(--td-item-bg)] text-[var(--td-accent)] font-medium"
+                          : "border-[var(--td-card-border)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)]"
                       }`}
                     >
                       {minutes === 0 ? "不自动锁" : `${minutes} 分钟`}
@@ -1624,10 +1711,10 @@ export function SettingsApp({
               </div>
             </div>
 
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2">
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-[var(--td-card-border)] px-3 py-2">
               <span className="min-w-0">
-                <span className="block text-xs font-medium text-slate-700">失焦即锁</span>
-                <span className="block text-[10px] text-slate-500">
+                <span className="block text-xs font-medium text-[var(--td-text-secondary)]">失焦即锁</span>
+                <span className="block text-[10px] text-[var(--td-text-secondary)]">
                   切到其他窗口后立刻锁定，回来需要重新验证
                 </span>
               </span>
@@ -1649,10 +1736,10 @@ export function SettingsApp({
               />
             </label>
 
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2">
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-[var(--td-card-border)] px-3 py-2">
               <span className="min-w-0">
-                <span className="block text-xs font-medium text-slate-700">启用 Windows Hello</span>
-                <span className="block text-[10px] text-slate-500">
+                <span className="block text-xs font-medium text-[var(--td-text-secondary)]">启用 Windows Hello</span>
+                <span className="block text-[10px] text-[var(--td-text-secondary)]">
                   关闭后仅保留主密码解锁
                 </span>
               </span>
@@ -1677,16 +1764,16 @@ export function SettingsApp({
         )}
 
         {activeTab === "data" && (
-          <section className="rounded-2xl bg-white p-5 border border-slate-200 space-y-5">
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
             <div>
               <h2 className="text-sm font-semibold">数据目录、备份与紧急还原</h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
                 支持便携式自定义数据根目录、JSON 备份导出导入以及系统桌面图标一键恢复
               </p>
             </div>
 
             <div className="space-y-2">
-              <label className="block font-medium text-slate-700">
+              <label className="block font-medium text-[var(--td-text-secondary)]">
                 自定义数据目录（customDataDir）
               </label>
               <div className="flex gap-2">
@@ -1695,7 +1782,7 @@ export function SettingsApp({
                   value={dataDirDraft}
                   onChange={(e) => setDataDirDraft(e.target.value)}
                   placeholder="自定义数据根目录（留空使用程序同级 data/ 或 AppData）"
-                  className="flex-1 rounded-xl px-3 py-2 border border-slate-200 bg-slate-50 font-mono"
+                  className="flex-1 rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
                 />
                 <button
                   type="button"
@@ -1708,18 +1795,18 @@ export function SettingsApp({
                       "数据目录配置已保存（重启应用后切换至新目录）",
                     )
                   }
-                  className="px-4 py-2 rounded-xl bg-blue-600 text-white font-medium hover:bg-blue-700 shrink-0"
+                  className="px-4 py-2 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] shrink-0"
                 >
                   保存目录
                 </button>
               </div>
             </div>
 
-            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
+            <div className="pt-2 border-t border-[var(--td-card-border)] flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => void handleExportBackup()}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-medium"
+                className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium"
               >
                 导出配置备份 JSON
               </button>
@@ -1736,12 +1823,12 @@ export function SettingsApp({
                     }
                   })();
                 }}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-medium"
+                className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium"
               >
                 打开数据目录
               </button>
 
-              <label className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-medium cursor-pointer">
+              <label className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium cursor-pointer">
                 导入配置备份 JSON
                 <input
                   type="file"
@@ -1754,7 +1841,7 @@ export function SettingsApp({
               <button
                 type="button"
                 onClick={() => void handleRestoreDesktopIcons()}
-                className="px-3.5 py-2 rounded-xl bg-amber-600 text-white font-medium hover:bg-amber-700"
+                className="px-3.5 py-2 rounded-xl bg-[var(--td-warning)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-warning)]"
               >
                 一键还原系统桌面图标
               </button>

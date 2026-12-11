@@ -24,6 +24,8 @@ export interface LoadedPlugin {
   manifest: PluginManifest;
   pluginDir: string;
   themes: LoadedTheme[];
+  /** 来源：builtin=随应用安装目录分发（不可卸载）；user=市场装进数据目录（可卸载） */
+  source?: "builtin" | "user";
 }
 
 /** 随笔元数据摘要 */
@@ -288,6 +290,19 @@ export interface IpcEventMap {
   "state:layout-history-updated": LayoutHistoryEntry[];
   "state:settings-updated": DockSettings;
   "state:plugins-updated": LoadedPlugin[];
+  /** 安装进度（阶段 + 字节 + 百分比） */
+  "plugin:install-progress": {
+    name: string;
+    stage: string;
+    received: number;
+    total: number | null;
+    percent: number;
+  };
+  /** 插件集合发生变化（安装/卸载/启停），所有窗口都要刷新 */
+  "plugin:plugins-changed": {
+    reason: "installed" | "uninstalled" | "enabled" | "disabled";
+    pluginId: string;
+  };
   "state:notes-updated": void;
   "state:vault-updated": void;
   "state:clipboard-updated": void;
@@ -1447,3 +1462,188 @@ export function reminderCreateTest(): Promise<string> {
   return invoke("reminder_create_test", {});
 }
 
+
+// ---------------------------------------------------------------------------
+// 插件市场（索引 / 安装 / 卸载 / 更新检查）
+// 设计见 docs/superpowers/specs/2026-12-10-plugin-market-design.md §12
+// ---------------------------------------------------------------------------
+
+/** 市场里的可安装版本 */
+export interface MarketVersion {
+  version: string;
+  publishedAt?: string | null;
+  integrity: string;
+  tarball: string;
+  deprecated?: boolean;
+  permissions?: string[];
+}
+
+/** 市场里的插件条目 */
+export interface MarketPlugin {
+  name: string;
+  pluginId?: string | null;
+  title?: { zh?: string | null; en?: string | null };
+  description?: { zh?: string | null; en?: string | null };
+  author?: string | null;
+  /** 能力由宿主推导：theme / card。未知值必须忽略 */
+  capabilities?: string[];
+  tags?: string[];
+  /** 落位集合：right / left / auto（本版只实现 right） */
+  placements?: string[];
+  /** 包内相对路径，通常是 icon.png */
+  icon?: string | null;
+  /** 包内截图相对路径（作者提供，宿主最多展示前 3 张） */
+  screenshots?: string[];
+  hostRequires?: string | null;
+  defaultVersion?: string | null;
+  versions?: MarketVersion[];
+  yanked?: boolean;
+  yankedReason?: string | null;
+}
+
+/** 市场标签词表项 */
+export interface MarketTag {
+  id: string;
+  title?: { zh?: string | null; en?: string | null };
+}
+
+export interface MarketIndex {
+  format: number;
+  generatedAt?: string | null;
+  tags?: MarketTag[];
+  plugins: MarketPlugin[];
+}
+
+/** 索引载荷：source 区分网络与缓存，stale 表示"网络失败退回旧缓存" */
+export interface MarketIndexPayload {
+  schemaVersion: number;
+  format: number;
+  source: "network" | "cache";
+  fetchedAt?: string | null;
+  stale: boolean;
+  index: MarketIndex;
+}
+
+/** 结构化市场错误（后端 MarketError 的镜像） */
+export interface MarketErrorPayload {
+  code: string;
+  message: string;
+  detail?: string | null;
+  retryable: boolean;
+}
+
+export interface InstallOutcome {
+  pluginId: string;
+  version: string;
+  path: string;
+}
+
+export interface PluginUpdateInfo {
+  name: string;
+  pluginId: string;
+  current: string;
+  latest: string;
+}
+
+/** 把后端抛出的结构化错误归一成可展示文本 */
+export function describeMarketError(error: unknown): {
+  code?: string;
+  message: string;
+  detail?: string;
+  retryable: boolean;
+} {
+  if (error && typeof error === "object") {
+    const payload = error as Partial<MarketErrorPayload>;
+    if (typeof payload.message === "string") {
+      return {
+        code: typeof payload.code === "string" ? payload.code : undefined,
+        message: payload.message,
+        detail:
+          typeof payload.detail === "string" && payload.detail
+            ? payload.detail
+            : undefined,
+        retryable: payload.retryable === true,
+      };
+    }
+  }
+  if (error instanceof Error) {
+    return { message: error.message, retryable: true };
+  }
+  return { message: String(error), retryable: true };
+}
+
+/** 拉取插件包内的 DETAIL.md（走后端 CDN 回退链） */
+export async function pluginMarketDetail(
+  name: string,
+  version: string,
+): Promise<string> {
+  return safeInvoke("plugin_market_detail", { name, version }, () => "");
+}
+/** 当前应用版本（用于插件兼容性判断） */
+export function appVersion(): Promise<string> {
+  return safeInvoke("app_version", undefined, () => "0.0.0");
+}
+/** 拉取市场索引；force=true 跳过 24h 缓存 */
+export function pluginMarketIndex(force = false): Promise<MarketIndexPayload> {
+  return safeInvoke("plugin_market_index", { force }, () => ({
+    schemaVersion: 1,
+    format: 1,
+    source: "cache" as const,
+    fetchedAt: null,
+    stale: false,
+    index: { format: 1, generatedAt: null, tags: [], plugins: [] },
+  }));
+}
+
+export function installPlugin(
+  name: string,
+  version?: string,
+  acceptPermissions = false,
+): Promise<InstallOutcome> {
+  return safeInvoke(
+    "install_plugin",
+    { name, version, acceptPermissions },
+    () => ({
+    pluginId: "",
+    version: "",
+    path: "",
+  }));
+}
+
+export function cancelPluginInstall(name: string): Promise<boolean> {
+  return safeInvoke("cancel_plugin_install", { name }, () => false);
+}
+
+/** 卸载结果：removed=真的删了；bundled=在程序安装目录（随应用分发，含旧版残留）；core=内置核心 */
+export interface UninstallOutcome {
+  removed: boolean;
+  kind: "removed" | "bundled" | "core";
+  pluginId: string;
+  /** bundled 时是实际目录，便于提示用户手动清理 */
+  path?: string | null;
+}
+
+export function uninstallPlugin(pluginId: string): Promise<UninstallOutcome> {
+  return safeInvoke<UninstallOutcome>("uninstall_plugin", { pluginId }, () => ({
+    removed: false,
+    kind: "core",
+    pluginId,
+    path: null,
+  }));
+}
+
+export function checkPluginUpdates(): Promise<PluginUpdateInfo[]> {
+  return safeInvoke("check_plugin_updates", undefined, () => []);
+}
+
+export function listenPluginInstallProgress(
+  handler: (payload: IpcEventMap["plugin:install-progress"]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("plugin:install-progress", handler);
+}
+
+export function listenPluginsChanged(
+  handler: (payload: IpcEventMap["plugin:plugins-changed"]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("plugin:plugins-changed", handler);
+}
