@@ -197,6 +197,7 @@ export function DesktopApp() {
   const wheelAccumRef = useRef({ sum: 0, lastAt: 0 });
   const slideTimerRef = useRef<number | null>(null);
   const isSlidingRef = useRef(false);
+  const isOrbDraggingRef = useRef(false);
   const currentPageRef = useRef(page);
   const paneLeftPxRef = useRef(0);
   const pageCountRef = useRef(1);
@@ -349,7 +350,7 @@ export function DesktopApp() {
 
   const reportHitRects = useCallback(() => {
     const root = canvasRef.current;
-    if (!root) {
+    if (!root || isOrbDraggingRef.current) {
       return;
     }
 
@@ -384,8 +385,8 @@ export function DesktopApp() {
     let rafId = 0;
 
     const scheduleReport = () => {
-      // 翻页动画期间暂缓上报，防止强制同步回流打断 GPU 合成帧率；动画结束会统一上报一次
-      if (isSlidingRef.current || rafId !== 0) {
+      // 翻页动画或悬浮球拖拽期间暂缓上报，防止强制同步回流打断 GPU 合成帧率；结束后会统一上报一次
+      if (isSlidingRef.current || isOrbDraggingRef.current || rafId !== 0) {
         return;
       }
 
@@ -558,14 +559,39 @@ export function DesktopApp() {
 
 
 
-  const handleOrbMove = useCallback(
-    (xPct: number, yPct: number) => {
-      setSettings((prev) => ({
-        ...prev,
-        orbPosition: { xPct, yPct },
-      }));
+  const handleOrbDragStateChange = useCallback(
+    (dragging: boolean) => {
+      if (isOrbDraggingRef.current === dragging) {
+        return;
+      }
+      isOrbDraggingRef.current = dragging;
+      if (dragging) {
+        // 拖拽期间一次性将命中区扩至整屏，避免光标快速移出球体时 Win32 反复切换 WS_EX_TRANSPARENT 引发 DWM 卡顿
+        const dpr = window.devicePixelRatio || 1;
+        const originX =
+          windowOriginRef.current?.x ?? Math.round((window.screenX || 0) * dpr);
+        const originY =
+          windowOriginRef.current?.y ?? Math.round((window.screenY || 0) * dpr);
+        void updateDesktopHitRects([
+          {
+            x: originX,
+            y: originY,
+            width: Math.max(1, Math.round(window.innerWidth * dpr)),
+            height: Math.max(1, Math.round(window.innerHeight * dpr)),
+          },
+        ]);
+        return;
+      }
+      reportHitRects();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => {
+          if (!isOrbDraggingRef.current) {
+            reportHitRects();
+          }
+        });
+      }
     },
-    [setSettings],
+    [reportHitRects],
   );
 
   const handleOrbMoveEnd = useCallback(
@@ -2433,8 +2459,8 @@ export function DesktopApp() {
           xPct={settings.orbPosition.xPct}
           yPct={settings.orbPosition.yPct}
           data={orbSkinData}
-          onMove={handleOrbMove}
           onMoveEnd={handleOrbMoveEnd}
+          onDragStateChange={handleOrbDragStateChange}
           onPageChange={(target) => goToPage(target)}
           onAddPage={() => {
             const next = Math.min(
@@ -2460,8 +2486,8 @@ export function DesktopApp() {
           pageThumbs={stackPageThumbs}
           canRemoveCurrentPage={canRemoveCurrentPage}
           allCardsHidden={allCardsHidden}
-          onMove={handleOrbMove}
           onMoveEnd={handleOrbMoveEnd}
+          onDragStateChange={handleOrbDragStateChange}
           onPageChange={(target) => goToPage(target)}
           onAddPage={() => {
             const next = Math.min(

@@ -43,6 +43,16 @@
 .fs-orb:active {
   cursor: grabbing;
 }
+/* 拖拽期间固定合成层并关闭 hover 缩放过渡，避免快速甩动鼠标时抖动 */
+.floating-stack-anchor.is-dragging {
+  will-change: transform;
+}
+.floating-stack-anchor.is-dragging .fs-orb,
+.floating-stack-anchor.is-dragging .fs-orb:hover {
+  cursor: grabbing;
+  transition: none;
+  transform: translate3d(0, 0, 0) scale(1.045);
+}
 .fs-orb__glyph {
   display: inline-flex;
   align-items: center;

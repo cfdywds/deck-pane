@@ -5,7 +5,7 @@
 // - 命中区域跟随插件自己的 DOM：只给绑定节点打 data-hit-region，装饰节点不参与
 // - 不做质量校验：节点缺失等于该功能不存在
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRafThrottle } from "../../shared/rafScheduler";
 import { useDesktopOutsideDismiss } from "../../shared/useDesktopOutsideDismiss";
 import {
@@ -26,8 +26,9 @@ interface Props {
   xPct: number;
   yPct: number;
   data: OrbSkinData;
-  onMove: (xPct: number, yPct: number) => void;
+  onMove?: (xPct: number, yPct: number) => void;
   onMoveEnd: (xPct: number, yPct: number) => void;
+  onDragStateChange?: (dragging: boolean) => void;
   onPageChange: (page: number) => void;
   onAddPage: () => void;
   onRemovePage: () => void;
@@ -65,8 +66,8 @@ export function OrbPluginSkin({
   xPct,
   yPct,
   data,
-  onMove,
   onMoveEnd,
+  onDragStateChange,
   onPageChange,
   onAddPage,
   onRemovePage,
@@ -74,20 +75,46 @@ export function OrbPluginSkin({
   onPageRename,
   onRequestHitRects,
 }: Props) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const pinnedOpenRef = useRef(false);
   pinnedOpenRef.current = pinnedOpen;
+  const isDraggingRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const latestPosRef = useRef({ xPct, yPct });
   const dataRef = useRef(data);
-  const handlersRef = useRef({ onMove, onMoveEnd, onPageChange, onAddPage, onRemovePage, onAction, onPageRename });
+  const handlersRef = useRef({ onMoveEnd, onDragStateChange, onPageChange, onAddPage, onRemovePage, onAction, onPageRename });
+  const pendingCommitRef = useRef<{ fallbackRaf: number | null } | null>(null);
 
-  latestPosRef.current = { xPct, yPct };
+  if (!isDraggingRef.current) {
+    latestPosRef.current = { xPct, yPct };
+  }
   dataRef.current = data;
-  handlersRef.current = { onMove, onMoveEnd, onPageChange, onAddPage, onRemovePage, onAction, onPageRename };
+  handlersRef.current = { onMoveEnd, onDragStateChange, onPageChange, onAddPage, onRemovePage, onAction, onPageRename };
+
+  const clearPendingDragTransform = useCallback(() => {
+    const pending = pendingCommitRef.current;
+    if (pending) {
+      if (pending.fallbackRaf !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(pending.fallbackRaf);
+      }
+      pendingCommitRef.current = null;
+    }
+    const wrapper = wrapperRef.current;
+    if (wrapper) {
+      wrapper.style.transform = "";
+      wrapper.style.willChange = "";
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isDraggingRef.current && pendingCommitRef.current) {
+      clearPendingDragTransform();
+    }
+  }, [xPct, yPct, clearPendingDragTransform]);
 
   const rootClass = useMemo(() => skinRootClass(skin.id), [skin.id]);
 
@@ -138,52 +165,109 @@ export function OrbPluginSkin({
     });
   }, []);
 
-  /** 拖拽：与内置球同样以百分比写回，释放时低于阈值不写 */
+  /** 拖拽：拖动期间仅操作合成层 transform，松手后再以百分比写回，低于阈值不写 */
   const handleDragStart = useCallback((event: PointerEvent) => {
     const el = event.currentTarget as HTMLElement;
     if (event.button !== undefined && event.button !== 0) return;
     dragCleanupRef.current?.();
+    clearPendingDragTransform();
     const startX = event.clientX;
     const startY = event.clientY;
     const base = { ...latestPosRef.current };
     const vpW = Math.max(window.innerWidth, 320);
     const vpH = Math.max(window.innerHeight, 240);
+    const basePxX = Math.min(vpW - 24, Math.max(24, base.xPct * vpW));
+    const basePxY = Math.min(vpH - 24, Math.max(24, base.yPct * vpH));
+    const previousBodyCursor = document.body.style.cursor;
     let dragged = false;
+    let finished = false;
+    let latestTx = 0;
+    let latestTy = 0;
+    let latestPos = { ...base };
     el.setPointerCapture?.(event.pointerId);
-    const throttledMove = createRafThrottle((nx: number, ny: number) => {
-      handlersRef.current.onMove(nx, ny);
-    });
+
+    const applyTransform = (tx: number, ty: number) => {
+      const wrapper = wrapperRef.current;
+      if (wrapper) {
+        wrapper.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      }
+    };
+
+    const throttledTransform = createRafThrottle(applyTransform);
 
     const onMoveEvent = (move: PointerEvent) => {
       const dx = move.clientX - startX;
       const dy = move.clientY - startY;
-      if (!dragged && Math.abs(dx) + Math.abs(dy) > DRAG_THRESHOLD_PX) dragged = true;
-      if (!dragged) return;
-      const nextX = Math.min(1, Math.max(0, (base.xPct * vpW + dx) / vpW));
-      const nextY = Math.min(1, Math.max(0, (base.yPct * vpH + dy) / vpH));
-      latestPosRef.current = { xPct: nextX, yPct: nextY };
-      throttledMove.schedule(nextX, nextY);
+      if (!dragged && Math.abs(dx) + Math.abs(dy) <= DRAG_THRESHOLD_PX) return;
+      if (!dragged) {
+        dragged = true;
+        isDraggingRef.current = true;
+        if (wrapperRef.current) {
+          wrapperRef.current.style.willChange = "transform";
+        }
+        document.body.style.cursor = "grabbing";
+        handlersRef.current.onDragStateChange?.(true);
+        if (closeTimerRef.current !== null) {
+          window.clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        pinnedOpenRef.current = false;
+        setPinnedOpen(false);
+        setOpen(false);
+      }
+      const nextPxX = Math.min(vpW - 24, Math.max(24, basePxX + dx));
+      const nextPxY = Math.min(vpH - 24, Math.max(24, basePxY + dy));
+      latestTx = nextPxX - basePxX;
+      latestTy = nextPxY - basePxY;
+      latestPos = { xPct: nextPxX / vpW, yPct: nextPxY / vpH };
+      latestPosRef.current = latestPos;
+      throttledTransform.schedule(latestTx, latestTy);
     };
 
-    const cleanupDrag = () => {
-      throttledMove.cancel();
+    const finishDrag = (commit: boolean, toggleIfClick: boolean) => {
+      if (finished) return;
+      finished = true;
+      throttledTransform.cancel();
       window.removeEventListener("pointermove", onMoveEvent);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+      try {
+        if (el.hasPointerCapture?.(event.pointerId)) {
+          el.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // 忽略已失效 pointerId 的释放异常
+      }
       if (dragCleanupRef.current === cleanupDrag) {
         dragCleanupRef.current = null;
       }
-    };
 
-    const onCancel = () => {
-      cleanupDrag();
-    };
-
-    const onUp = () => {
-      cleanupDrag();
       if (dragged) {
-        handlersRef.current.onMoveEnd(latestPosRef.current.xPct, latestPosRef.current.yPct);
-      } else {
+        isDraggingRef.current = false;
+        document.body.style.cursor = previousBodyCursor;
+        const posChanged =
+          latestPos.xPct !== base.xPct || latestPos.yPct !== base.yPct;
+        if (commit && posChanged) {
+          applyTransform(latestTx, latestTy);
+          const fallbackRaf =
+            typeof window.requestAnimationFrame === "function"
+              ? window.requestAnimationFrame(() => {
+                  if (!isDraggingRef.current) {
+                    clearPendingDragTransform();
+                  }
+                })
+              : null;
+          pendingCommitRef.current = { fallbackRaf };
+          handlersRef.current.onMoveEnd(latestPos.xPct, latestPos.yPct);
+        } else {
+          clearPendingDragTransform();
+          if (commit) {
+            handlersRef.current.onMoveEnd(latestPos.xPct, latestPos.yPct);
+          }
+        }
+        handlersRef.current.onDragStateChange?.(false);
+      } else if (toggleIfClick) {
         const nextPinned = !pinnedOpenRef.current;
         pinnedOpenRef.current = nextPinned;
         setPinnedOpen(nextPinned);
@@ -191,11 +275,16 @@ export function OrbPluginSkin({
       }
     };
 
+    const cleanupDrag = () => finishDrag(false, false);
+    const onCancel = () => finishDrag(false, false);
+    const onUp = () => finishDrag(true, true);
+
     dragCleanupRef.current = cleanupDrag;
     window.addEventListener("pointermove", onMoveEvent);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
-  }, []);
+    window.addEventListener("blur", onCancel);
+  }, [clearPendingDragTransform]);
 
   /** 行为挂载：动作、翻页、页卡切页、拖拽 */
   const wireBehaviors = useCallback(() => {
@@ -441,9 +530,10 @@ export function OrbPluginSkin({
     () => () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      clearPendingDragTransform();
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     },
-    [],
+    [clearPendingDragTransform],
   );
 
   const quadrantX = xPct > 0.5 ? "right" : "left";
@@ -451,6 +541,7 @@ export function OrbPluginSkin({
 
   return (
     <div
+      ref={wrapperRef}
       data-testid="orb-plugin-skin"
       data-orb-skin-id={skin.id}
       data-orb-quadrant-x={quadrantX}
@@ -461,6 +552,7 @@ export function OrbPluginSkin({
       }}
       className="fixed z-[70]"
       onMouseEnter={() => {
+        if (isDraggingRef.current) return;
         cancelClose();
         setOpen(true);
       }}
