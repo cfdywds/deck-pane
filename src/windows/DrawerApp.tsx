@@ -51,6 +51,9 @@ function matchesSearchQuery(card: CardInstance, keyword: string): boolean {
   if (card.mirrorFolderPath?.toLowerCase().includes(needle)) {
     return true;
   }
+  if (card.mirrorFolderPaths?.some((p) => p.toLowerCase().includes(needle))) {
+    return true;
+  }
   return card.items.some((item) => {
     const fields = [item.title, item.subtitle, item.url, item.targetPath];
     return fields.some((field) => field?.toLowerCase().includes(needle));
