@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardInstance, DockSettings } from "../shared/types";
+import { DesktopApp } from "../windows/DesktopApp";
 
 const ipcMocks = vi.hoisted(() => ({
   loadCards: vi.fn(),
@@ -163,7 +164,6 @@ describe("桌面悬浮球插件皮肤", () => {
 
   it("orbStyle 命中已装插件时渲染插件皮肤，并上报命中矩形", async () => {
     setup({ orbStyle: "deckpane.orb-radial", enabledPlugins: ["plugin.orb"] });
-    const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
 
     expect(await screen.findByTestId("orb-plugin-skin")).toBeInTheDocument();
@@ -174,7 +174,6 @@ describe("桌面悬浮球插件皮肤", () => {
 
   it("orbStyle 指向未安装插件时回退内置并把存储值改写成内置 id", async () => {
     setup({ orbStyle: "deckpane.orb-radial-missing" });
-    const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
 
     expect(await screen.findByTestId("floating-orb")).toBeInTheDocument();
@@ -188,7 +187,6 @@ describe("桌面悬浮球插件皮肤", () => {
 
   it("插件已安装但被禁用时回退内置，且不覆写用户的选择", async () => {
     setup({ orbStyle: "deckpane.orb-radial", enabledPlugins: [] });
-    const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
 
     expect(await screen.findByTestId("floating-orb")).toBeInTheDocument();
@@ -200,7 +198,6 @@ describe("桌面悬浮球插件皮肤", () => {
   });
   it("旧值 stack 直接使用内置组件，不写入额外设置", async () => {
     setup({ orbStyle: "stack" });
-    const { DesktopApp } = await import("../windows/DesktopApp");
     render(<DesktopApp />);
 
     expect(await screen.findByTestId("floating-orb")).toBeInTheDocument();

@@ -7,5 +7,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // DesktopApp 等集成型 jsdom 用例含大模块首次加载/动态 import，并行构建时给足超时避免抖动
+    testTimeout: 15000,
+    hookTimeout: 15000,
   },
 });
