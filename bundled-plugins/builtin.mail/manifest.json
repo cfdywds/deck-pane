@@ -13,6 +13,7 @@
         "description": "绑定 QQ / 163 / 企业邮箱 / Gmail，聚合未读并按账号分段或按时间混排，网页端快捷回复",
         "entry": "",
         "rendering": "native",
+        "privacy": true,
         "defaultSize": { "width": 352, "height": 384 },
         "unique": true,
         "configSchema": {

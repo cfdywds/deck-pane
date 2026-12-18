@@ -15,8 +15,6 @@ import type { DesktopRect } from "../shared/types";
 import { useThemeAppearance } from "../shared/useThemeFontScale";
 import { CardShell } from "./CardShell";
 import { ModalPortal } from "./ModalPortal";
-import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
-import { usePrivacyLock } from "../shared/usePrivacyLock";
 
 /** 条目悬停操作图标：编辑（铅笔） */
 const EDIT_ICON = (
@@ -101,7 +99,6 @@ export function VaultCard({
   const isCompactSquare =
     variant !== "drawer" &&
     resolveCardPresentation(card, themeAppearance).variant === "compact";
-  const privacy = usePrivacyLock("vault");
   const [entries, setEntries] = useState<VaultMaskedEntry[]>([]);
   const [locked, setLocked] = useState(false);
   const [lockMessage, setLockMessage] = useState<string | null>(null);
@@ -398,17 +395,7 @@ export function VaultCard({
           </div>
         )}
 
-        {privacy.locked ? (
-          <PrivacyLockOverlay
-            title="密钥保险箱"
-            hint={isCompactSquare ? "点击解锁查看凭据" : undefined}
-            busy={privacy.busy}
-            error={privacy.error}
-            needPassword={privacy.needPassword}
-            onUnlock={() => void privacy.unlock()}
-            onUnlockWithPassword={(pw) => privacy.unlock(pw)}
-          />
-        ) : locked ? (
+        {locked ? (
           <form
             onSubmit={handleUnlock}
             className={`rounded-xl td-surface-item border td-border-soft ${

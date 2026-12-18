@@ -1,13 +1,17 @@
-// 私密门禁前端钩子：状态订阅、Hello/主密码解锁、活动顺延与到期回读
+// 私密门禁前端钩子：共享隐私 store + Hello/主密码解锁与活动顺延
 import { useCallback, useEffect, useState } from "react";
 import {
-  listenPrivacyUpdated,
   privacyLock,
-  privacyStatus,
   privacyTouch,
   privacyUnlockWithHello,
   privacyUnlockWithMasterPassword,
 } from "./ipc";
+import { normalizePrivacyDomain } from "./cardPrivacy";
+import {
+  getPrivacyDomainState,
+  setPrivacySnapshot,
+  usePrivacySnapshot,
+} from "./privacyStore";
 import type { PrivacyDomain, PrivacySnapshot } from "./types";
 
 /** 判定某领域当前是否锁定（快照缺失按锁定处理，fail-closed） */
@@ -15,10 +19,13 @@ export function isDomainLocked(
   snapshot: PrivacySnapshot | null,
   domain: PrivacyDomain,
 ): boolean {
-  if (!snapshot) {
+  const state = getPrivacyDomainState(snapshot, domain);
+  if (!state) {
     return true;
   }
-  const state = snapshot[domain];
+  if (state.enabled === false) {
+    return false;
+  }
   if (state.unlockedUntil === null) {
     return true;
   }
@@ -61,66 +68,24 @@ export function shouldFallbackToPassword(err: unknown): boolean {
 /**
  * 私密卡片公共逻辑
  *
- * - 挂载时拉取一次状态并订阅 state:privacy-updated；
- * - 解锁优先走 Windows Hello，失败时切换到主密码输入；
- * - 授权到期时用一次定时器回读，不做轮询。
+ * - 状态来自窗口级共享 privacy store（一次拉取、一个广播监听、一个到期定时器）；
+ * - 每个卡片只保留自己的 busy/error/needPassword 交互态；
+ * - 解锁优先走 Windows Hello，失败时切换到主密码输入。
  */
 export function usePrivacyLock(domain: PrivacyDomain) {
-  const [snapshot, setSnapshot] = useState<PrivacySnapshot | null>(null);
+  const normalizedDomain = normalizePrivacyDomain(domain);
+  const snapshot = usePrivacySnapshot();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needPassword, setNeedPassword] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    void privacyStatus().then((next) => {
-      if (active) {
-        setSnapshot(next);
-      }
-    });
-    const unlisten = listenPrivacyUpdated((next) => {
-      if (active && next) {
-        setSnapshot(next);
-      }
-    });
-    const onVisibility = () => {
-      if (document.hidden) {
-        return;
-      }
-      void privacyStatus().then((next) => {
-        if (active) {
-          setSnapshot(next);
-        }
-      });
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", onVisibility);
-      void unlisten.then((fn) => fn());
-    };
-  }, []);
+    setBusy(false);
+    setError(null);
+    setNeedPassword(false);
+  }, [normalizedDomain]);
 
-  // 授权到期只用一次定时器回读状态，避免常驻轮询
-  useEffect(() => {
-    if (!snapshot) {
-      return;
-    }
-    const until = snapshot[domain].unlockedUntil;
-    if (until === null) {
-      return;
-    }
-    const delay = until * 1000 - Date.now();
-    if (delay <= 0 || delay > 2_000_000_000) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void privacyStatus().then(setSnapshot);
-    }, delay + 250);
-    return () => window.clearTimeout(timer);
-  }, [snapshot, domain]);
-
-  const locked = isDomainLocked(snapshot, domain);
+  const locked = isDomainLocked(snapshot, normalizedDomain);
 
   const unlock = useCallback(
     async (password?: string): Promise<boolean> => {
@@ -128,10 +93,10 @@ export function usePrivacyLock(domain: PrivacyDomain) {
       setError(null);
       try {
         const next = password
-          ? await privacyUnlockWithMasterPassword(domain, password)
-          : await privacyUnlockWithHello(domain);
-        setSnapshot(next);
-        if (isDomainLocked(next, domain)) {
+          ? await privacyUnlockWithMasterPassword(normalizedDomain, password)
+          : await privacyUnlockWithHello(normalizedDomain);
+        setPrivacySnapshot(next);
+        if (isDomainLocked(next, normalizedDomain)) {
           setError("解锁未生效，请重试");
           return false;
         }
@@ -147,19 +112,19 @@ export function usePrivacyLock(domain: PrivacyDomain) {
         setBusy(false);
       }
     },
-    [domain],
+    [domain, normalizedDomain],
   );
 
   const lock = useCallback(async () => {
-    const next = await privacyLock(domain);
-    setSnapshot(next);
-  }, [domain]);
+    const next = await privacyLock(normalizedDomain);
+    setPrivacySnapshot(next);
+  }, [normalizedDomain]);
 
   const touch = useCallback(() => {
-    void privacyTouch(domain)
-      .then(setSnapshot)
+    void privacyTouch(normalizedDomain)
+      .then(setPrivacySnapshot)
       .catch(() => undefined);
-  }, [domain]);
+  }, [normalizedDomain]);
 
   return { locked, snapshot, busy, error, needPassword, unlock, lock, touch };
 }

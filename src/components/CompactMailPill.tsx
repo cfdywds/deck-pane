@@ -1,16 +1,14 @@
 // 邮箱聚合卡紧凑胶囊贴纸视图：与全局雪镜玻璃材质一致的横向胶囊条 + 点击展开完整邮箱浮层
-import { Lock, Mail, PenSquare } from "lucide-react";
+import { Mail, PenSquare } from "lucide-react";
 
 interface CompactMailPillProps {
   totalUnread: number;
-  privacyLocked: boolean;
   onToggle: () => void;
   onCompose: () => void;
 }
 
 export function CompactMailPill({
   totalUnread,
-  privacyLocked,
   onToggle,
   onCompose,
 }: CompactMailPillProps) {
@@ -35,37 +33,28 @@ export function CompactMailPill({
             onToggle();
           }}
           className="inline-flex items-center gap-2 min-w-0 max-w-[68%] shrink-0 text-left cursor-pointer rounded-full pr-1.5 py-0.5 hover:td-surface-hover transition-colors"
-          title={privacyLocked ? "点击解锁邮箱" : "点击打开完整邮箱"}
+          title="点击打开完整邮箱"
         >
           <span
             className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[var(--td-accent)]"
             style={{ backgroundColor: "rgb(var(--td-accent-rgb, 2 132 199) / 0.14)" }}
           >
-            {privacyLocked ? <Lock size={13} /> : <Mail size={13} />}
+            <Mail size={13} />
           </span>
           <span className="text-xs font-semibold truncate text-[var(--td-text-primary)]">
             邮箱聚合
           </span>
-          {privacyLocked ? (
-            <span
-              className="px-2 py-0.5 rounded-full text-[0.625rem] font-semibold text-amber-700 shrink-0"
-              style={{ backgroundColor: "rgba(245, 158, 11, 0.18)" }}
-            >
-              已锁定
-            </span>
-          ) : (
-            <span
-              data-testid="mail-compact-unread"
-              className="px-2 py-0.5 rounded-full text-[0.625rem] font-bold tabular-nums shrink-0"
-              style={{
-                backgroundColor:
-                  totalUnread > 0 ? "var(--td-accent)" : "rgb(var(--td-scrim-rgb, 15 23 42) / 0.08)",
-                color: totalUnread > 0 ? "var(--td-on-accent)" : "var(--td-text-secondary)",
-              }}
-            >
-              {totalUnread > 0 ? `${totalUnread} 未读` : "已读清"}
-            </span>
-          )}
+          <span
+            data-testid="mail-compact-unread"
+            className="px-2 py-0.5 rounded-full text-[0.625rem] font-bold tabular-nums shrink-0"
+            style={{
+              backgroundColor:
+                totalUnread > 0 ? "var(--td-accent)" : "rgb(var(--td-scrim-rgb, 15 23 42) / 0.08)",
+              color: totalUnread > 0 ? "var(--td-on-accent)" : "var(--td-text-secondary)",
+            }}
+          >
+            {totalUnread > 0 ? `${totalUnread} 未读` : "已读清"}
+          </span>
         </button>
 
         {/* 中段留白区域显式承载胶囊拖拽手柄，避免被左侧按钮 flex-1 吞掉全部鼠标按下事件 */}
@@ -75,22 +64,20 @@ export function CompactMailPill({
           className="flex-1 h-full min-w-[24px] cursor-grab active:cursor-grabbing"
         />
 
-        {!privacyLocked && (
-          <button
-            type="button"
-            data-testid="mail-compact-compose"
-            onClick={(e) => {
-              e.stopPropagation();
-              onCompose();
-            }}
-            className="px-3 py-1 rounded-full text-[0.6875rem] font-medium text-[var(--td-text-primary)] inline-flex items-center gap-1 shrink-0 transition-opacity hover:opacity-90 cursor-pointer"
-            style={{ backgroundColor: "rgb(var(--td-scrim-rgb, 15 23 42) / 0.08)" }}
-            title="写新邮件"
-          >
-            <PenSquare size={11} />
-            写邮件
-          </button>
-        )}
+        <button
+          type="button"
+          data-testid="mail-compact-compose"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCompose();
+          }}
+          className="px-3 py-1 rounded-full text-[0.6875rem] font-medium text-[var(--td-text-primary)] inline-flex items-center gap-1 shrink-0 transition-opacity hover:opacity-90 cursor-pointer"
+          style={{ backgroundColor: "rgb(var(--td-scrim-rgb, 15 23 42) / 0.08)" }}
+          title="写新邮件"
+        >
+          <PenSquare size={11} />
+          写邮件
+        </button>
       </div>
     </div>
   );

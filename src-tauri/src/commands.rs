@@ -44,7 +44,10 @@ use crate::storage::notes::NoteMeta;
 use crate::storage::notes::NotesStore;
 use crate::storage::paths::write_bootstrap_custom_dir;
 use crate::storage::paths::DataPaths;
-use crate::storage::privacy::{PrivacyDomain, PrivacySnapshot};
+use crate::storage::privacy::{
+    normalize_domain, normalize_protection_map, protection_enabled, PrivacySnapshot, MAIL_DOMAIN,
+    VAULT_DOMAIN,
+};
 use crate::storage::vault::VaultMaskedEntry;
 use crate::storage::vault::VaultPlainEntry;
 use crate::storage::vault::VaultStore;
@@ -130,6 +133,8 @@ pub struct PrivacySettingsData {
     pub lock_on_blur: bool,
     /// 是否启用 Windows Hello
     pub hello_enabled: bool,
+    /// 隐私锁保护范围（domain -> 是否启用；缺省视为启用）
+    pub protection: std::collections::HashMap<String, bool>,
 }
 
 impl Default for PrivacySettingsData {
@@ -138,8 +143,16 @@ impl Default for PrivacySettingsData {
             auto_lock_minutes: 5,
             lock_on_blur: false,
             hello_enabled: true,
+            protection: default_privacy_protection(),
         }
     }
+}
+
+fn default_privacy_protection() -> std::collections::HashMap<String, bool> {
+    let mut map = std::collections::HashMap::new();
+    map.insert(MAIL_DOMAIN.to_string(), true);
+    map.insert(VAULT_DOMAIN.to_string(), true);
+    map
 }
 
 fn default_orb_style() -> String {
@@ -3921,6 +3934,9 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
     // 透明度与磁贴尺寸做边界归一，防止手改配置文件后写入非法系数
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
     settings.normalize_font_settings();
+    settings.privacy.protection = normalize_protection_map(&settings.privacy.protection)
+        .into_iter()
+        .collect();
     Ok(settings)
 }
 
@@ -3933,6 +3949,9 @@ pub fn save_settings_to_paths(
     // 落盘前再归一一次字体字段：任何调用方（命令、导入备份、未来的批量入口）都绕不过去
     let mut normalized = settings.clone();
     normalized.normalize_font_settings();
+    normalized.privacy.protection = normalize_protection_map(&normalized.privacy.protection)
+        .into_iter()
+        .collect();
     let encoded = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
     atomic_write_with_snapshots(
         &settings_path,
@@ -3956,6 +3975,8 @@ pub fn reload_plugins_state(
         .map_err(|_| "插件状态锁已损坏".to_string())?;
     *guard = scanned.clone();
     let _ = app.emit("state:plugins-updated", &scanned);
+    drop(guard);
+    sync_privacy_domains(app, state, false);
     Ok(scanned)
 }
 
@@ -4218,7 +4239,7 @@ fn mail_privacy_locked(state: &AppState) -> bool {
     state
         .privacy
         .lock()
-        .map(|guard| guard.is_locked(PrivacyDomain::Mail, now_secs()))
+        .map(|guard| guard.is_locked(MAIL_DOMAIN, now_secs()))
         .unwrap_or(true)
 }
 
@@ -4245,6 +4266,54 @@ fn broadcast_privacy(app: &AppHandle, state: &AppState) {
     }
 }
 
+/// 由当前设置与已加载插件生成期望的隐私 domain 列表（内置 + 插件 privacy 卡片）
+fn privacy_domain_desired(
+    state: &AppState,
+    settings: &DockSettingsData,
+) -> std::collections::BTreeMap<String, bool> {
+    let mut desired = std::collections::BTreeMap::new();
+    for key in [MAIL_DOMAIN, VAULT_DOMAIN] {
+        desired.insert(
+            key.to_string(),
+            protection_enabled(&settings.privacy.protection, key),
+        );
+    }
+    if let Ok(plugins) = state.plugins.lock() {
+        for plugin in plugins.iter() {
+            for card_type in &plugin.manifest.contributes.card_types {
+                if card_type.privacy {
+                    let domain = format!("plugin:{}", card_type.type_id);
+                    desired.insert(
+                        domain.clone(),
+                        protection_enabled(&settings.privacy.protection, &domain),
+                    );
+                }
+            }
+        }
+    }
+    desired
+}
+
+/// 同步隐私 domain：启动时应用 protection 配置；插件变更时只增删 domain，保留已存在授权状态
+pub fn sync_privacy_domains(app: &AppHandle, state: &AppState, apply_protection: bool) {
+    let settings = load_settings_from_paths(&state.paths).unwrap_or_default();
+    let desired = privacy_domain_desired(state, &settings);
+    let changed = if let Ok(mut guard) = state.privacy.lock() {
+        guard.set_base_timeout(settings.privacy.auto_lock_minutes);
+        if apply_protection {
+            guard.apply_base_protection(&desired);
+            true
+        } else {
+            guard.sync_domains(&desired)
+        }
+    } else {
+        false
+    };
+    if apply_protection || changed {
+        broadcast_privacy(app, state);
+    }
+}
+
 /// 读取私密门禁状态
 #[tauri::command]
 pub fn privacy_status(state: State<'_, AppState>) -> Result<PrivacySnapshot, String> {
@@ -4262,14 +4331,15 @@ pub fn privacy_touch(
     domain: String,
     state: State<'_, AppState>,
 ) -> Result<PrivacySnapshot, String> {
-    let target = PrivacyDomain::parse(&domain)?;
+    let target = normalize_domain(&domain)?;
+    let now = now_secs();
     let snapshot = {
         let mut guard = state
             .privacy
             .lock()
             .map_err(|_| "隐私状态锁已损坏".to_string())?;
-        guard.touch(target, now_secs());
-        guard.snapshot(now_secs())
+        guard.touch(&target, now)?;
+        guard.snapshot(now)
     };
     broadcast_privacy(&app, &state);
     Ok(snapshot)
@@ -4282,14 +4352,15 @@ pub fn privacy_lock(
     domain: String,
     state: State<'_, AppState>,
 ) -> Result<PrivacySnapshot, String> {
-    let target = PrivacyDomain::parse(&domain)?;
+    let target = normalize_domain(&domain)?;
+    let now = now_secs();
     let snapshot = {
         let mut guard = state
             .privacy
             .lock()
             .map_err(|_| "隐私状态锁已损坏".to_string())?;
-        guard.lock(target);
-        guard.snapshot(now_secs())
+        guard.lock(&target)?;
+        guard.snapshot(now)
     };
     broadcast_privacy(&app, &state);
     Ok(snapshot)
@@ -4307,7 +4378,7 @@ pub async fn privacy_unlock_with_hello(
         };
 
         let state = app.state::<AppState>();
-        let target = PrivacyDomain::parse(&domain)?;
+        let target = normalize_domain(&domain)?;
         // 设置里关掉 Hello 后，前端应直接走主密码
         let hello_enabled = load_settings_from_paths(&state.paths)
             .map(|settings| settings.privacy.hello_enabled)
@@ -4326,7 +4397,7 @@ pub async fn privacy_unlock_with_hello(
                         .privacy
                         .lock()
                         .map_err(|_| "隐私状态锁已损坏".to_string())?;
-                    guard.unlock(target, now_secs());
+                    guard.unlock(&target, now_secs())?;
                     guard.snapshot(now_secs())
                 };
                 broadcast_privacy(&app, &state);
@@ -4365,7 +4436,7 @@ pub fn privacy_unlock_with_master_password(
     password: String,
     state: State<'_, AppState>,
 ) -> Result<PrivacySnapshot, String> {
-    let target = PrivacyDomain::parse(&domain)?;
+    let target = normalize_domain(&domain)?;
     if password.trim().is_empty() {
         return Err("master_password_invalid:密码不能为空".to_string());
     }
@@ -4379,7 +4450,7 @@ pub fn privacy_unlock_with_master_password(
             .privacy
             .lock()
             .map_err(|_| "隐私状态锁已损坏".to_string())?;
-        guard.unlock(target, now_secs());
+        guard.unlock(&target, now_secs())?;
         guard.snapshot(now_secs())
     };
     broadcast_privacy(&app, &state);
@@ -4402,6 +4473,46 @@ pub fn privacy_set_options(
     let _ = app.emit("state:settings-updated", &settings);
     Ok(settings.privacy)
 }
+
+/// 设置单个隐私领域的保护开关：关闭必须已解锁；开启会立即重新锁定
+#[tauri::command]
+pub fn privacy_set_protection(
+    app: AppHandle,
+    domain: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<PrivacySnapshot, String> {
+    let target = normalize_domain(&domain)?;
+    let now = now_secs();
+    {
+        let guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        if !guard.is_registered(&target) {
+            return Err(format!("未知的私密领域: {domain}"));
+        }
+        if !enabled && guard.is_locked(&target, now) {
+            return Err("请先解锁后再关闭该卡片的隐私锁".to_string());
+        }
+    }
+    let mut settings = load_settings_from_paths(&state.paths).unwrap_or_default();
+    settings.privacy.protection = normalize_protection_map(&settings.privacy.protection)
+        .into_iter()
+        .collect();
+    settings.privacy.protection.insert(target.clone(), enabled);
+    save_settings_to_paths(&state.paths, &settings)?;
+    let snapshot = {
+        let mut guard = state
+            .privacy
+            .lock()
+            .map_err(|_| "隐私状态锁已损坏".to_string())?;
+        guard.set_protection(&target, enabled)?;
+        guard.snapshot(now_secs())
+    };
+    broadcast_privacy(&app, &state);
+    Ok(snapshot)
+}
 /// 设置自动锁超时（分钟，0 表示不自动锁）
 #[tauri::command]
 pub fn privacy_set_timeout(
@@ -4410,13 +4521,16 @@ pub fn privacy_set_timeout(
     minutes: u32,
     state: State<'_, AppState>,
 ) -> Result<PrivacySnapshot, String> {
-    let target = PrivacyDomain::parse(&domain)?;
+    let target = normalize_domain(&domain)?;
     let snapshot = {
         let mut guard = state
             .privacy
             .lock()
             .map_err(|_| "隐私状态锁已损坏".to_string())?;
-        guard.set_timeout(target, minutes, now_secs());
+        if !guard.is_registered(&target) {
+            return Err(format!("未知的私密领域: {domain}"));
+        }
+        guard.set_timeout_all(minutes, now_secs());
         guard.snapshot(now_secs())
     };
     broadcast_privacy(&app, &state);
@@ -4765,14 +4879,11 @@ pub fn save_settings(
         .lock()
         .map(|mut guard| {
             let target = settings.privacy.auto_lock_minutes;
-            if guard.timeout(PrivacyDomain::Vault) == target
-                && guard.timeout(PrivacyDomain::Mail) == target
-            {
+            if guard.default_timeout() == target {
                 return false;
             }
             let now = now_secs();
-            guard.set_timeout(PrivacyDomain::Vault, target, now);
-            guard.set_timeout(PrivacyDomain::Mail, target, now);
+            guard.set_timeout_all(target, now);
             true
         })
         .unwrap_or(false);
@@ -5764,6 +5875,29 @@ mod tests {
     }
 
     #[test]
+    fn privacy_protection_legacy_keys_migrate_to_unified_domains() {
+        let (root, paths) = temp_paths("privacy_migration");
+        let settings = DockSettingsData::default();
+        let mut legacy = serde_json::to_value(&settings).unwrap();
+        legacy["privacy"]["protection"] = serde_json::json!({
+            "mail": false,
+            "vault": true
+        });
+        fs::write(
+            paths.config_dir.join("settings.json"),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_settings_from_paths(&paths).unwrap();
+        assert_eq!(loaded.privacy.protection.get(MAIL_DOMAIN), Some(&false));
+        assert_eq!(loaded.privacy.protection.get(VAULT_DOMAIN), Some(&true));
+        assert!(!loaded.privacy.protection.contains_key("mail"));
+        assert!(!loaded.privacy.protection.contains_key("vault"));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn legacy_settings_json_without_font_fields_uses_safe_defaults() {
         // 1.1.2 及更早版本的 settings.json 没有 fontFamily / fontScale：
         // 必须能读进来并回退「跟随系统默认字体 + 100% 缩放」，否则升级即丢设置。
@@ -6738,7 +6872,7 @@ mod tests {
 
         {
             let mut guard = state.privacy.lock().unwrap();
-            guard.unlock(PrivacyDomain::Mail, now_secs());
+            guard.unlock(MAIL_DOMAIN, now_secs()).unwrap();
         }
         assert!(ensure_mail_unlocked(&state, "读取通讯录").is_ok());
 
@@ -6844,7 +6978,7 @@ mod tests {
         // 解锁后完整返回邮件列表头
         {
             let mut guard = state.privacy.lock().unwrap();
-            guard.unlock(PrivacyDomain::Mail, now_secs());
+            guard.unlock(MAIL_DOMAIN, now_secs()).unwrap();
         }
         let unlocked_overview = build_mail_overview_in_folder(&state, 25, Some("inbox")).unwrap();
         assert_eq!(unlocked_overview.total_unread, 1);

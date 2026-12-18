@@ -139,9 +139,9 @@ flowchart LR
 | Exchange 统一通道 | `mail/ews_client.rs` | 通用 EWS SOAP over HTTPS 443 + NTLM/Basic（SChannel 复用）：一条通道完成收信（`FindItem`/`GetItem`）、已读同步（`UpdateItem`）、发件并自动保存「已发送」（`CreateItem SendAndSaveCopy`） |
 | SMTP 发件 | `mail/smtp_client.rs` + `mail/mime.rs` | SMTP 587 STARTTLS / 465 隐式 TLS；`AUTH PLAIN`、`AUTH LOGIN` 与 `AUTH NTLM`（`mail/ntlm.rs` MS-NLMP，支持 `域\账号` 与 UPN 兜底）；附件 ≤10MB 以 base64 过 IPC，后端组 MIME 后一次性 DATA |
 | 存档 | `imap_client::append_to_sent` | IMAP 模式发送成功后按 `\Sent` 特殊用途标记（兜底名称匹配）IMAP APPEND；失败只作为告警返回，不推翻「已发出」结论 |
-| 草稿 | `mail_drafts` 表 | 只存本地，`to/cc/bcc` 以 JSON 数组落库；草稿箱不进服务器（读写受 `mail` 隐私锁保护） |
+| 草稿 | `mail_drafts` 表 | 只存本地，`to/cc/bcc` 以 JSON 数组落库；草稿箱不进服务器（读写受 `plugin:mail` 统一隐私锁保护） |
 | 地址簿 | `mail/ldap_client.rs` / `mail/ews_client.rs` | 标准/IMAP 账号走 LDAP 389（RFC 2696 分页 + `uSNChanged` 增量）；Exchange 账号支持 EWS 个人联系人全量同步 + `ResolveNames` 企业 GAL 实时检索缓存；前端统一用 `pinyin-pro` 做全拼/首字母检索 |
-| 通道配置 | `mail_channel_settings` 表 | 与账号一对一独立成表；密码沿用 `VaultStore` 的 `mail:<account_id>` 条目（读写受 `mail` 隐私锁保护） |
+| 通道配置 | `mail_channel_settings` 表 | 与账号一对一独立成表；密码沿用 `VaultStore` 的 `mail:<account_id>` 条目（读写受 `plugin:mail` 统一隐私锁保护） |
 
 - 正文富文本用 TipTap 3，只开粗/斜/下划线/删除线/标题/列表/引用/链接/图片；发送前经 `src/shared/mailHtml.ts` 清洗并注入内联样式（Outlook 桌面版只认内联样式）。
 - 正文内嵌图片走 `multipart/related`：前端把 `data:` 配图抽成 `cid:` 引用并通过 `inlineImages` 上行，后端写入 `Content-ID`；配图不计入附件列表，与附件共享 10 MB 上限。
@@ -166,8 +166,8 @@ flowchart LR
 
 ### 新增一种扩展卡片的标准改动路径
 1. **声明清单与类型**：新扩展卡片一律以插件形式在 `bundled-plugins/<id>/manifest.json`（随应用分发）或用户插件目录的 `plugins/<id>/manifest.json` 中声明 `contributes.cardTypes`（明确 `unique` 与 `rendering: "sandbox" | "native"`，不再扩展 `CardKind`）。
-2. **后端支撑（按需）**：在 `src-tauri/src/storage/`（或业务子模块）建立持久化与单元测试，在 `src-tauri/src/commands.rs` 新增命令并于 `src-tauri/src/lib.rs` 的 `invoke_handler!` 注册（涉及独立存储时广播 `state:<domain>-updated` 且受隐私锁保护的命令须调用 `ensure_mail_unlocked` 类门禁）。
-3. **卡片组件 / 沙箱页面**：沙箱插件走 `PluginCardHost.tsx` + RPC Bridge；官方原生渲染卡片在 `src/components/` 新建 `<Name>Card.tsx` 并用 `<CardShell>` 包裹（含 `collapsed`、`variant="desktop" | "drawer"` 与弹窗 `data-hit-region="modal"` 适配），然后在 `src/components/CardContent.tsx` 分发对应 `pluginTypeId`。
+2. **后端支撑（按需）**：在 `src-tauri/src/storage/`（或业务子模块）建立持久化与单元测试，在 `src-tauri/src/commands.rs` 新增命令并于 `src-tauri/src/lib.rs` 的 `invoke_handler!` 注册（涉及独立存储时广播 `state:<domain>-updated` 且受隐私锁保护的命令须调用 `ensure_mail_unlocked` 类门禁）；隐私 domain 统一走 `PrivacyState` 动态 map，卡片私密属性由 `resolveCardPrivacy` 解析后由 `CardContent` 的 `PrivateCardGate` 统一门控。
+3. **卡片组件 / 沙箱页面**：沙箱插件走 `PluginCardHost.tsx` + RPC Bridge；官方原生渲染卡片在 `src/components/` 新建 `<Name>Card.tsx` 并用 `<CardShell>` 包裹（含 `collapsed`、`variant="desktop" | "drawer"` 与弹窗 `data-hit-region="modal"` 适配），然后在 `src/components/CardContent.tsx` 分发对应 `pluginTypeId`。私密卡片在插件 manifest 的 `cardTypes[]` 声明 `privacy: true`（核心卡片在 `CORE_PRIVACY_CARDS` 注册），锁定时由外层门控直接不挂载业务组件。
 4. **测试补齐**：在 `src/__tests__/` 增加组件测试（模拟桌面/抽屉状态、隐私锁与跨窗口事件广播）并在 Rust 侧补单测。
 
 ### 扩展开发与文档

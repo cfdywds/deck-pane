@@ -696,11 +696,10 @@ pub fn run() {
                 loaded_plugins,
             );
             let reminder_wakeup = Arc::clone(&state.reminder_wakeup);
-            // 必须在 AppState::new 之后写入，否则启动时永远停留在默认 5 分钟超时
-            if let Ok(mut guard) = state.privacy.lock() {
-                guard.set_base_timeout(settings.privacy.auto_lock_minutes);
-            }
             app.manage(state);
+            if let Some(state_ref) = app.try_state::<AppState>() {
+                commands::sync_privacy_domains(app.handle(), &state_ref, true);
+            }
             crate::reminders::scheduler::start(app.handle().clone(), reminder_wakeup);
             if let Err(err) = ingress_runtime.reconcile(app.handle(), ingress_enabled, ingress_port)
             {
@@ -928,6 +927,7 @@ pub fn run() {
             commands::privacy_lock_all,
             commands::privacy_set_options,
             commands::privacy_set_timeout,
+            commands::privacy_set_protection,
             commands::set_desktop_icons_hidden,
             commands::restore_desktop_icons_if_dirty,
             commands::update_desktop_hit_rects,

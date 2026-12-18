@@ -45,6 +45,8 @@ const ipcMocks = vi.hoisted(() => ({
   deleteMailDraft: vi.fn(),
   queryContacts: vi.fn(),
   privacyStatus: vi.fn(),
+  listenPrivacyUpdated: vi.fn(),
+  privacyUnlockWithHello: vi.fn(),
   listenMailUpdated: vi.fn(),
   listenDrawerShown: vi.fn(),
 }));
@@ -250,8 +252,13 @@ beforeEach(() => {
   ipcMocks.deleteMailDraft.mockResolvedValue(true);
   ipcMocks.queryContacts.mockResolvedValue([]);
   ipcMocks.privacyStatus.mockResolvedValue({
-    vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
-    mail: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    "core:vault": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    "plugin:mail": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  });
+  ipcMocks.listenPrivacyUpdated.mockResolvedValue(() => {});
+  ipcMocks.privacyUnlockWithHello.mockResolvedValue({
+    "core:vault": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    "plugin:mail": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
   });
   ipcMocks.listenMailUpdated.mockResolvedValue(() => {});
   ipcMocks.listenDrawerShown.mockResolvedValue(() => {});
@@ -1541,62 +1548,71 @@ describe("CardContent 与卡片画廊接入", () => {
     expect(composeDialog).toHaveTextContent("张爱丽");
   });
 
-  it("隐私锁锁定期间启动 3 秒及定时间隔自动后台检查未读数，并在遮罩更新未读提示而不泄露明细", async () => {
+  it("隐私锁锁定时 CardContent 只渲染锁态外壳：不挂载 MailCard、不发起邮箱请求，解锁后恢复", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    ipcMocks.privacyStatus.mockResolvedValue({
-      vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
-      mail: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
-    });
-    ipcMocks.queryMailOverview.mockResolvedValue({
-      accounts: [{ ...QQ_ACCOUNT, unreadCount: 0 }],
-      messages: [],
-      totalUnread: 0,
-      locked: false,
-      lockedReason: null,
-    });
-    ipcMocks.syncMailAccounts
-      .mockResolvedValueOnce({
-        accounts: [{ ...QQ_ACCOUNT, unreadCount: 2 }],
-        messages: [QQ_UNREAD],
-        totalUnread: 2,
-        locked: false,
-        lockedReason: null,
-      })
-      .mockResolvedValueOnce({
-        accounts: [{ ...QQ_ACCOUNT, unreadCount: 4 }],
-        messages: [QQ_UNREAD],
-        totalUnread: 4,
-        locked: false,
-        lockedReason: null,
-      });
+    const lockedMailSnapshot = {
+      "core:vault": { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      "plugin:mail": { enabled: true, unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+    };
+    const unlockedMailSnapshot = {
+      "core:vault": { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      "plugin:mail": { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    };
+    ipcMocks.privacyStatus.mockResolvedValue(lockedMailSnapshot);
+    ipcMocks.privacyUnlockWithHello.mockResolvedValue(unlockedMailSnapshot);
+    const mailPlugin = {
+      manifest: {
+        apiVersion: "1.0" as const,
+        id: "builtin.mail",
+        name: "邮箱聚合",
+        version: "1.0.0",
+        permissions: ["net.fetch"],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "mail",
+              title: "邮箱聚合",
+              entry: "",
+              rendering: "native" as const,
+              privacy: true,
+              defaultSize: { width: 352, height: 384 },
+              unique: true,
+            },
+          ],
+        },
+      },
+      pluginDir: "/plugins/builtin.mail",
+      themes: [],
+    };
 
-    renderMailCard();
+    render(
+      <CardContent
+        card={buildCard({ kind: "plugin", pluginTypeId: "mail" })}
+        plugins={[mailPlugin]}
+        enabledPluginIds={["builtin.mail"]}
+        dockEdge="right"
+        themeTokens={{}}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
 
     expect(await screen.findByTestId("privacy-lock-overlay")).toBeInTheDocument();
-    expect(screen.queryByTestId("mail-refresh")).not.toBeInTheDocument();
-    expect(
-      screen.getByText("为保护隐私，内容已隐藏；系统每 5 分钟自动检查未读。"),
-    ).toBeInTheDocument();
-
-    // 启动约 3 秒后自动首次后台检查新邮件，且绝不泄露正文明细
+    expect(screen.getByText("邮箱聚合已锁定")).toBeInTheDocument();
+    expect(ipcMocks.queryMailOverview).not.toHaveBeenCalled();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_100);
     });
-    await waitFor(() => {
-      expect(ipcMocks.syncMailAccounts).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("mail-unread-badge")).toHaveTextContent("2");
-    });
-    expect(screen.getByText("当前有 2 封未读邮件，解锁后查看详情。")).toBeInTheDocument();
-    expect(screen.queryByText("QQ 未读邮件")).not.toBeInTheDocument();
+    expect(ipcMocks.syncMailAccounts).not.toHaveBeenCalled();
 
-    // 到达下一个 5 分钟周期后再次自动同步未读数
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-    });
+    fireEvent.click(screen.getByTestId("privacy-unlock-button"));
     await waitFor(() => {
-      expect(ipcMocks.syncMailAccounts).toHaveBeenCalledTimes(2);
-      expect(screen.getByTestId("mail-unread-badge")).toHaveTextContent("4");
+      expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("plugin:mail");
     });
+    expect(await screen.findByTestId("mail-item-acc-qq-101")).toBeInTheDocument();
+    expect(ipcMocks.queryMailOverview).toHaveBeenCalled();
   });
 
   it("窗口隐藏态（document.hidden）错过自动同步后，切回可见时通过 visibilitychange 立即补拉", async () => {

@@ -73,9 +73,7 @@ import { clampFontScale, resolveCardPresentation, resolveFontFamilyStack, splitC
 import { CardShell } from "./CardShell";
 import { CompactMailPill } from "./CompactMailPill";
 import { ModalPortal } from "./ModalPortal";
-import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { useCardPreview } from "../shared/cardPreview";
-import { usePrivacyLock } from "../shared/usePrivacyLock";
 import { useThemeAppearance, useThemeFontSettings } from "../shared/useThemeFontScale";
 import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
 import { ContactAvatar } from "./mail/Avatar";
@@ -697,16 +695,12 @@ export function MailCard({
   onDeleteCard,
 }: Props) {
   const { embedded: isCardPreview } = useCardPreview();
-  const privacy = usePrivacyLock("mail");
   const themeAppearance = useThemeAppearance();
   const presentation = resolveCardPresentation(card, themeAppearance, variant);
   const isCompactPill = presentation.variant === "compact";
-  const [compactUnlockOpen, setCompactUnlockOpen] = useState(false);
   const [compactMailboxOpen, setCompactMailboxOpen] = useState(false);
   // 阅读预览 iframe 是独立文档：字体族与基础阅读字号按当前全局设置算好再注入
   const fontSettings = useThemeFontSettings();
-  const privacyLockedRef = useRef(privacy.locked);
-  privacyLockedRef.current = privacy.locked;
   /* ---------- 总览与导航状态 ---------- */
   const [overview, setOverview] = useState<MailOverview>(() => emptyMailOverview());
   const [activeNav, setActiveNav] = useState<MailNavSection>("inbox");
@@ -809,7 +803,7 @@ export function MailCard({
 
   // 附件下载位置选择弹窗按 Esc 关闭（正在打开原生系统文件夹选择框时不误关）
   useEffect(() => {
-    if (!attachmentPrompt || privacy.locked) {
+    if (!attachmentPrompt) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -821,7 +815,7 @@ export function MailCard({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [attachmentPrompt, privacy.locked]);
+  }, [attachmentPrompt]);
 
   // 主题 D 邮箱浮层按 Esc 关闭；详情/设置/写信弹窗打开时交给内层处理
   useEffect(() => {
@@ -837,7 +831,6 @@ export function MailCard({
         settingsOpen ||
         accountFormMode !== null ||
         composeOpen ||
-        compactUnlockOpen ||
         attachmentPrompt !== null
       ) {
         return;
@@ -853,7 +846,6 @@ export function MailCard({
     settingsOpen,
     accountFormMode,
     composeOpen,
-    compactUnlockOpen,
     attachmentPrompt,
   ]);
 
@@ -865,14 +857,12 @@ export function MailCard({
           accountFormMode !== null ||
           composeOpen ||
           detailState !== null ||
-          compactUnlockOpen ||
           attachmentPrompt !== null,
       ),
     );
   }, [
     accountFormMode,
     attachmentPrompt,
-    compactUnlockOpen,
     composeOpen,
     detailState,
     onModalOpenChange,
@@ -887,16 +877,12 @@ export function MailCard({
   const reloadOverview = useCallback(async (limit: number, folder?: MailFolder) => {
     const seq = ++overviewSeqRef.current;
     try {
-      const targetFolder = privacyLockedRef.current ? "inbox" : folder ?? activeFolderRef.current;
+      const targetFolder = folder ?? activeFolderRef.current;
       const snapshot =
         targetFolder === "sent"
           ? await queryMailOverview(limit, "sent")
           : await queryMailOverview(limit);
       const normalized = normalizeOverview(snapshot);
-      // 双重兜底：隐私锁锁定期间仅保留未读计数与账号摘要，清空邮件明细
-      if (privacyLockedRef.current && normalized.messages.length > 0) {
-        normalized.messages = [];
-      }
       if (seq === overviewSeqRef.current) {
         setOverview(normalized);
         setErrorTip(null);
@@ -928,9 +914,8 @@ export function MailCard({
       missedAutoSyncRef.current = false;
       setSyncBusy(true);
       setErrorTip(null);
-      const targetFolder: MailFolder = privacyLockedRef.current
-        ? "inbox"
-        : folderOverride ?? activeFolderRef.current;
+      const targetFolder: MailFolder =
+        folderOverride ?? activeFolderRef.current;
       try {
         const snapshot =
           targetFolder === "sent"
@@ -941,9 +926,6 @@ export function MailCard({
           // 写回前推进 overviewSeqRef，使在途的旧 reloadOverview 缓存无法反向覆写新同步结果。
           if (syncSeq === syncSeqRef.current && targetFolder === activeFolderRef.current) {
             const normalized = normalizeOverview(snapshot);
-            if (privacyLockedRef.current && normalized.messages.length > 0) {
-              normalized.messages = [];
-            }
             overviewSeqRef.current += 1;
             setOverview(normalized);
           }
@@ -969,14 +951,6 @@ export function MailCard({
   autoSyncMinutesRef.current = autoSyncMinutes;
 
   // 解锁瞬间自动拉取当前文件夹列表与草稿（无需等切屏或手动点刷新）
-  const prevPrivacyLockedRef = useRef(privacy.locked);
-  useEffect(() => {
-    if (prevPrivacyLockedRef.current && !privacy.locked) {
-      void refreshRef.current();
-    }
-    prevPrivacyLockedRef.current = privacy.locked;
-  }, [privacy.locked]);
-
   // autoSyncMinutes > 0 时：启动约 3 秒先静默收件一次，再按配置间隔定期同步，卸载或配置为 0 时清理定时器。
   // 若启动或定时触发时窗口处于隐藏态（document.hidden），记录 missedAutoSyncRef，待恢复可见/打开抽屉时立即补拉一次。
   const initialAutoSyncDoneRef = useRef(false);
@@ -1091,7 +1065,7 @@ export function MailCard({
   const contactsAccountId = selectedAccountId ?? overview.accounts[0]?.id ?? null;
   useEffect(() => {
     let active = true;
-    if (privacy.locked || !contactsAccountId) {
+    if (!contactsAccountId) {
       setContacts([]);
       return undefined;
     }
@@ -1128,36 +1102,25 @@ export function MailCard({
       active = false;
       unlisten?.();
     };
-  }, [contactsAccountId, privacy.locked]);
+  }, [contactsAccountId]);
 
   /* ---------- 本地草稿（锁定时拒绝加载并清空内存，随 mail-updated 同步刷新） ---------- */
   const reloadDrafts = useCallback(async () => {
-    if (privacy.locked) {
-      setDrafts([]);
-      return;
-    }
     try {
       setDrafts(await listMailDrafts(null));
     } catch {
       setDrafts([]);
     }
-  }, [privacy.locked]);
+  }, []);
 
   const reloadDraftsRef = useRef(reloadDrafts);
   reloadDraftsRef.current = reloadDrafts;
 
   useEffect(() => {
-    if (privacy.locked) {
-      setDrafts([]);
-      return;
-    }
     void reloadDrafts();
-  }, [privacy.locked, reloadDrafts]);
+  }, [reloadDrafts]);
 
   useEffect(() => {
-    if (privacy.locked) {
-      return undefined;
-    }
     let active = true;
     let unlisten: (() => void) | undefined;
     void listenMailUpdated(() => {
@@ -1177,7 +1140,7 @@ export function MailCard({
       active = false;
       unlisten?.();
     };
-  }, [privacy.locked]);
+  }, []);
 
   const handleSelectNav = useCallback(
     (next: MailNavSection) => {
@@ -1186,7 +1149,7 @@ export function MailCard({
       if (next === "inbox" || next === "sent") {
         activeFolderRef.current = next;
         void reloadOverview(fetchLimit, next);
-        if (next === "sent" && !sentSyncedOnceRef.current && !privacyLockedRef.current) {
+        if (next === "sent" && !sentSyncedOnceRef.current) {
           sentSyncedOnceRef.current = true;
           void handleSync(null, "sent");
         }
@@ -2841,26 +2804,6 @@ export function MailCard({
   };
 
   const renderContent = () => {
-    // 私密门禁优先于保险箱锁定：锁定期间正文组件不挂载，但保留未读计数提示引导解锁
-    if (privacy.locked) {
-      const unreadHint =
-        overview.totalUnread > 0
-          ? `当前有 ${overview.totalUnread} 封未读邮件，解锁后查看详情。`
-          : autoSyncMinutes > 0
-            ? `为保护隐私，内容已隐藏；系统每 ${autoSyncMinutes} 分钟自动检查未读。`
-            : "为保护隐私，内容已隐藏；解锁后可手动收件。";
-      return (
-        <PrivacyLockOverlay
-          title="邮箱"
-          hint={unreadHint}
-          busy={privacy.busy}
-          error={privacy.error ?? errorTip ?? undefined}
-          needPassword={privacy.needPassword}
-          onUnlock={() => void privacy.unlock()}
-          onUnlockWithPassword={(pw) => privacy.unlock(pw)}
-        />
-      );
-    }
     if (overview.locked) {
       return (
         <div
@@ -2991,18 +2934,7 @@ export function MailCard({
         {isCompactPill ? (
           <CompactMailPill
             totalUnread={overview.totalUnread}
-            privacyLocked={privacy.locked}
             onToggle={() => {
-              if (privacy.locked) {
-                if (privacy.needPassword) {
-                  setCompactUnlockOpen(true);
-                } else {
-                  void privacy.unlock().then((ok) => {
-                    if (!ok) setCompactUnlockOpen(true);
-                  });
-                }
-                return;
-              }
               const next = !compactMailboxOpen;
               setCompactMailboxOpen(next);
               if (next && autoSyncMinutesRef.current > 0 && missedAutoSyncRef.current) {
@@ -3020,12 +2952,12 @@ export function MailCard({
           />
         ) : (
           <div className="space-y-2">
-            {errorTip && !privacy.locked && (
+            {errorTip && (
               <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
                 {errorTip}
               </div>
             )}
-            {sendTip && !privacy.locked && (
+            {sendTip && (
               <div
                 className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words"
                 data-testid="mail-send-tip"
@@ -3038,37 +2970,8 @@ export function MailCard({
         )}
       </CardShell>
 
-      {isCompactPill && privacy.locked && compactUnlockOpen && (
-        <ModalPortal>
-          <div
-            data-hit-region="modal"
-            onClick={() => setCompactUnlockOpen(false)}
-            className="fixed inset-0 z-[75] flex items-center justify-center td-backdrop p-4"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-80 rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4"
-            >
-              <PrivacyLockOverlay
-                title="解锁邮箱聚合"
-                hint={
-                  overview.totalUnread > 0
-                    ? `${overview.totalUnread} 封未读邮件待查看`
-                    : "解锁后可查看收件箱并写信"
-                }
-                busy={privacy.busy}
-                error={privacy.error ?? errorTip ?? undefined}
-                needPassword={privacy.needPassword}
-                onUnlock={() => void privacy.unlock()}
-                onUnlockWithPassword={(pw) => privacy.unlock(pw)}
-              />
-            </div>
-          </div>
-        </ModalPortal>
-      )}
-
       {/* 主题 D 紧凑胶囊点击后展开的完整邮箱浮层：复用 renderContent，保证与标准卡功能一致 */}
-      {isCompactPill && compactMailboxOpen && !privacy.locked && (
+      {isCompactPill && compactMailboxOpen && (
         <ModalPortal>
           <div
             data-testid="mail-compact-popover"
@@ -4322,7 +4225,7 @@ export function MailCard({
         </ModalPortal>
       )}
 
-      {attachmentPrompt && !privacy.locked && (
+      {attachmentPrompt && (
         <ModalPortal>
           <div
             data-hit-region="modal"
@@ -4438,7 +4341,7 @@ export function MailCard({
         </ModalPortal>
       )}
 
-      {composeOpen && !privacy.locked && (
+      {composeOpen && (
         <ComposeModal
           accounts={overview.accounts}
           defaultAccountId={selectedAccountId ?? overview.accounts[0]?.id ?? null}

@@ -1,12 +1,13 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LayoutGrid, Minus, Square, X } from "lucide-react";
+import { LayoutGrid, Mail, Minus, ShieldCheck, Square, X } from "lucide-react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
 import { FontSettingsSection } from "../components/FontSettingsSection";
 import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
+import { ModalPortal } from "../components/ModalPortal";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
 import { exportBackupJson, isTauriRuntime, openDataDir } from "../shared/ipc";
 import { getAdjacentEdges } from "../shared/ipc";
@@ -47,6 +48,21 @@ import {
   resolveEffectiveDesktopChrome,
   resolveThemeAppearance,
 } from "../shared/themeEngine";
+import {
+  privacySetProtection,
+  privacyUnlockWithHello,
+  privacyUnlockWithMasterPassword,
+} from "../shared/ipc";
+import { describeHelloError, isDomainLocked } from "../shared/usePrivacyLock";
+import {
+  getPrivacyProtection,
+  listPrivateCardTypes,
+  normalizePrivacyDomain,
+  withPrivacyProtection,
+  MAIL_DOMAIN,
+  VAULT_DOMAIN,
+} from "../shared/cardPrivacy";
+import { setPrivacySnapshot, usePrivacySnapshot } from "../shared/privacyStore";
 import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
 import { resolveActiveTheme } from "../shared/themeEngine";
@@ -308,6 +324,16 @@ export function SettingsApp({
     initialSettings?.customDataDir ?? "",
   );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const privacySnapshot = usePrivacySnapshot();
+  const [protectionDialog, setProtectionDialog] = useState<{
+    domain: string;
+    name: string;
+    locked: boolean;
+    stage: "confirm" | "password";
+    busy: boolean;
+    error: string | null;
+    password: string;
+  } | null>(null);
   const [reminderTestNotice, setReminderTestNotice] = useState<string | null>(null);
   const [ingressStatus, setIngressStatus] = useState<IngressStatus | null>(null);
   const [ingressPortDraft, setIngressPortDraft] = useState("");
@@ -601,6 +627,137 @@ export function SettingsApp({
     },
     [],
   );
+
+  const privateCards = useMemo(() => listPrivateCardTypes(plugins), [plugins]);
+  const dialogDomain = protectionDialog
+    ? normalizePrivacyDomain(protectionDialog.domain)
+    : null;
+
+  const isPrivacyProtected = useCallback(
+    (domain: string) => getPrivacyProtection(settings.privacy.protection, domain),
+    [settings.privacy.protection],
+  );
+
+  const savePrivacyProtection = useCallback(
+    async (domain: string, enabled: boolean) => {
+      await updateAndSaveSettings({
+        ...settings,
+        privacy: {
+          ...settings.privacy,
+          protection: withPrivacyProtection(
+            settings.privacy.protection,
+            domain,
+            enabled,
+          ),
+        },
+      });
+    },
+    [settings, updateAndSaveSettings],
+  );
+
+  const disablePrivacyProtection = useCallback(
+    async (domain: string, name: string) => {
+      try {
+        const normalized = normalizePrivacyDomain(domain);
+        const nextSnapshot = await privacySetProtection(normalized, false);
+        if (nextSnapshot) setPrivacySnapshot(nextSnapshot);
+        await savePrivacyProtection(normalized, false);
+        setProtectionDialog(null);
+        setStatusNotice(`已关闭「${name}」的隐私锁`);
+      } catch (err) {
+        setProtectionDialog((prev) =>
+          prev
+            ? {
+                ...prev,
+                busy: false,
+                error: err instanceof Error ? err.message : "关闭隐私锁失败",
+              }
+            : prev,
+        );
+      }
+    },
+    [savePrivacyProtection],
+  );
+
+  const handleTogglePrivacyProtection = useCallback(
+    (domain: string, name: string) => {
+      const normalized = normalizePrivacyDomain(domain);
+      if (!isPrivacyProtected(domain)) {
+        void (async () => {
+          try {
+            const nextSnapshot = await privacySetProtection(normalized, true);
+            if (nextSnapshot) setPrivacySnapshot(nextSnapshot);
+            await savePrivacyProtection(normalized, true);
+            setStatusNotice(`已开启「${name}」的隐私锁`);
+          } catch (err) {
+            setStatusNotice(err instanceof Error ? err.message : "开启隐私锁失败");
+          }
+        })();
+        return;
+      }
+      setProtectionDialog({
+        domain: normalized,
+        name,
+        locked: isDomainLocked(privacySnapshot, normalized),
+        stage: "confirm",
+        busy: false,
+        error: null,
+        password: "",
+      });
+    },
+    [isPrivacyProtected, privacySnapshot, savePrivacyProtection],
+  );
+
+  const handleConfirmDisableProtection = useCallback(async () => {
+    const dialog = protectionDialog;
+    if (!dialog || dialog.busy) return;
+    if (!dialog.locked) {
+      setProtectionDialog({ ...dialog, busy: true, error: null });
+      await disablePrivacyProtection(dialog.domain, dialog.name);
+      return;
+    }
+    setProtectionDialog({ ...dialog, busy: true, error: null });
+    try {
+      const nextSnapshot = await privacyUnlockWithHello(dialog.domain);
+      if (nextSnapshot) setPrivacySnapshot(nextSnapshot);
+    } catch (err) {
+      setProtectionDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              stage: "password",
+              busy: false,
+              error: describeHelloError(err),
+              password: "",
+            }
+          : prev,
+      );
+      return;
+    }
+    await disablePrivacyProtection(dialog.domain, dialog.name);
+  }, [disablePrivacyProtection, protectionDialog]);
+
+  const handleConfirmDisableWithPassword = useCallback(async () => {
+    const dialog = protectionDialog;
+    if (!dialog || dialog.busy || !dialog.password.trim()) return;
+    const password = dialog.password;
+    setProtectionDialog({ ...dialog, busy: true, error: null, password: "" });
+    try {
+      const nextSnapshot = await privacyUnlockWithMasterPassword(
+        dialog.domain,
+        password,
+      );
+      if (nextSnapshot) setPrivacySnapshot(nextSnapshot);
+    } catch (err) {
+      setProtectionDialog((prev) =>
+        prev
+          ? { ...prev, busy: false, error: describeHelloError(err) }
+          : prev,
+      );
+      return;
+    }
+    await disablePrivacyProtection(dialog.domain, dialog.name);
+  }, [disablePrivacyProtection, protectionDialog]);
 
   const handleCheckAppUpdate = useCallback(async () => {
     if (checkingAppUpdate || installingAppUpdate) {
@@ -2876,6 +3033,107 @@ export function SettingsApp({
                 className="w-4 h-4 shrink-0"
               />
             </label>
+
+            <div className="pt-3 border-t border-[var(--td-card-border)] space-y-2.5">
+              <div>
+                <h2 className="text-sm font-semibold">隐私锁保护范围</h2>
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                  选择哪些卡片需要解锁后才能查看。关闭后无需解锁即可直接查看内容，也不参与自动锁与失焦即锁
+                </p>
+              </div>
+              <div className="space-y-2">
+                {privateCards.map((item) => {
+                  const protectedNow = isPrivacyProtected(item.domain);
+                  const isMail = item.domain === MAIL_DOMAIN;
+                  const isVault = item.domain === VAULT_DOMAIN;
+                  const icon = isMail ? (
+                    <Mail size={15} />
+                  ) : (
+                    <ShieldCheck size={15} />
+                  );
+                  const iconClass = isVault
+                    ? "bg-emerald-500/10 text-emerald-700"
+                    : "bg-[var(--td-accent)]/10 text-[var(--td-accent)]";
+                  const protectedDesc = isMail
+                    ? "启动、切回窗口或闲置超时后需要解锁才能查看邮件"
+                    : isVault
+                      ? "每次启动仍需解锁，锁屏幕、闲置超时或失焦时隐藏凭据"
+                      : "启动、切回窗口或闲置超时后需要解锁才能查看卡片内容";
+                  return (
+                    <div
+                      key={item.domain}
+                      className={`flex items-center gap-3 rounded-xl border px-3 py-2 ${
+                        protectedNow
+                          ? "border-[var(--td-card-border)]"
+                          : "border-amber-500/30 bg-amber-500/[0.04]"
+                      }`}
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${iconClass}`}
+                      >
+                        {icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-semibold text-[var(--td-text-primary)]">
+                            {item.title}
+                          </span>
+                          {item.pluginName && !isMail && (
+                            <span className="text-[0.5625rem] text-[var(--td-text-muted)]">
+                              {item.pluginName}
+                            </span>
+                          )}
+                          <span
+                            className="text-[0.5625rem] font-semibold rounded-full px-1.5 py-0.5"
+                            style={
+                              protectedNow
+                                ? {
+                                    backgroundColor:
+                                      "color-mix(in srgb, var(--td-accent) 14%, transparent)",
+                                    color: "var(--td-accent)",
+                                  }
+                                : {
+                                    backgroundColor: "rgba(245, 158, 11, 0.16)",
+                                    color: "#b45309",
+                                  }
+                            }
+                          >
+                            {protectedNow ? "受保护" : "隐私锁已关闭"}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[0.625rem] text-[var(--td-text-secondary)] leading-relaxed">
+                          {protectedNow
+                            ? protectedDesc
+                            : "启动、切回窗口和点击卡片都直接显示内容，不参与自动锁与失焦即锁"}
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        className="td-switch shrink-0"
+                        checked={protectedNow}
+                        aria-label={`${item.title}隐私锁`}
+                        onChange={() =>
+                          handleTogglePrivacyProtection(item.domain, item.title)
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <div
+                className="rounded-xl px-3 py-2 text-[0.625rem] leading-relaxed"
+                style={{
+                  backgroundColor: "rgba(245, 158, 11, 0.12)",
+                  color: "#b45309",
+                }}
+              >
+                ⚠ 关闭隐私锁后卡片内容无需解锁即可直接查看：邮箱主题、正文与附件信息仍明文保存在本地{" "}
+                <code>data.db</code>；保险箱条目仍由宿主加密存储；插件自行保存的数据不会由宿主自动加密。
+              </div>
+              <p className="text-[0.625rem] text-[var(--td-text-muted)] leading-relaxed">
+                关闭当前处于锁定状态的卡片保护时，需要先通过 Windows Hello 或主密码验证；重新开启保护会立即锁定该卡片。
+              </p>
+            </div>
           </section>
         )}
 
@@ -2966,6 +3224,158 @@ export function SettingsApp({
         )}
       </main>
       </div>
+      {protectionDialog && (
+        <ModalPortal>
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center td-backdrop p-4"
+            onClick={() => {
+              if (!protectionDialog.busy) {
+                setProtectionDialog(null);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`关闭${protectionDialog.name}隐私锁`}
+              data-testid="privacy-protection-dialog"
+              onClick={(event) => event.stopPropagation()}
+              className="w-full max-w-md rounded-2xl border border-[var(--td-card-border)] td-modal-surface p-5 space-y-3 text-xs text-[var(--td-text-primary)] shadow-2xl"
+            >
+              <div className="flex items-start gap-2.5">
+                <span
+                  className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                  style={{
+                    backgroundColor: "rgba(245, 158, 11, 0.16)",
+                    color: "#b45309",
+                  }}
+                >
+                  ⚠
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold">
+                    关闭{protectionDialog.name}的隐私锁？
+                  </h3>
+                  <p className="text-[0.625rem] text-[var(--td-text-secondary)] mt-0.5">
+                    {protectionDialog.locked
+                      ? "当前处于锁定状态，需要先验证身份"
+                      : "关闭后无需解锁即可直接查看内容"}
+                  </p>
+                </div>
+              </div>
+              <p className="text-[0.6875rem] leading-relaxed text-[var(--td-text-secondary)]">
+                关闭后，{protectionDialog.name}在启动、切回窗口和闲置时都不会再锁定，也不需要解锁即可查看{dialogDomain === MAIL_DOMAIN ? "邮件列表与正文" : dialogDomain === VAULT_DOMAIN ? "保险箱凭据" : "卡片内容"}。
+              </p>
+              <div
+                className="rounded-xl px-3 py-2 text-[0.625rem] leading-relaxed"
+                style={{
+                  backgroundColor: "rgba(245, 158, 11, 0.12)",
+                  color: "#b45309",
+                }}
+              >
+                {dialogDomain === MAIL_DOMAIN
+                  ? "邮件主题、正文与附件信息仍以明文保存在本地 data.db，关闭隐私锁不会加密它们。请仅在可信设备上执行此操作。"
+                  : dialogDomain === VAULT_DOMAIN
+                    ? "保险箱条目仍由宿主加密存储，关闭隐私锁不等于导出明文；若配置了主密码，打开保险箱仍需输入主密码。"
+                    : "关闭后该插件卡片内容无需解锁即可查看；插件自行保存的数据（pluginConfig、插件目录、网络）不会由宿主自动加密。"}
+              </div>
+              {protectionDialog.stage === "password" ? (
+                <div className="space-y-2">
+                  {protectionDialog.error && (
+                    <p className="text-[0.625rem] text-red-500 leading-relaxed">
+                      {protectionDialog.error}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      autoFocus
+                      value={protectionDialog.password}
+                      onChange={(event) =>
+                        setProtectionDialog((prev) =>
+                          prev ? { ...prev, password: event.target.value } : prev,
+                        )
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          void handleConfirmDisableWithPassword();
+                        }
+                      }}
+                      placeholder="输入主密码"
+                      aria-label="主密码"
+                      className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-xs border border-[var(--td-card-border)] td-input-surface text-[var(--td-text-primary)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmDisableWithPassword()}
+                      disabled={
+                        protectionDialog.busy || !protectionDialog.password.trim()
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium disabled:opacity-50 shrink-0"
+                    >
+                      {protectionDialog.busy ? "验证中…" : "确认"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {protectionDialog.locked && (
+                    <div className="flex items-center gap-2 text-[0.625rem] text-[var(--td-text-secondary)]">
+                      <span
+                        className="w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: "rgba(2, 132, 199, 0.12)",
+                          color: "#0284c7",
+                        }}
+                      >
+                        ✓
+                      </span>
+                      确认关闭前将调用 Windows Hello；不可用时回退到主密码验证。
+                    </div>
+                  )}
+                  {protectionDialog.error && (
+                    <p className="text-[0.625rem] text-red-500 leading-relaxed">
+                      {protectionDialog.error}
+                    </p>
+                  )}
+                </>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setProtectionDialog(null)}
+                  disabled={protectionDialog.busy}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--td-card-border)] bg-[var(--td-card-bg)] text-xs hover:bg-[var(--td-item-bg)] disabled:opacity-50"
+                >
+                  取消
+                </button>
+                {protectionDialog.stage === "confirm" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmDisableProtection()}
+                    disabled={protectionDialog.busy}
+                    className="px-3 py-1.5 rounded-lg border border-red-500/30 bg-red-500/5 text-red-600 text-xs font-medium hover:bg-red-500/10 disabled:opacity-50"
+                  >
+                    {protectionDialog.busy
+                      ? "验证中…"
+                      : protectionDialog.locked
+                        ? "关闭保护并验证身份"
+                        : "关闭保护"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setProtectionDialog(null)}
+                  disabled={protectionDialog.busy}
+                  className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-xs font-medium disabled:opacity-50"
+                >
+                  保持保护
+                </button>
+              </div>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
       <DeckTooltipHost />
     </div>
   );

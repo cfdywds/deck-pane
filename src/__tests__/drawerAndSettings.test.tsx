@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoadedPlugin, PluginUpdateInfo } from "../shared/ipc";
-import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings, IngressStatus } from "../shared/types";
+import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings, IngressStatus, PrivacySnapshot } from "../shared/types";
 import { DrawerApp } from "../windows/DrawerApp";
 import { SettingsApp } from "../windows/SettingsApp";
 
@@ -88,6 +88,36 @@ const ipcMocks = vi.hoisted(() => ({
   getIngressStatus: vi.fn<() => Promise<IngressStatus>>(),
   rotateIngressToken: vi.fn<() => Promise<IngressStatus>>(),
   copyIngressToken: vi.fn(async () => undefined),
+  privacyStatus: vi.fn(async (): Promise<PrivacySnapshot> => ({
+    vault: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  })),
+  listenPrivacyUpdated: vi.fn(async () => () => {}),
+  privacySetOptions: vi.fn(),
+  privacySetTimeout: vi.fn(),
+  privacySetProtection: vi.fn(
+    async (
+      domain: "vault" | "mail",
+      enabled: boolean,
+    ): Promise<PrivacySnapshot> => ({
+      vault:
+        domain === "vault"
+          ? { enabled, unlockedUntil: enabled ? null : 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 }
+          : { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      mail:
+        domain === "mail"
+          ? { enabled, unlockedUntil: enabled ? null : 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 }
+          : { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    }),
+  ),
+  privacyUnlockWithHello: vi.fn(async (): Promise<PrivacySnapshot> => ({
+    vault: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  })),
+  privacyUnlockWithMasterPassword: vi.fn(async (): Promise<PrivacySnapshot> => ({
+    vault: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  })),
 }));
 
 vi.mock("../shared/ipc", () => ({
@@ -163,6 +193,13 @@ vi.mock("../shared/ipc", () => ({
   getIngressStatus: ipcMocks.getIngressStatus,
   rotateIngressToken: ipcMocks.rotateIngressToken,
   copyIngressToken: ipcMocks.copyIngressToken,
+  privacyStatus: ipcMocks.privacyStatus,
+  listenPrivacyUpdated: ipcMocks.listenPrivacyUpdated,
+  privacySetOptions: ipcMocks.privacySetOptions,
+  privacySetTimeout: ipcMocks.privacySetTimeout,
+  privacySetProtection: ipcMocks.privacySetProtection,
+  privacyUnlockWithHello: ipcMocks.privacyUnlockWithHello,
+  privacyUnlockWithMasterPassword: ipcMocks.privacyUnlockWithMasterPassword,
 }));
 
 const baseSettings: DockSettings = {
@@ -187,8 +224,36 @@ const baseSettings: DockSettings = {
     globalSearch: "Ctrl+Alt+F",
   },
   enabledPlugins: ["plugin.demo"],
-    reminders: { migratedAt: null, defaultDelivery: "auto", quietHours: null },
+  reminders: { migratedAt: null, defaultDelivery: "auto", quietHours: null },
 };
+
+function privacySnapshot(options?: {
+  mailLocked?: boolean;
+  mailEnabled?: boolean;
+  vaultLocked?: boolean;
+  vaultEnabled?: boolean;
+}): PrivacySnapshot {
+  return {
+    "plugin:mail": {
+      enabled: options?.mailEnabled ?? true,
+      unlockedUntil:
+        (options?.mailEnabled ?? true) && (options?.mailLocked ?? false)
+          ? null
+          : 9_999_999_999,
+      timeoutMinutes: 5,
+      lastActivity: 0,
+    },
+    "core:vault": {
+      enabled: options?.vaultEnabled ?? true,
+      unlockedUntil:
+        (options?.vaultEnabled ?? true) && (options?.vaultLocked ?? false)
+          ? null
+          : 9_999_999_999,
+      timeoutMinutes: 5,
+      lastActivity: 0,
+    },
+  };
+}
 
 const sampleCards: CardInstance[] = [
   {
@@ -399,6 +464,23 @@ function setupDefaultMocks(
   ipcMocks.listenLayoutHistoryUpdated.mockResolvedValue(() => {});
   ipcMocks.listenSettingsNavigateTab.mockResolvedValue(() => {});
   ipcMocks.listenEvent.mockResolvedValue(() => {});
+  ipcMocks.privacyStatus.mockResolvedValue(privacySnapshot());
+  ipcMocks.listenPrivacyUpdated.mockResolvedValue(() => {});
+  ipcMocks.privacySetOptions.mockResolvedValue(undefined);
+  ipcMocks.privacySetTimeout.mockResolvedValue(undefined);
+  ipcMocks.privacySetProtection.mockImplementation(
+    async (domain: string, enabled: boolean) => ({
+      ...privacySnapshot(),
+      [domain]: {
+        enabled,
+        unlockedUntil: enabled ? null : 9_999_999_999,
+        timeoutMinutes: 5,
+        lastActivity: 0,
+      },
+    }),
+  );
+  ipcMocks.privacyUnlockWithHello.mockResolvedValue(privacySnapshot());
+  ipcMocks.privacyUnlockWithMasterPassword.mockResolvedValue(privacySnapshot());
   ipcMocks.listSystemFonts.mockResolvedValue([
     "Arial",
     "Consolas",
@@ -1742,5 +1824,128 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
         "214 227 238",
       );
     });
+  });
+
+  it("隐私锁保护范围可关闭邮箱保护，锁定态关闭前必须先通过 Hello 验证", async () => {
+    const mailPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "builtin.mail",
+        name: "邮箱聚合",
+        version: "1.0.0",
+        author: "Deck Pane",
+        permissions: ["net.fetch"],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "mail",
+              title: "邮箱聚合",
+              rendering: "native",
+              privacy: true,
+              entry: "",
+              defaultSize: { width: 352, height: 384 },
+              unique: true,
+            },
+          ],
+        },
+      },
+      pluginDir: "",
+      themes: [],
+    };
+    ipcMocks.listPlugins.mockResolvedValue([...samplePlugins, mailPlugin]);
+    ipcMocks.loadSettings.mockResolvedValue({
+      ...baseSettings,
+      privacy: {
+        ...baseSettings.privacy,
+        protection: { "core:vault": true, "plugin:mail": true },
+      },
+    });
+    ipcMocks.privacyStatus.mockResolvedValue(
+      privacySnapshot({ mailLocked: true }),
+    );
+    ipcMocks.privacyUnlockWithHello.mockResolvedValue(
+      privacySnapshot({ mailLocked: false }),
+    );
+
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "隐私与安全" }));
+    expect(await screen.findByText("隐私锁保护范围")).toBeInTheDocument();
+
+    const mailSwitch = screen.getByLabelText(
+      "邮箱聚合隐私锁",
+    ) as HTMLInputElement;
+    expect(mailSwitch.checked).toBe(true);
+    fireEvent.click(mailSwitch);
+
+    const dialog = await screen.findByTestId("privacy-protection-dialog");
+    expect(
+      within(dialog).getByText("关闭邮箱聚合的隐私锁？"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/当前处于锁定状态/)).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "关闭保护并验证身份" }),
+    );
+
+    await waitFor(() => {
+      expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("plugin:mail");
+      expect(ipcMocks.privacySetProtection).toHaveBeenCalledWith("plugin:mail", false);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("privacy-protection-dialog")).toBeNull();
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          privacy: expect.objectContaining({
+            protection: { "core:vault": true, "plugin:mail": false },
+          }),
+        }),
+      );
+    });
+
+    // 重新开启保护：后端会立即锁定该领域
+    fireEvent.click(screen.getByLabelText("邮箱聚合隐私锁"));
+    await waitFor(() => {
+      expect(ipcMocks.privacySetProtection).toHaveBeenLastCalledWith("plugin:mail", true);
+    });
+  });
+
+  it("隐私锁保护范围按统一注册表动态列出核心与插件私密卡片", async () => {
+    const secretPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "demo.secret",
+        name: "演示隐私插件",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "demo-secret",
+              title: "绝密笔记",
+              entry: "index.html",
+              rendering: "sandbox",
+              privacy: true,
+              defaultSize: { width: 280, height: 240 },
+            },
+            {
+              typeId: "demo-public",
+              title: "普通卡片",
+              entry: "public.html",
+              rendering: "sandbox",
+              defaultSize: { width: 280, height: 240 },
+            },
+          ],
+        },
+      },
+      pluginDir: "",
+      themes: [],
+    };
+    ipcMocks.listPlugins.mockResolvedValue([secretPlugin]);
+
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "隐私与安全" }));
+    expect(await screen.findByText("隐私锁保护范围")).toBeInTheDocument();
+    expect(screen.getByLabelText("密钥保险箱隐私锁")).toBeInTheDocument();
+    expect(screen.getByLabelText("绝密笔记隐私锁")).toBeInTheDocument();
+    expect(screen.queryByLabelText("普通卡片隐私锁")).not.toBeInTheDocument();
   });
 });

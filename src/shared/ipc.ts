@@ -1129,8 +1129,16 @@ export function syncMailAccounts(
  * 前端遮罩只是表现层；把兜底设成锁定会让预览与测试环境整卡不可用。
  */
 export function emptyPrivacySnapshot(): PrivacySnapshot {
-  const open = { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 };
-  return { vault: { ...open }, mail: { ...open } };
+  const open = {
+    enabled: true,
+    unlockedUntil: 9_999_999_999,
+    timeoutMinutes: 5,
+    lastActivity: 0,
+  };
+  return {
+    "core:vault": { ...open },
+    "plugin:mail": { ...open },
+  };
 }
 
 /** 私密门禁：读取当前锁定状态 */
@@ -1192,6 +1200,27 @@ export function privacySetTimeout(
   return safeInvoke("privacy_set_timeout", { domain, minutes }, () =>
     emptyPrivacySnapshot(),
   );
+}
+
+/** 私密门禁：开启/关闭某个领域的隐私锁（开启会立即锁定；关闭需该领域已解锁） */
+export function privacySetProtection(
+  domain: PrivacyDomain,
+  enabled: boolean,
+): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_set_protection", { domain, enabled }, () => {
+    const snapshot = emptyPrivacySnapshot();
+    snapshot[domain] = {
+      ...(snapshot[domain] ?? {
+        enabled: true,
+        unlockedUntil: 9_999_999_999,
+        timeoutMinutes: 5,
+        lastActivity: 0,
+      }),
+      enabled,
+      unlockedUntil: enabled ? null : 9_999_999_999,
+    };
+    return snapshot;
+  });
 }
 
 /** 监听私密门禁状态变更 */

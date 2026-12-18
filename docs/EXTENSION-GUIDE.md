@@ -121,6 +121,7 @@
 | `dragMode` | 否 | 拖拽方式：`header`（默认）/ `body` / `handle` |
 | `drawerBehavior` | 否 | 边缘抽屉表现：`card`（默认转规整矩形卡）/ `compact` / `desktopOnly`（仅桌面显示） |
 | `resizable` | 否 | 是否显示右下角拖拽缩放柄，默认 `true` |
+| `privacy` | 否 | 私密卡片：宿主自动接入统一隐私锁，domain 为 `plugin:<typeId>`（见 §4.6） |
 
 ### 4.1 唯一卡片（`unique: true`）
 
@@ -308,6 +309,29 @@
      ```
      坐标以卡片左上角为原点、严格裁剪在 `[0..width, 0..height]` 内（最多 16 个图形、多边形 ≤ 32 顶点、≥ 100ms 节流）；未上报前宿主自动保留左上角 32×32 安全抓手并在悬停时显示浮动工具条，防止成为失联卡片。
 2. **纯声明式无 JS 微件（`rendering: "declarative"`）**：无需写 `iframe`/JS，提供 HTML 模板（自动剥离 `<script>` / `on*` / `backdrop-filter`），用 `data-widget-hit="circle|ellipse"` 或 `data-hit-region="card"` 标记可交互局部，用 `data-widget-value="time|date|card-title"` 绑定实时数据。
+
+### 4.6 私密卡片（`privacy: true`）
+
+卡片只要声明私密属性，就由宿主自动接入统一隐私锁，不需要自己写锁界面、Hello 验证或加密逻辑：
+
+```json
+{
+  "typeId": "my-secret-card",
+  "title": "我的私密卡片",
+  "entry": "index.html",
+  "privacy": true,
+  "defaultSize": { "width": 304, "height": 288 }
+}
+```
+
+- **统一 domain**：插件卡片类型使用 `plugin:<typeId>`；同一 `typeId` 的多个实例共享一把锁（一个解锁/保护开关）。
+- **宿主保证**：锁定时由宿主 `CardContent` 门控解挂整个卡片业务组件——`iframe` / 声明式 DOM 完全不挂载，插件拿不到交互；解锁入口、Windows Hello / 主密码回退、自动锁超时、失焦即锁、隐私锁保护范围开关全部由宿主统一提供；保留卡片原有 `shell` / `hitShape` / `dragMode` / 紧凑形态。
+- **设置页**：卡片会自动出现在「设置 → 隐私与安全 → 隐私锁保护范围」，与邮箱、保险箱使用同一套开关和关闭前身份验证流程。
+- **宿主不保证**：插件自行保存的数据（`card.pluginConfig`、插件目录文件、网络请求等）不会因此被宿主自动加密；`privacy: true` 只负责运行时门禁与 UI 自动加锁。需要落盘加密的插件应等待宿主受控加密存储 API，不要把敏感数据塞进明文 `pluginConfig`。
+- **权限说明**：`privacy` 不是权限项，不改变插件已有 `permissions` 边界；锁定时宿主不运行插件卡片代码。
+- **兼容性**：旧插件不声明 `privacy` 时行为完全不变；内置 `mail` 已声明 `privacy: true`，核心 `vault` 由宿主核心卡片模板声明 `core:vault`。
+- **发布前自测**：锁定态不出现 iframe/卡片内容；解锁后恢复正常；切主题后锁定外壳与原卡片 presentation 一致。
+
 ## 5. `configSchema` 与自动表单
 
 支持的字段类型：`string` / `number` / `boolean` / `select`。

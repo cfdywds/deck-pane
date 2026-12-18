@@ -7,13 +7,13 @@ import { isDomainLocked, usePrivacyLock } from "../shared/usePrivacyLock";
 import type { PrivacySnapshot } from "../shared/types";
 
 const lockedSnapshot: PrivacySnapshot = {
-  vault: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
-  mail: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+  "core:vault": { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+  "plugin:mail": { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
 };
 
 const unlockedSnapshot: PrivacySnapshot = {
-  vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
-  mail: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  "core:vault": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  "plugin:mail": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
 };
 
 const ipcMocks = vi.hoisted(() => ({
@@ -27,7 +27,7 @@ const ipcMocks = vi.hoisted(() => ({
 
 vi.mock("../shared/ipc", () => ipcMocks);
 
-function Probe({ domain = "mail" }: { domain?: "vault" | "mail" }) {
+function Probe({ domain = "plugin:mail" }: { domain?: string }) {
   const privacy = usePrivacyLock(domain);
   return (
     <div>
@@ -67,11 +67,20 @@ describe("isDomainLocked", () => {
 
   it("按授权截止时间判定，领域之间互相独立", () => {
     const mixed: PrivacySnapshot = {
-      vault: { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
-      mail: { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+      "core:vault": { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      "plugin:mail": { unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
     };
     expect(isDomainLocked(mixed, "vault")).toBe(false);
     expect(isDomainLocked(mixed, "mail")).toBe(true);
+  });
+
+  it("领域关闭隐私锁（enabled=false）时始终视为未锁定", () => {
+    const disabled: PrivacySnapshot = {
+      "core:vault": { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      "plugin:mail": { enabled: false, unlockedUntil: null, timeoutMinutes: 5, lastActivity: 0 },
+    };
+    expect(isDomainLocked(disabled, "mail")).toBe(false);
+    expect(isDomainLocked(disabled, "vault")).toBe(false);
   });
 });
 
@@ -110,7 +119,7 @@ describe("usePrivacyLock", () => {
     await vi.waitFor(() => {
       expect(screen.getByTestId("locked-flag")).toHaveTextContent("open");
     });
-    expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("mail");
+    expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("plugin:mail");
   });
 
   it("Hello 不可用时切换到主密码输入并可用主密码解锁", async () => {
@@ -127,7 +136,7 @@ describe("usePrivacyLock", () => {
 
     await vi.waitFor(() => {
       expect(ipcMocks.privacyUnlockWithMasterPassword).toHaveBeenCalledWith(
-        "mail",
+        "plugin:mail",
         "master-pass",
       );
     });
@@ -146,6 +155,27 @@ describe("usePrivacyLock", () => {
     unmount();
     await vi.waitFor(() => {
       expect(unlisten).toHaveBeenCalled();
+    });
+  });
+
+  it("同一窗口多个私密卡片共享一次状态拉取与一个广播监听", async () => {
+    const unlisten = vi.fn();
+    ipcMocks.listenPrivacyUpdated.mockResolvedValue(unlisten);
+    const { unmount } = render(
+      <>
+        <Probe domain="plugin:mail" />
+        <Probe domain="core:vault" />
+        <Probe domain="plugin:mail" />
+      </>,
+    );
+    expect(await screen.findAllByTestId("locked-flag")).toHaveLength(3);
+    await vi.waitFor(() => {
+      expect(ipcMocks.listenPrivacyUpdated).toHaveBeenCalledTimes(1);
+    });
+    expect(ipcMocks.privacyStatus).toHaveBeenCalledTimes(1);
+    unmount();
+    await vi.waitFor(() => {
+      expect(unlisten).toHaveBeenCalledTimes(1);
     });
   });
 });

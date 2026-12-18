@@ -224,6 +224,9 @@ pub struct CardTypeContribution {
     /// 是否允许右下角自由缩放（缺省 true；定比异形微件可设为 false）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resizable: Option<bool>,
+    /// 私密卡片：宿主自动接入统一隐私锁（domain 为 plugin:<typeId>）
+    #[serde(default)]
+    pub privacy: bool,
     pub default_size: SizeSpec,
     #[serde(default)]
     pub config_schema: HashMap<String, serde_json::Value>,
@@ -919,5 +922,35 @@ mod tests {
 
         let bad_variant = raw.replace("\"compact\"", "\"giant\"");
         assert!(parse_and_validate_manifest(&bad_variant).is_err());
+    }
+
+    #[test]
+    fn parses_private_card_flag_and_rejects_non_boolean() {
+        let raw = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.secret",
+            "name": "私密卡片",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "demo-secret",
+                    "title": "私密卡",
+                    "entry": "index.html",
+                    "privacy": true,
+                    "defaultSize": { "width": 240, "height": 240 }
+                }]
+            }
+        }"#;
+        let parsed = parse_and_validate_manifest(raw).expect("privacy=true 应通过校验");
+        assert!(parsed.contributes.card_types[0].privacy);
+
+        let default_private = raw.replace("\"privacy\": true,", "");
+        let parsed_default =
+            parse_and_validate_manifest(&default_private).expect("缺省 privacy 应通过校验");
+        assert!(!parsed_default.contributes.card_types[0].privacy);
+
+        let invalid = raw.replace("\"privacy\": true", "\"privacy\": \"yes\"");
+        assert!(parse_and_validate_manifest(&invalid).is_err());
     }
 }

@@ -277,6 +277,8 @@ export interface CardTypeContribution {
   drawerBehavior?: CardDrawerBehavior;
   /** 是否允许右下角自由缩放（缺省 true） */
   resizable?: boolean;
+  /** 私密卡片：宿主自动接入统一隐私锁（domain = plugin:<typeId>） */
+  privacy?: boolean;
   typeId: string;
   title: string;
   description?: string;
@@ -344,28 +346,32 @@ export interface PluginManifest {
   contributes: PluginContributions;
 }
 
-/** 受保护的私密领域 */
-export type PrivacyDomain = "vault" | "mail";
+/** 受保护的私密领域（统一 domain key：plugin:<typeId> / core:<kind>） */
+export type PrivacyDomain = string;
 
 /** 单个私密领域的授权状态（unlockedUntil 为 null 表示已锁定） */
 export interface PrivacyDomainState {
+  /** 是否启用隐私锁；false 表示该领域始终可直接查看 */
+  enabled?: boolean;
   unlockedUntil: number | null;
   timeoutMinutes: number;
   lastActivity: number;
 }
 
 /** 私密门禁快照：由后端惰性过期后下发 */
-export interface PrivacySnapshot {
-  vault: PrivacyDomainState;
-  mail: PrivacyDomainState;
-}
+export type PrivacySnapshot = Record<string, PrivacyDomainState>;
 
 /** 私密门禁设置 */
 export interface PrivacySettings {
   autoLockMinutes: number;
   lockOnBlur: boolean;
   helloEnabled: boolean;
+  /** 隐私锁保护范围（按领域开关，缺省视为启用） */
+  protection?: PrivacyProtection;
 }
+
+/** domain -> 是否启用隐私锁；旧 mail/vault key 兼容读取 */
+export type PrivacyProtection = Record<string, boolean>;
 
 /** 桌面布局历史快照触发来源 */
 export type LayoutHistoryReason =

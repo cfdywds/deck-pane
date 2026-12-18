@@ -224,7 +224,12 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   autostart: false,
   singleClickOpen: false,
   cardOpacity: 0.34,
-  privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
+  privacy: {
+    autoLockMinutes: 5,
+    lockOnBlur: false,
+    helloEnabled: true,
+    protection: { "plugin:mail": true, "core:vault": true },
+  },
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,
