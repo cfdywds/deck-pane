@@ -199,6 +199,8 @@ export function FolderMirrorCard({
       if (picked?.trim()) {
         setPathDraft(picked.trim());
       }
+    } catch {
+      // 取消选择或宿主目录对话框失败时保留当前草稿，不产生未处理异常
     } finally {
       setPickingDir(false);
     }
