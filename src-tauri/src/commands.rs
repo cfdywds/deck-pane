@@ -4398,7 +4398,8 @@ pub fn privacy_set_options(
     settings.privacy.lock_on_blur = lock_on_blur;
     settings.privacy.hello_enabled = hello_enabled;
     save_settings_to_paths(&state.paths, &settings)?;
-    let _ = app.emit("state:privacy-updated", ());
+    broadcast_privacy(&app, &state);
+    let _ = app.emit("state:settings-updated", &settings);
     Ok(settings.privacy)
 }
 /// 设置自动锁超时（分钟，0 表示不自动锁）
@@ -4717,6 +4718,8 @@ pub fn save_settings(
 ) -> Result<(), String> {
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
     settings.normalize_font_settings();
+    settings.privacy.auto_lock_minutes =
+        crate::storage::privacy::normalize_timeout(settings.privacy.auto_lock_minutes);
     let prev_settings = load_settings_from_paths(&state.paths).unwrap_or_default();
     save_settings_to_paths(&state.paths, &settings)?;
     write_bootstrap_custom_dir(&state.bootstrap_file, settings.custom_data_dir.as_deref())?;
@@ -4754,6 +4757,27 @@ pub fn save_settings(
         if let Some(runtime) = app.try_state::<crate::ingress::IngressRuntime>() {
             runtime.reconcile(&app, settings.ingress_enabled, settings.ingress_port)?;
         }
+    }
+
+    // 同步私密门禁自动锁超时（含导入备份等任意 save_settings 入口）；仅在确实变化时重算截止时间
+    let privacy_timeout_changed = state
+        .privacy
+        .lock()
+        .map(|mut guard| {
+            let target = settings.privacy.auto_lock_minutes;
+            if guard.timeout(PrivacyDomain::Vault) == target
+                && guard.timeout(PrivacyDomain::Mail) == target
+            {
+                return false;
+            }
+            let now = now_secs();
+            guard.set_timeout(PrivacyDomain::Vault, target, now);
+            guard.set_timeout(PrivacyDomain::Mail, target, now);
+            true
+        })
+        .unwrap_or(false);
+    if privacy_timeout_changed {
+        broadcast_privacy(&app, &state);
     }
 
     let _ = app.emit("state:settings-updated", &settings);

@@ -79,7 +79,7 @@ export function usePrivacyLock(domain: PrivacyDomain) {
       }
     });
     const unlisten = listenPrivacyUpdated((next) => {
-      if (active) {
+      if (active && next) {
         setSnapshot(next);
       }
     });

@@ -79,6 +79,8 @@ export interface CardInstance {
   pluginTypeId?: string;
   pluginConfig?: Record<string, unknown>;
   mirrorFolderPath?: string;
+  /** 多目录镜像路径列表（第 0 项与 mirrorFolderPath 保持同步） */
+  mirrorFolderPaths?: string[];
   items: CardItem[];
   hidden: boolean;
   /** 是否将卡片折叠为仅保留标题栏的紧凑状态 */

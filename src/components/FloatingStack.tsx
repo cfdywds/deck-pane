@@ -1,5 +1,5 @@
 // 桌面悬浮球 + 空间堆叠控制面板（消费 --td-* 主题令牌，支持自由拖拽、四象限防越界、悬浮展开、滚轮直翻与工作区命名）
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   ChevronLeft,
@@ -31,8 +31,9 @@ interface Props {
   canRemoveCurrentPage: boolean;
   allCardsHidden?: boolean;
 
-  onMove: (xPct: number, yPct: number) => void;
+  onMove?: (xPct: number, yPct: number) => void;
   onMoveEnd: (xPct: number, yPct: number) => void;
+  onDragStateChange?: (dragging: boolean) => void;
   onPageChange: (page: number) => void;
   onAddPage: () => void;
   onRemovePage: () => void;
@@ -141,8 +142,8 @@ export function FloatingStack({
   pageThumbs,
   canRemoveCurrentPage,
   allCardsHidden = false,
-  onMove,
   onMoveEnd,
+  onDragStateChange,
   onPageChange,
   onAddPage,
   onRemovePage,
@@ -164,6 +165,31 @@ export function FloatingStack({
   const hoverCloseTimer = useRef<number | null>(null);
   const dragCleanup = useRef<(() => void) | null>(null);
   const isDraggingRef = useRef(false);
+  const onMoveEndRef = useRef(onMoveEnd);
+  onMoveEndRef.current = onMoveEnd;
+  const onDragStateChangeRef = useRef(onDragStateChange);
+  onDragStateChangeRef.current = onDragStateChange;
+  const pendingCommitRef = useRef<{ fallbackRaf: number | null } | null>(null);
+
+  const clearPendingDragTransform = useCallback(() => {
+    const pending = pendingCommitRef.current;
+    if (pending) {
+      if (pending.fallbackRaf !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(pending.fallbackRaf);
+      }
+      pendingCommitRef.current = null;
+    }
+    if (anchorRef.current) {
+      anchorRef.current.style.transform = "";
+    }
+  }, []);
+
+  // 松手提交新坐标后，等 React 将 left/top 写入 DOM 再同步清除临时 transform，避免 1 帧闪跳
+  useLayoutEffect(() => {
+    if (!isDraggingRef.current && pendingCommitRef.current) {
+      clearPendingDragTransform();
+    }
+  }, [xPct, yPct, clearPendingDragTransform]);
 
   useEffect(() => {
     try {
@@ -183,10 +209,11 @@ export function FloatingStack({
   useEffect(
     () => () => {
       dragCleanup.current?.();
+      clearPendingDragTransform();
       clearHoverCloseTimer();
       if (wheelTimer.current !== null) window.clearTimeout(wheelTimer.current);
     },
-    [clearHoverCloseTimer],
+    [clearHoverCloseTimer, clearPendingDragTransform],
   );
 
   const dismissPanel = useCallback(() => {
@@ -275,6 +302,8 @@ export function FloatingStack({
   const beginDrag = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    dragCleanup.current?.();
+    clearPendingDragTransform();
 
     const startX = event.clientX;
     const startY = event.clientY;
@@ -282,11 +311,20 @@ export function FloatingStack({
     const height = Math.max(window.innerHeight, 240);
     const baseX = xPct * width;
     const baseY = yPct * height;
+    const previousBodyCursor = document.body.style.cursor;
     let moved = false;
-    let latest = { xPct, yPct };
-    const throttledMove = createRafThrottle((nx: number, ny: number) => {
-      onMove(nx, ny);
-    });
+    let finished = false;
+    let latest = { xPct, yPct, tx: 0, ty: 0 };
+
+    const applyTransform = (tx: number, ty: number) => {
+      const anchor = anchorRef.current;
+      if (anchor) {
+        anchor.style.transform = `translate3d(calc(-50% + ${tx}px), calc(-50% + ${ty}px), 0)`;
+      }
+    };
+
+    // 拖拽期间仅更新 GPU 合成层 transform，零 React 重渲染与零 Layout 回流
+    const throttledTransform = createRafThrottle(applyTransform);
 
     const move = (e: MouseEvent) => {
       const dx = e.clientX - startX;
@@ -295,6 +333,9 @@ export function FloatingStack({
       if (!moved) {
         moved = true;
         isDraggingRef.current = true;
+        anchorRef.current?.classList.add("is-dragging");
+        document.body.style.cursor = "grabbing";
+        onDragStateChangeRef.current?.(true);
         clearHoverCloseTimer();
         setPinned(false);
         setOpen(false);
@@ -304,19 +345,46 @@ export function FloatingStack({
       latest = {
         xPct: Number((x / width).toFixed(4)),
         yPct: Number((y / height).toFixed(4)),
+        tx: x - baseX,
+        ty: y - baseY,
       };
-      throttledMove.schedule(latest.xPct, latest.yPct);
+      throttledTransform.schedule(latest.tx, latest.ty);
     };
 
-    const up = () => {
-      throttledMove.cancel();
+    const finishDrag = (commit: boolean, toggleIfClick: boolean) => {
+      if (finished) return;
+      finished = true;
+      throttledTransform.cancel();
       window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onWindowBlur);
       dragCleanup.current = null;
-      isDraggingRef.current = false;
+
       if (moved) {
-        onMoveEnd(latest.xPct, latest.yPct);
-      } else {
+        isDraggingRef.current = false;
+        anchorRef.current?.classList.remove("is-dragging");
+        document.body.style.cursor = previousBodyCursor;
+        const posChanged = latest.xPct !== xPct || latest.yPct !== yPct;
+        if (commit && posChanged) {
+          applyTransform(latest.tx, latest.ty);
+          const fallbackRaf =
+            typeof window.requestAnimationFrame === "function"
+              ? window.requestAnimationFrame(() => {
+                  if (!isDraggingRef.current) {
+                    clearPendingDragTransform();
+                  }
+                })
+              : null;
+          pendingCommitRef.current = { fallbackRaf };
+          onMoveEndRef.current(latest.xPct, latest.yPct);
+        } else {
+          clearPendingDragTransform();
+          if (commit) {
+            onMoveEndRef.current(latest.xPct, latest.yPct);
+          }
+        }
+        onDragStateChangeRef.current?.(false);
+      } else if (toggleIfClick) {
         setPinned((prev) => {
           const nextPinned = !prev;
           setOpen(nextPinned);
@@ -325,13 +393,13 @@ export function FloatingStack({
       }
     };
 
+    const onMouseUp = () => finishDrag(true, true);
+    const onWindowBlur = () => finishDrag(false, false);
+
     window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up, { once: true });
-    dragCleanup.current = () => {
-      throttledMove.cancel();
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-    };
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("blur", onWindowBlur);
+    dragCleanup.current = () => finishDrag(false, false);
   };
 
   const startRename = (pageIndex: number) => {

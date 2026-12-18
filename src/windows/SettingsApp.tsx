@@ -47,7 +47,6 @@ import {
   resolveEffectiveDesktopChrome,
   resolveThemeAppearance,
 } from "../shared/themeEngine";
-import { privacySetOptions, privacySetTimeout } from "../shared/ipc";
 import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
 import { resolveActiveTheme } from "../shared/themeEngine";
@@ -2822,8 +2821,6 @@ export function SettingsApp({
                           ...settings,
                           privacy: { ...settings.privacy, autoLockMinutes: minutes },
                         });
-                        void privacySetTimeout("vault", minutes);
-                        void privacySetTimeout("mail", minutes);
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[0.6875rem] border ${
                         active
@@ -2854,10 +2851,6 @@ export function SettingsApp({
                     privacy: { ...settings.privacy, lockOnBlur: e.target.checked },
                   };
                   void updateAndSaveSettings(next);
-                  void privacySetOptions(
-                    e.target.checked,
-                    settings.privacy.helloEnabled,
-                  );
                 }}
                 className="w-4 h-4 shrink-0"
               />
@@ -2879,10 +2872,6 @@ export function SettingsApp({
                     privacy: { ...settings.privacy, helloEnabled: e.target.checked },
                   };
                   void updateAndSaveSettings(next);
-                  void privacySetOptions(
-                    settings.privacy.lockOnBlur,
-                    e.target.checked,
-                  );
                 }}
                 className="w-4 h-4 shrink-0"
               />
