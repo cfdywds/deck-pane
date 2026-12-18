@@ -10,5 +10,20 @@
     "多目录镜像与提醒：文件夹镜像支持多目录、目录选择弹窗状态同步与右键管理；接入外部事件 ingress 与插件事件总线提醒调度",
     "文档与测试：重做 README 与使用指南，更新隐私锁 / 扩展 / 架构文档；补充隐私锁、插件门控、悬浮球失焦等回归测试并稳定构建测试"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.0.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "d615f6179ffb251f2199915ad911b0021b8a7cca44a6fb8dd84dfb35c0d0a939",
+      "size": 13900917,
+      "sizeText": "13.26 MiB"
+    },
+    {
+      "name": "DeckPane-v2.0.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "9ff552b2e5910c2ec3c8ded21c427a969c883fdf868dc450362ffc5bbb26a5e5",
+      "size": 12363544,
+      "sizeText": "11.79 MiB"
+    }
+  ]
 }
