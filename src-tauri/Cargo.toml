@@ -1,7 +1,7 @@
 # Deck Pane Rust 后端依赖配置
 [package]
 name = "deck-pane"
-version = "1.2.1"
+version = "2.0.0"
 edition = "2021"
 
 [lib]
