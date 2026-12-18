@@ -246,6 +246,10 @@ export function OrbPluginSkin({
       if (dragged) {
         isDraggingRef.current = false;
         document.body.style.cursor = previousBodyCursor;
+        if (!commit) {
+          // 失焦/取消拖拽时视觉已回到原位置，同步复位内部位置缓存，避免下一次拖拽从取消点起跳
+          latestPosRef.current = { ...base };
+        }
         const posChanged =
           latestPos.xPct !== base.xPct || latestPos.yPct !== base.yPct;
         if (commit && posChanged) {

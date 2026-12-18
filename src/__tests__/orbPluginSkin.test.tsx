@@ -193,4 +193,40 @@ describe("插件悬浮球渲染", () => {
     fireEvent.click(alignBtn!);
     expect(onAction).not.toHaveBeenCalled();
   });
+
+  it("拖拽中窗口失焦会取消本次位置，下一次拖拽仍从原位置起算", () => {
+    const onMoveEnd = vi.fn();
+    const onDragStateChange = vi.fn();
+    renderSkin({ onMoveEnd, onDragStateChange });
+    const root = screen.getByTestId("orb-plugin-skin");
+    const handle = root.querySelector('[data-orb="drag"]') as HTMLElement;
+    const pointerEvent = (
+      type: string,
+      clientX: number,
+      clientY: number,
+    ) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, { clientX, clientY, button: 0, pointerId: 1 });
+      return event;
+    };
+
+    // 第一次拖拽：移动后窗口失焦，取消并回到原位置
+    fireEvent(handle, pointerEvent("pointerdown", 100, 100));
+    fireEvent(window, pointerEvent("pointermove", 160, 140));
+    fireEvent(window, new Event("blur"));
+    expect(onDragStateChange).toHaveBeenLastCalledWith(false);
+    expect(onMoveEnd).not.toHaveBeenCalled();
+
+    // 第二次拖拽：应基于原 xPct/yPct，而不是上一次被取消的拖拽位置
+    const width = Math.max(window.innerWidth, 320);
+    const height = Math.max(window.innerHeight, 240);
+    fireEvent(handle, pointerEvent("pointerdown", 300, 300));
+    fireEvent(window, pointerEvent("pointermove", 310, 306));
+    fireEvent(window, pointerEvent("pointerup", 310, 306));
+
+    expect(onMoveEnd).toHaveBeenCalledTimes(1);
+    const [xPct, yPct] = onMoveEnd.mock.calls[0];
+    expect(xPct).toBeCloseTo((Math.min(width - 24, Math.max(24, 0.8 * width)) + 10) / width, 3);
+    expect(yPct).toBeCloseTo((Math.min(height - 24, Math.max(24, 0.8 * height)) + 6) / height, 3);
+  });
 });
