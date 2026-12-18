@@ -657,11 +657,6 @@ pub fn run() {
             }
 
             let settings = commands::load_settings_from_paths(&paths).unwrap_or_default();
-            if let Some(state_ref) = app.try_state::<AppState>() {
-                if let Ok(mut guard) = state_ref.privacy.lock() {
-                    guard.set_base_timeout(settings.privacy.auto_lock_minutes);
-                }
-            }
             let notes = NotesStore::open(&paths.notes_dir, &paths.db_file)?;
             let clipboard = ClipboardDb::open(&paths.db_file)?;
             let mail_db = MailDb::open(&paths.db_file)?;
@@ -701,6 +696,10 @@ pub fn run() {
                 loaded_plugins,
             );
             let reminder_wakeup = Arc::clone(&state.reminder_wakeup);
+            // 必须在 AppState::new 之后写入，否则启动时永远停留在默认 5 分钟超时
+            if let Ok(mut guard) = state.privacy.lock() {
+                guard.set_base_timeout(settings.privacy.auto_lock_minutes);
+            }
             app.manage(state);
             crate::reminders::scheduler::start(app.handle().clone(), reminder_wakeup);
             if let Err(err) = ingress_runtime.reconcile(app.handle(), ingress_enabled, ingress_port)
