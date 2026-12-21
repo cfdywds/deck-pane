@@ -211,4 +211,45 @@ describe("桌面快捷整理自定义分区", () => {
     expect(projectShortcuts(next, [extra, ...items]).get("")).toEqual([items[3], items[2], extra]);
     expect(layout.loose).toEqual(["d:/c"]);
   });
+
+  it("新增项自动归入对应类型的默认分区，显式拖入未分区的项保留在未分区且支持区内置换排序", () => {
+    const initialItems = [
+      { name: "报告.docx", kind: "file", scope: "user", path: "D:/report.docx" },
+      { name: "项目", kind: "folder", scope: "user", path: "D:/proj" },
+    ];
+    const seeded = classifyShortcuts(initialItems, 400, 58);
+    const newFile = { name: "新建文档.txt", kind: "file", scope: "user", path: "D:/new.txt" };
+    const newFolder = { name: "资料夹", kind: "folder", scope: "user", path: "D:/docs" };
+    const newUrl = { name: "官网", kind: "url", scope: "user", path: "D:/site.url" };
+
+    const projected = projectShortcuts(seeded, [...initialItems, newFile, newFolder, newUrl]);
+    expect(projected.get("default-file")).toEqual([initialItems[0], newFile]);
+    expect(projected.get("default-folder")).toEqual([initialItems[1], newFolder]);
+    // 不存在 default-url 时仍归入未分区
+    expect(projected.get("")).toEqual([newUrl]);
+
+    // 在默认分区内把旧项拖到自动归入的新项之后，顺序应能准确固定
+    const reordered = moveShortcut(
+      seeded,
+      projected.get("")!,
+      "d:/report.docx",
+      { area: "default-file", anchor: "d:/new.txt", after: true },
+      projected.get("default-file"),
+    );
+    expect(reordered.areas.find((a) => a.id === "default-file")?.paths).toEqual([
+      "d:/new.txt",
+      "d:/report.docx",
+    ]);
+
+    // 用户显式把自动归入的新文件拖入未分区后，不再被拉回默认分区
+    const movedToLoose = moveShortcut(
+      seeded,
+      projected.get("")!,
+      "d:/new.txt",
+      { area: "" },
+    );
+    const afterLoose = projectShortcuts(movedToLoose, [...initialItems, newFile, newFolder, newUrl]);
+    expect(afterLoose.get("default-file")).toEqual([initialItems[0]]);
+    expect(afterLoose.get("")).toEqual([newUrl, newFile]);
+  });
 });
