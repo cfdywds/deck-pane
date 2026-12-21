@@ -759,6 +759,16 @@ impl ReminderStore {
             .map_err(|e| e.to_string())
     }
 
+    /// 是否还存在「已触发但还没处理」的未归档提醒（用于启动/重启后恢复胶囊窗口）
+    pub fn has_unhandled_fired(&self) -> Result<bool, String> {
+        for record in self.active()? {
+            if !self.unhandled_fired_occurrences(&record.id)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// 找出「已触发但还没有 done / skip / snooze」的最近一个触发点。
     ///
     /// 动作必须落在界面显示的那条触发点上；客户端若带错时间（例如用了 next_fire_at
@@ -1242,6 +1252,24 @@ mod tests {
         let id = store.upsert(put("t1", "站会")).unwrap().id;
         assert!(store.mark_fired(&id, "2026-12-10T09:00:00+08:00").unwrap());
         assert!(!store.mark_fired(&id, "2026-12-10T09:00:00+08:00").unwrap());
+    }
+
+    #[test]
+    fn has_unhandled_fired_tracks_pending_fired_occurrences() {
+        let mut store = store();
+        let id = store.upsert(put("t1", "站会")).unwrap().id;
+        assert!(!store.has_unhandled_fired().unwrap());
+        store.mark_fired(&id, "2026-12-10T09:00:00+08:00").unwrap();
+        assert!(store.has_unhandled_fired().unwrap());
+        store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: "2026-12-10T09:00:00+08:00".into(),
+                action: "done".into(),
+                note: None,
+            })
+            .unwrap();
+        assert!(!store.has_unhandled_fired().unwrap());
     }
 
     #[test]
