@@ -77,4 +77,41 @@ describe("DeckTooltipHost 全局主题化提示浮层", () => {
     expect(screen.queryByTestId("deck-tooltip")).not.toBeInTheDocument();
     expect(btn).toHaveAttribute("title", "卡片选项");
   });
+
+  it("支持多行 Windows InfoTip 结构化键值展示（项目类型 / 修改日期 / 大小 / 操作提示）", () => {
+    vi.useFakeTimers();
+    const infoTip = [
+      "项目类型：PDF · PDF",
+      "修改日期：2026/12/21 10:35",
+      "大小：12.5 KB",
+      "位置：C:\\Users\\Me\\Desktop\\报告.pdf",
+      "双击打开",
+    ].join("\n");
+
+    render(
+      <div>
+        <button type="button" title={infoTip}>
+          报告.pdf
+        </button>
+        <DeckTooltipHost />
+      </div>,
+    );
+
+    const btn = screen.getByRole("button", { name: "报告.pdf" });
+    btn.getBoundingClientRect = () =>
+      ({ left: 80, top: 180, right: 200, bottom: 230, width: 120, height: 50 }) as DOMRect;
+
+    fireEvent.mouseOver(btn);
+    act(() => {
+      vi.advanceTimersByTime(240);
+    });
+
+    const tip = screen.getByTestId("deck-tooltip");
+    expect(tip).toBeInTheDocument();
+    expect(tip).toHaveTextContent("项目类型");
+    expect(tip).toHaveTextContent("修改日期");
+    expect(tip).toHaveTextContent("2026/12/21 10:35");
+    expect(tip).toHaveTextContent("12.5 KB");
+    expect(tip).toHaveTextContent("双击打开");
+  });
 });

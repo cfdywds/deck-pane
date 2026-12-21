@@ -229,7 +229,12 @@ export function DeckTooltipHost() {
     return null;
   }
 
-  const parts = formatTooltipParts(active.text);
+  const rawLines = active.text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const isMultiline = rawLines.length > 1;
+  const singleParts = !isMultiline ? formatTooltipParts(active.text) : null;
 
   return (
     <div
@@ -241,15 +246,51 @@ export function DeckTooltipHost() {
         top: `${coords?.top ?? 0}px`,
         opacity: coords ? 1 : 0,
       }}
-      className="pointer-events-none fixed z-[98] max-w-[280px] rounded-xl border td-border-soft td-modal-surface px-2.5 py-1.5 text-[0.6875rem] font-medium leading-snug text-[var(--td-text-primary)] shadow-xl break-words transition-opacity duration-100"
+      className={`pointer-events-none fixed z-[98] ${
+        isMultiline ? "max-w-[320px] px-3 py-2" : "max-w-[280px] px-2.5 py-1.5"
+      } rounded-xl border td-border-soft td-modal-surface text-[0.6875rem] font-medium leading-snug text-[var(--td-text-primary)] shadow-xl break-words transition-opacity duration-100`}
     >
-      {parts ? (
+      {isMultiline ? (
+        <div className="space-y-1">
+          {rawLines.map((line, index) => {
+            const lineParts = formatTooltipParts(line);
+            if (lineParts) {
+              return (
+                <div
+                  key={`${index}-${lineParts.label}`}
+                  className="flex items-baseline gap-2 leading-snug"
+                >
+                  <span className="text-[0.625rem] font-normal text-[var(--td-text-muted)] shrink-0">
+                    {lineParts.label}
+                  </span>
+                  <span className="text-[var(--td-text-primary)] tabular-nums break-all">
+                    {lineParts.detail}
+                  </span>
+                </div>
+              );
+            }
+            const isFooterHint = index === rawLines.length - 1;
+            return (
+              <div
+                key={`${index}-${line}`}
+                className={
+                  isFooterHint
+                    ? "pt-1 mt-1 border-t td-border-subtle text-[0.625rem] font-normal text-[var(--td-text-muted)]"
+                    : "text-[var(--td-text-primary)] break-all"
+                }
+              >
+                {line}
+              </div>
+            );
+          })}
+        </div>
+      ) : singleParts ? (
         <span className="inline-flex items-baseline gap-1.5 flex-wrap">
           <span className="text-[0.625rem] font-normal text-[var(--td-text-muted)] shrink-0">
-            {parts.label}
+            {singleParts.label}
           </span>
           <span className="text-[var(--td-text-primary)] break-all">
-            {parts.detail}
+            {singleParts.detail}
           </span>
         </span>
       ) : (

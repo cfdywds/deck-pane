@@ -620,7 +620,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     );
 
     expect(folderTile).toHaveAttribute("data-metro-tone", "folder");
-    expect(folderTile.className).toContain("td-metro-tile-folder");
+    expect(folderTile.className).not.toContain("td-metro-tile-folder");
     expect(folderTile.querySelector("svg")).not.toBeNull();
 
     expect(fileTile).toHaveAttribute("data-metro-tone", "file-pdf");
@@ -1333,5 +1333,103 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
         name: "notes.json",
       });
     });
+  });
+
+  it("桌面卡片展示最后修改时间（悬停 InfoTip、磁贴流副标题、右键头部）并支持按修改日期排序", async () => {
+    const olderMs = new Date(2026, 11, 20, 9, 15).getTime();
+    const newerMs = new Date(2026, 11, 21, 10, 35).getTime();
+    ipcMocks.listDesktopShortcuts.mockResolvedValue([
+      {
+        name: "A-旧方案.pdf",
+        path: "C:\\Users\\Me\\Desktop\\A-旧方案.pdf",
+        kind: "file",
+        scope: "user",
+        modifiedAtMs: olderMs,
+        sizeBytes: 12800,
+      },
+      {
+        name: "B-新笔记.txt",
+        path: "C:\\Users\\Me\\Desktop\\B-新笔记.txt",
+        kind: "file",
+        scope: "user",
+        modifiedAtMs: newerMs,
+        sizeBytes: 512,
+      },
+      {
+        name: "项目目录",
+        path: "C:\\Users\\Me\\Desktop\\项目目录",
+        kind: "folder",
+        scope: "user",
+        modifiedAtMs: newerMs,
+      },
+    ]);
+
+    const onUpdateCard = vi.fn();
+    const renderCard = (card: CardInstance) => (
+      <>
+        <CardContent
+          card={card}
+          plugins={[organizerPlugin]}
+          enabledPluginIds={["builtin.desktop-organizer"]}
+          dockEdge="right"
+          themeTokens={{ "--td-card-bg": "#fff" }}
+          layoutLocked={false}
+          onUpdateCard={onUpdateCard}
+          onUpdateLayout={vi.fn()}
+          onDeleteCard={vi.fn()}
+        />
+        <DeckContextMenuHost />
+      </>
+    );
+
+    const { rerender } = render(renderCard(baseOrganizerCard));
+
+    const olderTile = (await screen.findByText("A-旧方案.pdf")).closest("button")!;
+    const newerTile = screen.getByText("B-新笔记.txt").closest("button")!;
+    const folderTile = screen.getByText("项目目录").closest("button")!;
+
+    // 1. 仿 Windows 原生 InfoTip：文件显示修改日期与大小，文件夹显示修改日期但不显示大小
+    expect(olderTile.getAttribute("title")).toContain("修改日期：2026/12/20 09:15");
+    expect(olderTile.getAttribute("title")).toContain("大小：12.5 KB");
+    expect(folderTile.getAttribute("title")).toContain("修改日期：2026/12/21 10:35");
+    expect(folderTile.getAttribute("title")).not.toContain("大小：");
+
+    // 2. 磁贴流副标题直接包含紧凑修改时间
+    expect(newerTile.textContent).toContain("10:35");
+
+    // 3. 右键单项菜单头部展示修改时间与大小
+    fireEvent.contextMenu(olderTile, { clientX: 120, clientY: 160 });
+    const itemMenu = await screen.findByTestId("deck-context-menu");
+    expect(within(itemMenu).getByTestId("deck-context-menu-meta")).toHaveTextContent(
+      "修改于 2026/12/20 09:15 · 12.5 KB",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 4. 空白右键切换「按修改日期排序」，最新修改文件排在前面
+    const organizerRoot = olderTile.closest("[data-organizer-custom]")!;
+    fireEvent.contextMenu(organizerRoot, { clientX: 180, clientY: 220 });
+    const blankMenu = await screen.findByTestId("deck-context-menu");
+    fireEvent.click(within(blankMenu).getByText("按修改日期排序"));
+
+    await waitFor(() => {
+      expect(onUpdateCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pluginConfig: expect.objectContaining({
+            sortBy: "modified",
+          }),
+        }),
+      );
+    });
+
+    const updatedCard = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
+    rerender(renderCard(updatedCard));
+
+    const fileButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button[data-metro-kind="file"]'),
+    );
+    expect(fileButtons.map((b) => b.textContent)).toEqual([
+      expect.stringContaining("B-新笔记.txt"),
+      expect.stringContaining("A-旧方案.pdf"),
+    ]);
   });
 });

@@ -2,6 +2,7 @@
 import {
   AlertCircle,
   AppWindow,
+  ArrowDownUp,
   Check,
   ChevronRight,
   Copy,
@@ -44,6 +45,10 @@ import {
   resolveShortcutIconSrc,
 } from "../shared/ipc";
 import type { ContextMenuAction } from "../shared/ipc";
+import {
+  formatDesktopFileSize,
+  formatDesktopModifiedFull,
+} from "../shared/metroTileStyle";
 import {
   openNativeShellContextMenu,
   parseContextPathMeta,
@@ -117,6 +122,8 @@ function renderCustomActionIcon(
       return <RefreshCw className="w-3.5 h-3.5" />;
     case "folder-open":
       return <FolderOpen className="w-3.5 h-3.5" />;
+    case "sort":
+      return <ArrowDownUp className="w-3.5 h-3.5" />;
     default:
       return <ChevronRight className="w-3.5 h-3.5" />;
   }
@@ -369,6 +376,7 @@ export function DeckContextMenuHost() {
         headerMeta: {
           title: request.title,
           subtitle: request.subtitle ?? "",
+          metaLine: "",
           badge: badgeText,
           icon: iconNode,
         },
@@ -563,10 +571,20 @@ export function DeckContextMenuHost() {
       },
     ];
 
+    const modifiedText = formatDesktopModifiedFull(request.modifiedAtMs);
+    const sizeText = request.isDir ? "" : formatDesktopFileSize(request.sizeBytes);
+    const metaLine = [
+      modifiedText ? `修改于 ${modifiedText}` : "",
+      sizeText,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
     return {
       headerMeta: {
         title: request.title?.trim() || meta.fileName,
         subtitle: meta.parentDir || request.path,
+        metaLine,
         badge: badgeText,
         icon: headerIcon,
       },
@@ -800,6 +818,14 @@ export function DeckContextMenuHost() {
                 {headerMeta.subtitle && (
                   <div className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                     {headerMeta.subtitle}
+                  </div>
+                )}
+                {headerMeta.metaLine && (
+                  <div
+                    data-testid="deck-context-menu-meta"
+                    className="text-[0.625rem] truncate tabular-nums text-[var(--td-text-muted)] opacity-85"
+                  >
+                    {headerMeta.metaLine}
                   </div>
                 )}
               </div>

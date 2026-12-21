@@ -1695,6 +1695,12 @@ pub struct DesktopShortcut {
     /// 本地图标缓存文件名（`<sha256 前 32 位 hex>.png`），前端经 `tdicon` 协议按需加载
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_cache_key: Option<String>,
+    /// 最后修改时间（Unix 毫秒时间戳；系统虚拟应用为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at_ms: Option<i64>,
+    /// 文件大小（字节；目录与系统虚拟应用为 None，与 Windows 原生桌面一致）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// 计算标准 IEEE PNG CRC-32 校验码
@@ -2594,6 +2600,8 @@ fn resolve_shell_namespace_entry(
         scope: "system".to_string(),
         icon_data_url,
         icon_cache_key,
+        modified_at_ms: None,
+        size_bytes: None,
     }
 }
 
@@ -2688,6 +2696,18 @@ pub fn scan_desktop_shortcuts_with_options(
                 file_name
             };
 
+            let entry_meta = entry.metadata().ok();
+            let modified_at_ms = entry_meta
+                .as_ref()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|delta| i64::try_from(delta.as_millis()).ok());
+            let size_bytes = if is_dir {
+                None
+            } else {
+                entry_meta.as_ref().map(|meta| meta.len())
+            };
+
             let (icon_data_url, icon_cache_key) = match icon_cache_dir {
                 Some(dir) => (None, extract_path_icon_cache_file(&path, dir)),
                 None => (extract_path_icon_data_url(&path), None),
@@ -2700,6 +2720,8 @@ pub fn scan_desktop_shortcuts_with_options(
                 scope: scope.to_string(),
                 icon_data_url,
                 icon_cache_key,
+                modified_at_ms,
+                size_bytes,
             });
         }
     }
@@ -4045,9 +4067,13 @@ mod tests {
 
         let folder = items.iter().find(|i| i.name == "Projects").unwrap();
         assert_eq!(folder.kind, "folder");
+        assert!(folder.modified_at_ms.is_some());
+        assert_eq!(folder.size_bytes, None);
 
         let txt = items.iter().find(|i| i.name == "notes.txt").unwrap();
         assert_eq!(txt.kind, "file");
+        assert!(txt.modified_at_ms.is_some());
+        assert_eq!(txt.size_bytes, Some(5));
 
         std::fs::remove_dir_all(&dir).ok();
     }

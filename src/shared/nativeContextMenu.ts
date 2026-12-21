@@ -40,7 +40,8 @@ export interface CustomContextMenuAction {
     | "file-text"
     | "archive"
     | "refresh"
-    | "folder-open";
+    | "folder-open"
+    | "sort";
   danger?: boolean;
   primary?: boolean;
   onSelect: () => void | Promise<void>;
@@ -58,6 +59,10 @@ export type DeckContextMenuRequest =
       iconDataUrl?: string | null;
       /** 本地图标缓存文件名，经 `tdicon` 协议按需加载（优先于 iconDataUrl） */
       iconCacheKey?: string | null;
+      /** 最后修改时间（Unix 毫秒时间戳，供菜单头部展示修改日期） */
+      modifiedAtMs?: number | null;
+      /** 文件大小（字节，供菜单头部展示大小） */
+      sizeBytes?: number | null;
       shiftKey?: boolean;
       onRemove?: () => void;
       onRenamed?: (result: RenameLocalPathResult) => void;

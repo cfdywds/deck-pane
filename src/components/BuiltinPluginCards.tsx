@@ -2,8 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
+  ArrowDownUp,
   Box,
   Check,
+  Clock,
   FilePlus,
   FolderPlus,
   Image as ImageIcon,
@@ -24,7 +26,9 @@ import {
   ORGANIZER_FLOW_SIZE_RANGE,
   ORGANIZER_GRID_PRESETS,
   ORGANIZER_GRID_SIZE_RANGE,
+  buildDesktopShortcutTooltip,
   clampOrganizerTileSize,
+  formatDesktopModifiedCompact,
   isShellNamespacePath,
   resolveFlowTileMetrics,
   resolveGridTileMetrics,
@@ -176,6 +180,7 @@ interface BuiltinCardProps {
 
 type OrganizerGroupKind = "app" | "url" | "folder" | "file";
 type OrganizerTileView = "flow" | "grid";
+type OrganizerSortBy = "name" | "modified";
 
 const ORGANIZER_GROUP_META: Record<
   OrganizerGroupKind,
@@ -245,6 +250,7 @@ export function DesktopOrganizerNativeCard({
         ? cfg.hideSystemDesktopIcons
         : true;
   const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
+  const sortBy: OrganizerSortBy = cfg.sortBy === "modified" ? "modified" : "name";
   const [recommending, setRecommending] = useState(false);
   const [editingBackground, setEditingBackground] = useState(false);
   const lastRefreshSeqRef = useRef(refreshSeq);
@@ -331,13 +337,13 @@ export function DesktopOrganizerNativeCard({
     return () => window.clearTimeout(timer);
   }, [createDialog?.mode, createDialog?.mode === "rename-created" ? createDialog.path : ""]);
 
-  const updateOrganizer = (patch: Record<string, unknown>) => {
+  const updateOrganizer = useCallback((patch: Record<string, unknown>) => {
     const current = cardRef.current;
     onUpdateCardRef.current({
       ...current,
       pluginConfig: { ...current.pluginConfig, ...patch },
     });
-  };
+  }, []);
 
   const loadShortcuts = useCallback(async () => {
     setLoading(true);
@@ -518,6 +524,32 @@ export function DesktopOrganizerNativeCard({
       });
 
       if (source === "blank") {
+        if (mode === "auto") {
+          actions.push(
+            {
+              id: "desktop-sort-name",
+              label: "按名称排序",
+              shortcut: sortBy === "name" ? "当前" : undefined,
+              icon: "sort",
+              onSelect: () => {
+                if (sortBy !== "name") {
+                  updateOrganizer({ sortBy: "name" });
+                }
+              },
+            },
+            {
+              id: "desktop-sort-modified",
+              label: "按修改日期排序",
+              shortcut: sortBy === "modified" ? "当前" : undefined,
+              icon: "sort",
+              onSelect: () => {
+                if (sortBy !== "modified") {
+                  updateOrganizer({ sortBy: "modified" });
+                }
+              },
+            },
+          );
+        }
         actions.push(
           {
             id: "desktop-refresh",
@@ -555,7 +587,7 @@ export function DesktopOrganizerNativeCard({
         actions,
       });
     },
-    [ensureDesktopNewTemplates, handleQuickCreateFromTemplate, loadShortcuts],
+    [ensureDesktopNewTemplates, handleQuickCreateFromTemplate, loadShortcuts, mode, sortBy, updateOrganizer],
   );
 
   // 响应标题栏「⋯」菜单的手动刷新触发
@@ -696,8 +728,20 @@ export function DesktopOrganizerNativeCard({
   const effectiveKind: "all" | OrganizerGroupKind = lockedKind ?? activeKind;
 
   const { kindCounts, grouped, filtered } = useMemo(() => {
+    const compareByModified = (a: DesktopShortcut, b: DesktopShortcut) => {
+      const aMs = typeof a.modifiedAtMs === "number" && Number.isFinite(a.modifiedAtMs) ? a.modifiedAtMs : -1;
+      const bMs = typeof b.modifiedAtMs === "number" && Number.isFinite(b.modifiedAtMs) ? b.modifiedAtMs : -1;
+      if (bMs !== aMs) {
+        return bMs - aMs;
+      }
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    };
+
+    const sortedShortcuts =
+      sortBy === "modified" ? [...shortcuts].sort(compareByModified) : shortcuts;
+
     const counts: Record<"all" | OrganizerGroupKind, number> = {
-      all: shortcuts.length,
+      all: sortedShortcuts.length,
       app: 0,
       url: 0,
       folder: 0,
@@ -709,7 +753,7 @@ export function DesktopOrganizerNativeCard({
       folder: [],
       file: [],
     };
-    for (const item of shortcuts) {
+    for (const item of sortedShortcuts) {
       if (
         item.kind === "app" ||
         item.kind === "url" ||
@@ -723,9 +767,9 @@ export function DesktopOrganizerNativeCard({
     return {
       kindCounts: counts,
       grouped: buckets,
-      filtered: effectiveKind === "all" ? shortcuts : buckets[effectiveKind],
+      filtered: effectiveKind === "all" ? sortedShortcuts : buckets[effectiveKind],
     };
-  }, [shortcuts, effectiveKind]);
+  }, [shortcuts, effectiveKind, sortBy]);
 
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
   const appearance = useThemeAppearance();
@@ -802,12 +846,8 @@ export function DesktopOrganizerNativeCard({
     const visual = resolveShortcutTileVisual(item);
     // 图标走 tdicon 协议按需加载（旧数据/单测回退内联 data URL），避免 base64 常驻内存
     const iconSrc = resolveShortcutIconSrc(item);
-    const shapeClass =
-      visual.shape === "folder"
-        ? "td-metro-tile-folder"
-        : visual.shape === "file"
-          ? "td-metro-tile-file"
-          : "";
+    // 文件夹磁贴与镜像卡片保持一致，不挂载顶部短横线装饰类
+    const shapeClass = visual.shape === "file" ? "td-metro-tile-file" : "";
 
     const tileStyle: CSSProperties =
       tileView === "grid"
@@ -830,9 +870,11 @@ export function DesktopOrganizerNativeCard({
     } as CSSProperties;
 
     const isSystemApp = item.scope === "system" || isShellNamespacePath(item.path);
-    const tileTooltip = isSystemApp
-      ? `系统应用 · ${item.name}（${singleClickOpen ? "单击打开" : "双击打开"}）`
-      : `${item.path}（${singleClickOpen ? "单击打开" : "双击打开"}）`;
+    const tileTooltip = buildDesktopShortcutTooltip(item, visual, singleClickOpen);
+    const compactModified = formatDesktopModifiedCompact(item.modifiedAtMs);
+    const flowMetaText = compactModified
+      ? `${visual.metaText} · ${compactModified}`
+      : visual.metaText;
 
     return (
       <button
@@ -919,6 +961,8 @@ export function DesktopOrganizerNativeCard({
             title: item.name,
             iconDataUrl: item.iconDataUrl,
             iconCacheKey: item.iconCacheKey,
+            modifiedAtMs: item.modifiedAtMs,
+            sizeBytes: item.sizeBytes,
             shiftKey: e.shiftKey,
             onRenamed: (res) => {
               const currentLayout = readOrganizerLayout(
@@ -1116,9 +1160,9 @@ export function DesktopOrganizerNativeCard({
               >
                 <span
                   style={{ fontSize: `${flowMetrics.metaSize}px` }}
-                  className="truncate td-metro-meta"
+                  className="truncate tabular-nums td-metro-meta"
                 >
-                  {visual.metaText}
+                  {flowMetaText}
                 </span>
                 <span
                   data-td-tile-badge="true"
@@ -1332,6 +1376,46 @@ export function DesktopOrganizerNativeCard({
               >
                 <LayoutGrid size={13} />
                 <span>方格墙</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mode === "auto" && (
+          <div className="space-y-1.5">
+            <span className="block text-[0.6875rem] font-semibold text-[var(--td-text-primary)]">
+              排序方式
+            </span>
+            <div
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl td-surface-hover"
+              role="group"
+              aria-label="排序方式"
+            >
+              <button
+                type="button"
+                data-testid="organizer-sort-name"
+                aria-pressed={sortBy === "name"}
+                data-active={sortBy === "name" ? "true" : "false"}
+                onClick={() => {
+                  if (sortBy !== "name") updateOrganizer({ sortBy: "name" });
+                }}
+                className="td-surface-tab flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+              >
+                <ArrowDownUp size={13} />
+                <span>按名称</span>
+              </button>
+              <button
+                type="button"
+                data-testid="organizer-sort-modified"
+                aria-pressed={sortBy === "modified"}
+                data-active={sortBy === "modified" ? "true" : "false"}
+                onClick={() => {
+                  if (sortBy !== "modified") updateOrganizer({ sortBy: "modified" });
+                }}
+                className="td-surface-tab flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+              >
+                <Clock size={13} />
+                <span>按修改日期</span>
               </button>
             </div>
           </div>

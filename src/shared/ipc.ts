@@ -218,6 +218,10 @@ export interface DesktopShortcut {
   iconDataUrl?: string | null;
   /** 本地图标缓存文件名 `<hash>.png`，经 `tdicon` 协议按需加载 */
   iconCacheKey?: string | null;
+  /** 最后修改时间（Unix 毫秒时间戳；系统虚拟应用为空） */
+  modifiedAtMs?: number | null;
+  /** 文件大小（字节；目录与系统虚拟应用为空） */
+  sizeBytes?: number | null;
 }
 
 /**

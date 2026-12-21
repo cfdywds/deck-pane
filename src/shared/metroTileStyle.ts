@@ -543,3 +543,115 @@ export function resolveCardItemTileVisual(item: CardItem): MetroTileVisual {
     shape: "file",
   };
 }
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/**
+ * 格式化 Windows 原生风格的完整修改日期（YYYY/MM/DD HH:mm）
+ */
+export function formatDesktopModifiedFull(ms: number | null | undefined): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) {
+    return "";
+  }
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return `${date.getFullYear()}/${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/**
+ * 格式化磁贴流副标题使用的紧凑修改时间（今天 / 昨天 / 今年内 / 跨年）
+ */
+export function formatDesktopModifiedCompact(
+  ms: number | null | undefined,
+  nowMs = Date.now(),
+): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) {
+    return "";
+  }
+  const date = new Date(ms);
+  const now = new Date(nowMs);
+  if (Number.isNaN(date.getTime()) || Number.isNaN(now.getTime())) {
+    return "";
+  }
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  const startOfDay = (d: Date) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (dayDiff === 0) {
+    return `今天 ${hhmm}`;
+  }
+  if (dayDiff === 1) {
+    return `昨天 ${hhmm}`;
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${hhmm}`;
+  }
+  return `${date.getFullYear()}/${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}`;
+}
+
+/**
+ * 格式化 Windows 风格的人类可读文件大小（B / KB / MB / GB）
+ */
+export function formatDesktopFileSize(bytes: number | null | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return "";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${Number(value.toFixed(decimals))} ${units[unitIdx]}`;
+}
+
+/**
+ * 构造仿 Windows 原生桌面 InfoTip 的多行悬停属性提示（项目类型 / 修改日期 / 大小 / 位置 / 操作方式）
+ */
+export function buildDesktopShortcutTooltip(
+  item: DesktopShortcut,
+  visual: Pick<MetroTileVisual, "categoryLabel" | "metaText">,
+  singleClickOpen: boolean,
+): string {
+  const openHint = singleClickOpen ? "单击打开" : "双击打开";
+  const isSystemApp = item.scope === "system" || isShellNamespacePath(item.path);
+  if (isSystemApp) {
+    return [`项目类型：系统应用`, `名称：${item.name}`, openHint].join("\n");
+  }
+
+  const lines: string[] = [];
+  const typeLabel =
+    item.kind === "folder"
+      ? item.scope === "public"
+        ? "公共文件夹"
+        : "文件夹"
+      : item.kind === "url"
+        ? "网页捷径"
+        : visual.metaText;
+  lines.push(`项目类型：${typeLabel}`);
+
+  const modifiedText = formatDesktopModifiedFull(item.modifiedAtMs);
+  if (modifiedText) {
+    lines.push(`修改日期：${modifiedText}`);
+  }
+
+  if (item.kind !== "folder") {
+    const sizeText = formatDesktopFileSize(item.sizeBytes);
+    if (sizeText) {
+      lines.push(`大小：${sizeText}`);
+    }
+  }
+
+  lines.push(`位置：${item.path}`);
+  lines.push(`${openHint} · 拖动可复制到其他位置`);
+  return lines.join("\n");
+}
