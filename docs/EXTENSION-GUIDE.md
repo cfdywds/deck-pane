@@ -122,6 +122,7 @@
 | `drawerBehavior` | 否 | 边缘抽屉表现：`card`（默认转规整矩形卡）/ `compact` / `desktopOnly`（仅桌面显示） |
 | `resizable` | 否 | 是否显示右下角拖拽缩放柄，默认 `true` |
 | `privacy` | 否 | 私密卡片：宿主自动接入统一隐私锁，domain 为 `plugin:<typeId>`（见 §4.6） |
+| `busContract` | 否 | 消息总线能力契约（非强制）：声明 `emit` / `command` / `query` 供 AI 发现、外部网关调用与卡片快捷「API 接口说明」面板（见 §4.7） |
 
 ### 4.1 唯一卡片（`unique: true`）
 
@@ -332,6 +333,59 @@
 - **兼容性**：旧插件不声明 `privacy` 时行为完全不变；内置 `mail` 已声明 `privacy: true`，核心 `vault` 由宿主核心卡片模板声明 `core:vault`。
 - **发布前自测**：锁定态不出现 iframe/卡片内容；解锁后恢复正常；切主题后锁定外壳与原卡片 presentation 一致。
 
+### 4.7 消息总线能力契约（`busContract`，可选）
+
+卡片如果想被未来 **AI 卡片**、其他卡片或外部程序通过消息总线控制/感知，可以在 `contributes.cardTypes[]` 中声明可选字段 `busContract`（完整规格见 [2026-12-21-card-bus-contract-design.md](superpowers/specs/2026-12-21-card-bus-contract-design.md)）：
+
+- **非强制原则**：纯展示卡片（如 `desktop-clock`）或独立小卡片可以不声明，行为零变化，卡片「⋯」菜单也不会显示「API 接口说明」按钮；
+- **声明即得三项能力**：
+  1. **AI / 程序结构化发现**：`bus_list_capabilities`（一级摘要，省 Token）+ `bus_describe_card`（二级完整 Schema），外部 HTTP 对应 `GET /v1/capabilities[?typeId=]`；
+  2. **用户快捷 API 视图**：声明了契约的卡片在「⋯」菜单自动出现 **「API 接口说明」**（支持参数表、示例 JSON、复制 `<TOKEN>` 占位 curl 与一键试调），并在「设置 → 提醒 → 卡片总线能力目录」汇总展示；
+  3. **宿主校验与统一路由**：`bus_call` / `POST /v1/call` 会按契约校验入参并记录调用追踪（Trace，最近 100 条）。
+
+```json
+"busContract": {
+  "version": "1",
+  "summary": "一句话说明这张卡片能被用来做什么",
+  "multiInstance": false,
+  "apis": [
+    {
+      "id": "todo.create",
+      "kind": "command",
+      "title": "新建待办",
+      "description": "向待办清单添加一条任务",
+      "handler": "backend",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+        }
+      },
+      "example": { "text": "明天上午整理周报", "priority": "high" }
+    }
+  ]
+}
+```
+
+**字段与规范约束：**
+
+| 字段 / 规则 | 说明 |
+| :--- | :--- |
+| `apis[].id` | 全局唯一，推荐 `<typeId>.<action>`（仅允许 `[A-Za-z0-9._-]`），**禁止声明 `vault` / `vault.*`** |
+| `apis[].kind` | 三类原语：`emit`（广播事件，落 `ingress_events` 环形表）/ `command`（指令，需回执）/ `query`（只读查询，需回执） |
+| `apis[].handler` | `command` / `query` 必填：`backend`（Rust 服务接管，卡片未打开也能执行）或 `frontend`（在线卡片实例通过 `useCardBusHandler` 执行） |
+| `apis[].risk` | 可选标签：`read` / `write` / `destructive` / `sensitive`（仅作 UI 提示与 AI 决策元数据，宿主不做逐卡开关阻塞） |
+| `apis[].inputSchema` | 标准 JSON Schema 子集（`type` / `required` / `properties` / `enum`），宿主执行基础校验，失败返回 `invalid_params` |
+| **离线行为** | `frontend` 类 API 目标卡片未挂载/已挂起/已隐藏时，宿主直接返回 `card_offline` 告知用户，不做离线队列 |
+| **多实例寻址** | 多实例卡片未传 `target.cardId` 且存在多个候选时，返回 `ambiguous_target` 及 `[{ cardId, title }]` 候选列表 |
+| **三条系统底线** | ① `vault.*` 永久禁入总线；② `privacy: true` 卡片锁定时统一返回 `locked`；③ `hop >= 4` 强制拦截返回 `loop_detected` |
+| **授权策略** | 声明了 `busContract` 的卡片默认对 AI 与已启用的外部网关可见可调用，无需逐卡手动授权 |
+
+原生 React 卡片接入 `frontend` 处理函数时，直接复用 `src/shared/cardBus.ts` 提供的 `useCardBusHandler`（自动完成实例注册、标题更新、隐藏/卸载注销与 `bus_reply` 回执）。
+
 ## 5. `configSchema` 与自动表单
 
 支持的字段类型：`string` / `number` / `boolean` / `select`。
@@ -395,6 +449,18 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 - 用户点击胶囊的「打开来源」会收到 `card:reveal` 事件，插件可用它把自己的卡片置顶并翻页。
 - 插件卸载或卡片被删时，宿主自动调用归档，不会留下孤儿提醒。
 
+## 6.2 沙箱插件接入消息总线（`bus.subscribe` / `bus.publish`）
+
+`manifest.json` 权限白名单已开放两个可选总线权限（遵循最小权限原则）：
+
+| 权限 | 可调用的 Bridge RPC | 说明 |
+| :--- | :--- | :--- |
+| `bus.subscribe` | `bus.query`、`bus.subscribe` | 通过 `bus.query({ topicPrefix?, afterSeq?, limit? })` 回放 `ingress_events` 历史（`limit ≤ 50`）；调用 `bus.subscribe({ topicPrefixes: ["ci.*", "agent.*"] })` 后，宿主仅把匹配前缀的 `bus:event` 通过 `postMessage({ type: "td-bus-event", event })` 推入沙箱 iframe |
+| `bus.publish` | `bus.publish` | 向总线投递 `emit` 事件 `{ topic, payload, idempotencyKey?, openTarget? }`；宿主会**强制覆写** `source.kind = "plugin"` 与 `source.id = manifest.id`，防止插件伪造身份，并拒绝 `vault.*` 主题 |
+
+要点：
+- 沙箱插件无需了解外部 HTTP 端口或 Bearer Token，也无法读取网关令牌或 `vault.*`；
+- 宿主默认不转发无关主题给未匹配 `topicPrefixes` 的插件，建议插件初始化后尽早调用 `bus.subscribe` 声明兴趣前缀。
 
 ## 7. 样式规范
 
@@ -421,6 +487,7 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 - [ ] `manifest.json` 通过宿主校验，`id` / `typeId` 无冲突
 - [ ] 没有写入任何凭据、Token、内网域名或真实用户数据
 - [ ] 声明了最小必要的 `permissions`
+- [ ] 如需对接消息总线 / AI 卡片控制，已按 §4.7 声明合法的 `busContract`（未触碰 `vault.*`、`inputSchema` 与 `example` 匹配），且未擅自伪造调用来源
 - [ ] 唯一卡片已声明 `unique: true`（如适用）
 - [ ] 隐藏态不轮询、不采集
 - [ ] 未使用 `backdrop-blur-xl/2xl` 与写死颜色
