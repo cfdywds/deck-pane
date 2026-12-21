@@ -53,6 +53,8 @@ use crate::storage::vault::VaultPlainEntry;
 use crate::storage::vault::VaultStore;
 use crate::win32::acrylic::apply_dwm_acrylic;
 use crate::win32::acrylic::read_wallpaper_path;
+use crate::win32::clipboard_image;
+use crate::win32::clipboard_watcher;
 use crate::win32::desktop_layer::HitRect;
 use crate::win32::desktop_layer::HitRegionTracker;
 use crate::win32::desktop_layer::HitShape;
@@ -5239,6 +5241,29 @@ pub fn toggle_clipboard_pin(
     Ok(pinned)
 }
 
+/// 剪贴板同步条目 ID 单调自增序号，避免同一系统时钟 tick 内主键冲突覆盖
+static CLIPBOARD_SYNC_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 校验外部插入的剪贴板图片路径：仅允许托管 `<hex>.png` 文件名或安全位图 base64 Data URL
+fn validate_inserted_clipboard_image_path(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(path) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(clean_name) = clipboard_image::sanitize_clipboard_image_name(path) {
+        return Ok(Some(clean_name));
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.starts_with("data:image/png;base64,")
+        || lower.starts_with("data:image/jpeg;base64,")
+        || lower.starts_with("data:image/jpg;base64,")
+        || lower.starts_with("data:image/webp;base64,")
+        || lower.starts_with("data:image/gif;base64,")
+    {
+        return Ok(Some(path.to_string()));
+    }
+    Err("无效的剪贴板图片路径（仅允许托管图片缓存或常见位图 Data URL）".to_string())
+}
+
 /// 写入一条剪贴板历史记录；若来自剪贴板监听且存在防监听隔离标记（ExcludeClipboardContentFromMonitorProcessing）则安全跳过
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -5252,6 +5277,10 @@ pub fn insert_clipboard_entry(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    if !matches!(kind.as_str(), "text" | "link" | "image") {
+        return Err("无效的剪贴板记录类型".to_string());
+    }
+    let validated_image_path = validate_inserted_clipboard_image_path(image_path.as_deref())?;
     if from_clipboard.unwrap_or(true) && shell_ops::is_clipboard_excluded_from_monitor() {
         return Ok(false);
     }
@@ -5260,53 +5289,200 @@ pub fn insert_clipboard_entry(
             .clipboard
             .lock()
             .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
-        guard.insert_entry(&id, &kind, &content, image_path.as_deref(), pinned)?;
+        let orphan_images =
+            guard.insert_entry(&id, &kind, &content, validated_image_path.as_deref(), pinned)?;
+        // 在剪贴板存储锁内回收孤儿图片，消除与并发写入同哈希图片的 TOCTOU 删文件竞态
+        clipboard_image::remove_clipboard_image_files(
+            &state.paths.clipboard_images_dir,
+            &orphan_images,
+        );
     }
     let _ = app.emit("state:clipboard-updated", ());
     Ok(true)
 }
 
-/// 按需同步一次系统剪贴板文本至历史库（异步读取剪贴板锁与 SQLite，避免阻塞主消息循环）
+/// 删除单条剪贴板历史记录，并回收不再被引用的本地图片缓存文件
+#[tauri::command]
+pub fn delete_clipboard_entry(
+    id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let deleted = {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let (deleted, orphan_images) = guard.delete_entry(&id)?;
+        clipboard_image::remove_clipboard_image_files(
+            &state.paths.clipboard_images_dir,
+            &orphan_images,
+        );
+        deleted
+    };
+    if deleted {
+        let _ = app.emit("state:clipboard-updated", ());
+    }
+    Ok(deleted)
+}
+
+/// 批量删除多条剪贴板历史记录，并回收不再被引用的本地图片缓存文件
+#[tauri::command]
+pub fn delete_clipboard_entries(
+    ids: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let deleted = {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let (deleted, orphan_images) = guard.delete_entries(&ids)?;
+        clipboard_image::remove_clipboard_image_files(
+            &state.paths.clipboard_images_dir,
+            &orphan_images,
+        );
+        deleted
+    };
+    if deleted > 0 {
+        let _ = app.emit("state:clipboard-updated", ());
+    }
+    Ok(deleted)
+}
+
+/// 清空剪贴板历史记录（默认保留星标置顶条目，可按分类筛选），并回收不再被引用的本地图片缓存文件
+#[tauri::command]
+pub fn clear_clipboard_history(
+    keep_pinned: Option<bool>,
+    kind_filter: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let keep = keep_pinned.unwrap_or(true);
+    let filter = kind_filter.as_deref().unwrap_or("all");
+    let deleted = {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let (deleted, orphan_images) = guard.clear_entries(keep, filter)?;
+        clipboard_image::remove_clipboard_image_files(
+            &state.paths.clipboard_images_dir,
+            &orphan_images,
+        );
+        deleted
+    };
+    if deleted > 0 {
+        let _ = app.emit("state:clipboard-updated", ());
+    }
+    Ok(deleted)
+}
+
+/// 同步一次系统剪贴板（支持文本、链接与图片）至历史库（阻塞执行体，供手动同步命令与原生实时监听共用）
+pub fn sync_system_clipboard_blocking(app: &AppHandle) -> Result<bool, String> {
+    // 若当前剪贴板内容是本进程点击历史记录主动回写的，直接跳过，避免重复克隆历史条目
+    if clipboard_watcher::is_current_clipboard_from_self_write() {
+        return Ok(false);
+    }
+
+    let state = app.state::<AppState>();
+    let Some(snapshot) = clipboard_image::read_clipboard_snapshot_if_safe()? else {
+        return Ok(false);
+    };
+
+    let images_dir = state.paths.clipboard_images_dir.clone();
+    let (kind, content, prepared_image) = match snapshot {
+        clipboard_image::ClipboardSnapshot::Text(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(false);
+            }
+            let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                "link"
+            } else {
+                "text"
+            };
+            (kind, text, None)
+        }
+        clipboard_image::ClipboardSnapshot::Image(img) => {
+            // 锁外写入 .tmp 临时文件；锁内再原子 rename 与 DB 写入协同，避免并发删文件竞态与孤儿残留
+            let prepared =
+                clipboard_image::prepare_clipboard_image_png(&images_dir, &img.png_bytes)?;
+            let summary = clipboard_image::format_clipboard_image_summary(
+                img.width,
+                img.height,
+                img.png_bytes.len(),
+            );
+            ("image", summary, Some(prepared))
+        }
+    };
+
+    let candidate_image_name = prepared_image.as_ref().map(|p| p.file_name().to_string());
+
+    {
+        let guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        if let Some((latest_kind, latest_content, latest_image)) = guard.latest_entry()? {
+            let is_duplicate = if kind == "image" {
+                latest_kind == "image" && latest_image == candidate_image_name
+            } else {
+                latest_kind == kind && latest_content == content
+            };
+            if is_duplicate {
+                return Ok(false);
+            }
+        }
+
+        let (committed_image_path, created_new_file) = match prepared_image {
+            Some(prepared) => {
+                let (file_name, created_new) = prepared.commit()?;
+                (Some(file_name), created_new)
+            }
+            None => (None, false),
+        };
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let seq = CLIPBOARD_SYNC_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("clip-{nanos}-{seq}");
+        let orphan_images = match guard.insert_entry(
+            &id,
+            kind,
+            &content,
+            committed_image_path.as_deref(),
+            false,
+        ) {
+            Ok(orphans) => orphans,
+            Err(err) => {
+                // 若本次新落盘了目标图片但 DB 写入失败，立即在锁内回滚删除，避免留下磁盘孤儿
+                if created_new_file {
+                    if let Some(ref file_name) = committed_image_path {
+                        clipboard_image::remove_clipboard_image_files(
+                            &images_dir,
+                            std::slice::from_ref(file_name),
+                        );
+                    }
+                }
+                return Err(err);
+            }
+        };
+        clipboard_image::remove_clipboard_image_files(&images_dir, &orphan_images);
+    }
+    let _ = app.emit("state:clipboard-updated", ());
+    Ok(true)
+}
+
+/// 按需同步一次系统剪贴板（支持文本、链接与图片）至历史库，避免阻塞主消息循环
 #[tauri::command]
 pub async fn sync_system_clipboard(app: AppHandle) -> Result<bool, String> {
-    tokio::task::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let Some(text) = shell_ops::read_clipboard_text_if_safe()? else {
-            return Ok(false);
-        };
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok(false);
-        }
-        let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            "link"
-        } else {
-            "text"
-        };
-
-        {
-            let guard = state
-                .clipboard
-                .lock()
-                .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
-            if let Some((latest_kind, latest_content)) = guard.latest_content()? {
-                if latest_kind == kind && latest_content == text {
-                    return Ok(false);
-                }
-            }
-
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let id = format!("clip-{nanos}");
-            guard.insert_entry(&id, kind, &text, None, false)?;
-        }
-        let _ = app.emit("state:clipboard-updated", ());
-        Ok(true)
-    })
-    .await
-    .map_err(|e| format!("同步剪贴板线程异常: {e}"))?
+    tokio::task::spawn_blocking(move || sync_system_clipboard_blocking(&app))
+        .await
+        .map_err(|e| format!("同步剪贴板线程异常: {e}"))?
 }
 
 /// 将普通文本写回系统剪贴板（异步获取剪贴板，避免重试等待阻塞 UI）
@@ -5315,6 +5491,22 @@ pub async fn write_system_clipboard(text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || shell_ops::write_clipboard_text(&text))
         .await
         .map_err(|e| format!("写入剪贴板线程异常: {e}"))?
+}
+
+/// 将本地托管的剪贴板历史图片写回系统剪贴板（同时写入 CF_DIB 与 PNG 格式）
+#[tauri::command]
+pub async fn write_system_clipboard_image(image_path: String, app: AppHandle) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let file = clipboard_image::resolve_clipboard_image_file(
+            &state.paths.clipboard_images_dir,
+            &image_path,
+        )?;
+        let bytes = fs::read(&file).map_err(|_| "图片缓存文件不存在或已被清理".to_string())?;
+        clipboard_image::write_clipboard_image_png(&bytes)
+    })
+    .await
+    .map_err(|e| format!("写入剪贴板图片线程异常: {e}"))?
 }
 
 /// 按需采样当前 CPU 与内存占用（异步采样避免定期锁与系统查询抖动 UI 主线程）
@@ -5445,6 +5637,41 @@ pub fn respond_icon_protocol<R: tauri::Runtime>(
         .header("Cache-Control", "public, max-age=86400")
         .body(bytes)
         .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"icon not found"))
+}
+
+/// `tdclip` 自定义只读协议：从剪贴板图片目录安全返回 `<hash>.png`
+///
+/// 安全边界与 `tdicon` 一致：仅放行 `<16~64 位小写 hex>.png`，阻止路径穿越与越权读盘。
+pub fn respond_clipboard_image_protocol<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode};
+
+    let plain = |status: StatusCode, body: &'static [u8]| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(body.to_vec())
+            .unwrap_or_else(|_| Response::new(Vec::new()))
+    };
+
+    let Some(file_name) = clipboard_image::sanitize_clipboard_image_name(request.uri().path())
+    else {
+        return plain(StatusCode::BAD_REQUEST, b"invalid clipboard image name");
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return plain(StatusCode::NOT_FOUND, b"state unavailable");
+    };
+    let Ok(bytes) = fs::read(state.paths.clipboard_images_dir.join(&file_name)) else {
+        return plain(StatusCode::NOT_FOUND, b"clipboard image not found");
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "image/png")
+        .header("Cache-Control", "public, max-age=86400")
+        .body(bytes)
+        .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"clipboard image not found"))
 }
 
 /// 外部拖拽路径分类元数据（区分目录、可执行工具脚本与普通文件）
