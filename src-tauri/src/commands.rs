@@ -5042,12 +5042,10 @@ pub async fn launch_tool(
     .map_err(|e| format!("启动工具线程异常: {e}"))?
 }
 
-/// 打开指定路径所在的系统文件夹或终端（异步脱离 UI 线程）
+/// 打开指定路径所在的系统文件夹或终端（异步直连常驻预热 Shell STA 通道，零新建 explorer 进程开销）
 #[tauri::command]
 pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || shell_ops::open_folder_or_terminal(&path, open_terminal))
-        .await
-        .map_err(|e| format!("打开路径线程异常: {e}"))?
+    shell_ops::open_folder_or_terminal_async(path, open_terminal).await
 }
 
 /// 弹出 Windows 原生文件夹选择对话框（用户取消时返回 `None`，绑定调用窗口为 owner 防止被置顶抽屉遮挡）

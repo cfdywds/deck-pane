@@ -86,6 +86,22 @@ function buildUpdatedMirrorCard(
   };
 }
 
+/** 提取后端/异常对象中的可读错误文本 */
+function formatLaunchError(err: unknown): string {
+  if (typeof err === "string" && err.trim()) {
+    return err.trim();
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  return "打开失败，请检查目标路径是否可用";
+}
+
+/** 同一镜像动作按钮的最短防手抖连点窗口（ms） */
+const LAUNCH_COOLDOWN_MS = 260;
+/** 错误提示自动消散时长（ms） */
+const ERROR_DISMISS_MS = 3500;
+
 /**
  * 文件夹镜像卡片：展示绑定目录路径与快速进入目录/终端按钮
  */
@@ -111,6 +127,12 @@ export function FolderMirrorCard({
   const tileView: TileView =
     card.pluginConfig?.tileView === "grid" ? "grid" : "flow";
   const [pathDraft, setPathDraft] = useState("");
+  const [launchingKeys, setLaunchingKeys] = useState<Record<string, boolean>>({});
+  const [launchErrors, setLaunchErrors] = useState<Record<string, string>>({});
+  // 同步防重入集合：确保同一帧/高频连点在同一动作完成冷却前只派发一次 IPC
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const timersRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
   const cardRef = useRef(card);
   cardRef.current = card;
   const onUpdateCardRef = useRef(onUpdateCard);
@@ -118,14 +140,39 @@ export function FolderMirrorCard({
   const onModalOpenChangeRef = useRef(onModalOpenChange);
   onModalOpenChangeRef.current = onModalOpenChange;
 
+  const scheduleKeyTimer = (timerKey: string, delayMs: number, fn: () => void) => {
+    const prev = timersRef.current.get(timerKey);
+    if (prev !== undefined) {
+      window.clearTimeout(prev);
+    }
+    const id = window.setTimeout(() => {
+      timersRef.current.delete(timerKey);
+      if (mountedRef.current) {
+        fn();
+      }
+    }, delayMs);
+    timersRef.current.set(timerKey, id);
+  };
+
   const modalOpen = settingsOpen || pickingDir;
   useEffect(() => {
     onModalOpenChange?.(modalOpen);
   }, [modalOpen, onModalOpenChange]);
 
   useEffect(
-    () => () => {
-      onModalOpenChangeRef.current?.(false);
+    () => {
+      mountedRef.current = true;
+      const timers = timersRef.current;
+      const inFlight = inFlightKeysRef.current;
+      return () => {
+        mountedRef.current = false;
+        for (const id of timers.values()) {
+          window.clearTimeout(id);
+        }
+        timers.clear();
+        inFlight.clear();
+        onModalOpenChangeRef.current?.(false);
+      };
     },
     [],
   );
@@ -256,6 +303,70 @@ export function FolderMirrorCard({
     }
   };
 
+  const handleOpenMirrorTarget = (folderPath: string, openTerminal: boolean) => {
+    const pathKey = normalizePathKey(folderPath);
+    const actionKey = `${pathKey}:${openTerminal ? "term" : "dir"}`;
+    if (inFlightKeysRef.current.has(actionKey)) {
+      return;
+    }
+    inFlightKeysRef.current.add(actionKey);
+    const startedAt = performance.now();
+
+    setLaunchingKeys((prev) => ({ ...prev, [actionKey]: true }));
+    setLaunchErrors((prev) => {
+      if (!(pathKey in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[pathKey];
+      return next;
+    });
+
+    const releaseActionLock = () => {
+      inFlightKeysRef.current.delete(actionKey);
+      if (!mountedRef.current) {
+        return;
+      }
+      setLaunchingKeys((prev) => {
+        if (!prev[actionKey]) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[actionKey];
+        return next;
+      });
+    };
+
+    void openFolderOrTerminal(folderPath, openTerminal)
+      .then(() => {
+        const remaining = Math.max(0, LAUNCH_COOLDOWN_MS - (performance.now() - startedAt));
+        if (remaining > 0) {
+          scheduleKeyTimer(`lock:${actionKey}`, remaining, releaseActionLock);
+        } else {
+          releaseActionLock();
+        }
+      })
+      .catch((err: unknown) => {
+        // 报错时立即释放按钮锁并就近提示原因，避免用户误判为点击无响应
+        releaseActionLock();
+        if (!mountedRef.current) {
+          return;
+        }
+        const message = formatLaunchError(err);
+        setLaunchErrors((prev) => ({ ...prev, [pathKey]: message }));
+        scheduleKeyTimer(`err:${pathKey}`, ERROR_DISMISS_MS, () => {
+          setLaunchErrors((prev) => {
+            if (!(pathKey in prev)) {
+              return prev;
+            }
+            const next = { ...prev };
+            delete next[pathKey];
+            return next;
+          });
+        });
+      });
+  };
+
   const handleLaunch = async (item: CardItem) => {
     if (item.targetPath) {
       await launchTool({ path: item.targetPath });
@@ -375,12 +486,17 @@ export function FolderMirrorCard({
         }
       >
         <div className="space-y-2.5">
-          {mirrorPaths.map((folderPath, index) =>
-            editingIndex === index ? (
-              <div key={`edit-${index}-${folderPath}`}>{renderPathEditor(index)}</div>
-            ) : (
+          {mirrorPaths.map((folderPath, index) => {
+            if (editingIndex === index) {
+              return <div key={`edit-${index}-${folderPath}`}>{renderPathEditor(index)}</div>;
+            }
+            const pathKey = normalizePathKey(folderPath);
+            const dirLaunching = Boolean(launchingKeys[`${pathKey}:dir`]);
+            const termLaunching = Boolean(launchingKeys[`${pathKey}:term`]);
+            const errorText = launchErrors[pathKey];
+            return (
               <div
-                key={normalizePathKey(folderPath)}
+                key={pathKey}
                 style={{ "--tile-rgb": METRO_TONE_RGB.folder } as CSSProperties}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -473,55 +589,83 @@ export function FolderMirrorCard({
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => openFolderOrTerminal(folderPath, false)}
+                    aria-busy={dirLaunching || undefined}
+                    data-launching={dirLaunching ? "true" : undefined}
+                    onClick={() => handleOpenMirrorTarget(folderPath, false)}
                     className="td-metro-mirror-btn px-2 py-1 text-[0.6875rem] font-semibold"
                   >
                     打开文件夹
                   </button>
                   <button
                     type="button"
-                    onClick={() => openFolderOrTerminal(folderPath, true)}
+                    aria-busy={termLaunching || undefined}
+                    data-launching={termLaunching ? "true" : undefined}
+                    onClick={() => handleOpenMirrorTarget(folderPath, true)}
                     className="td-metro-mirror-btn px-2 py-1 text-[0.6875rem] font-mono font-semibold"
                   >
                     &gt;_ 在终端打开
                   </button>
                 </div>
+
+                {errorText && (
+                  <div
+                    role="alert"
+                    className="text-[0.625rem] leading-snug text-rose-500 break-all px-0.5"
+                  >
+                    {errorText}
+                  </div>
+                )}
               </div>
-            ),
-          )}
+            );
+          })}
 
           {editingIndex === "new" && renderPathEditor("new")}
 
-          {card.items.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="px-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
-                  {card.items.length} 个条目
-                </span>
-                <TileViewToggle
-                  value={tileView}
-                  onChange={(next) =>
-                    onUpdateCard({
-                      ...card,
-                      pluginConfig: {
-                        ...(card.pluginConfig ?? {}),
-                        tileView: next,
-                      },
-                    })
-                  }
+          {card.items.length > 0 && (() => {
+            const mirrorKeySet = new Set(mirrorPaths.map((p) => normalizePathKey(p)));
+            const extraErrors = Object.entries(launchErrors).filter(
+              ([key]) => !mirrorKeySet.has(key),
+            );
+            return (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="px-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
+                    {card.items.length} 个条目
+                  </span>
+                  <TileViewToggle
+                    value={tileView}
+                    onChange={(next) =>
+                      onUpdateCard({
+                        ...card,
+                        pluginConfig: {
+                          ...(card.pluginConfig ?? {}),
+                          tileView: next,
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <TileGrid
+                  items={card.items}
+                  tileView={tileView}
+                  tileSize={card.tileSize}
+                  singleClickOpen={singleClickOpen}
+                  onLaunch={handleLaunch}
+                  onOpenTerminal={(p) => handleOpenMirrorTarget(p, true)}
+                  onCopyVault={() => {}}
                 />
+                {extraErrors.map(([key, msg]) => (
+                  <div
+                    key={`extra-err-${key}`}
+                    role="alert"
+                    className="text-[0.625rem] leading-snug text-rose-500 break-all px-0.5"
+                  >
+                    {msg}
+                  </div>
+                ))}
               </div>
-              <TileGrid
-                items={card.items}
-                tileView={tileView}
-                tileSize={card.tileSize}
-                singleClickOpen={singleClickOpen}
-                onLaunch={handleLaunch}
-                onOpenTerminal={(p) => openFolderOrTerminal(p, true)}
-                onCopyVault={() => {}}
-              />
-            </div>
-          )}
+            );
+          })()}
         </div>
       </CardShell>
 

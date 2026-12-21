@@ -957,6 +957,13 @@ input[type="range"] {
 
 .td-metro-mirror-btn:active {
   transform: scale(0.97);
+  transition-duration: 30ms;
+}
+
+.td-metro-mirror-btn[data-launching="true"] {
+  background: rgb(var(--tile-rgb, 217 119 6) / 0.24);
+  border-color: rgb(var(--tile-rgb, 217 119 6) / 0.55);
+  cursor: progress;
 }
 
 /* ---------- 通用列表行语义微光基类：无裁切、无上下位移，适配高密度列表与内嵌弹层 ---------- */

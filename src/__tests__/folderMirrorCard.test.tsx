@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FolderMirrorCard } from "../components/FolderMirrorCard";
 import type { CardInstance } from "../shared/types";
 import { NATIVE_FILE_DROP_EVENT } from "../shared/useNativeFileDrop";
@@ -36,6 +36,12 @@ function createMirrorCard(patch?: Partial<CardInstance>): CardInstance {
 }
 
 describe("FolderMirrorCard", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ipcMocks.openFolderOrTerminal.mockResolvedValue(undefined);
+    ipcMocks.launchTool.mockResolvedValue(undefined);
+  });
+
   it("不挂载 td-metro-tile-folder 以避免顶部短横线", () => {
     const { container } = render(
       <FolderMirrorCard
@@ -196,5 +202,103 @@ describe("FolderMirrorCard", () => {
     await waitFor(() => {
       expect(states[states.length - 1]).toBe(false);
     });
+  });
+
+  it("高频连点同一打开按钮时同步防重入只派发一次 IPC，且不阻塞终端按钮与其他镜像项", async () => {
+    let resolveFirst!: () => void;
+    ipcMocks.openFolderOrTerminal
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValue(undefined);
+
+    render(
+      <FolderMirrorCard
+        card={createMirrorCard({
+          mirrorFolderPath: "D:\\projA",
+          mirrorFolderPaths: ["D:\\projA", "D:\\projB"],
+        })}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const openDirBtns = screen.getAllByRole("button", { name: "打开文件夹" });
+    const openTermBtns = screen.getAllByRole("button", { name: />_ 在终端打开/ });
+
+    // 连续高频点击第 1 个镜像的「打开文件夹」3 次，仅派发 1 次
+    fireEvent.click(openDirBtns[0]);
+    fireEvent.click(openDirBtns[0]);
+    fireEvent.click(openDirBtns[0]);
+    expect(ipcMocks.openFolderOrTerminal).toHaveBeenCalledTimes(1);
+    expect(ipcMocks.openFolderOrTerminal).toHaveBeenLastCalledWith("D:\\projA", false);
+    expect(openDirBtns[0].getAttribute("data-launching")).toBe("true");
+
+    // 同一镜像的「在终端打开」与第 2 个镜像的「打开文件夹」互不阻塞
+    fireEvent.click(openTermBtns[0]);
+    fireEvent.click(openDirBtns[1]);
+    expect(ipcMocks.openFolderOrTerminal).toHaveBeenCalledTimes(3);
+    expect(ipcMocks.openFolderOrTerminal).toHaveBeenNthCalledWith(2, "D:\\projA", true);
+    expect(ipcMocks.openFolderOrTerminal).toHaveBeenNthCalledWith(3, "D:\\projB", false);
+
+    resolveFirst();
+  });
+
+  it("目标路径不存在打开报错时立即释放锁并就近展示可读错误提示", async () => {
+    ipcMocks.openFolderOrTerminal.mockRejectedValueOnce("目标路径不存在: Z:\\missing");
+
+    render(
+      <FolderMirrorCard
+        card={createMirrorCard({ mirrorFolderPath: "Z:\\missing" })}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const openDirBtn = screen.getByRole("button", { name: "打开文件夹" });
+    fireEvent.click(openDirBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("目标路径不存在: Z:\\missing");
+    expect(openDirBtn.getAttribute("data-launching")).toBeNull();
+  });
+
+  it("底部附加条目在终端打开报错时，也在附加条目区块展示可读错误提示", async () => {
+    ipcMocks.openFolderOrTerminal.mockRejectedValueOnce("目标路径不存在: D:\\extra-missing");
+
+    render(
+      <FolderMirrorCard
+        card={createMirrorCard({
+          mirrorFolderPath: "D:\\projA",
+          items: [
+            {
+              id: "extra-folder-1",
+              type: "folder",
+              title: "失效子目录",
+              targetPath: "D:\\extra-missing",
+              createdAt: "2026-12-21T00:00:00.000Z",
+              updatedAt: "2026-12-21T00:00:00.000Z",
+            },
+          ],
+        })}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    const extraTermBtn = screen.getByTitle("在终端打开");
+    fireEvent.click(extraTermBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("目标路径不存在: D:\\extra-missing");
   });
 });
