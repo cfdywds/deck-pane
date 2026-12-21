@@ -1,7 +1,7 @@
 {
   "name": "Deck Pane",
-  "version": "2.0.0",
-  "tag": "v2.0.0",
+  "version": "2.1.0",
+  "tag": "v2.1.0",
   "notes": [
     "统一隐私锁与保护范围：邮箱、密钥保险箱及声明 privacy: true 的插件卡片共用统一隐私 domain 与门控；锁定时不挂载卡片业务组件或插件 iframe，设置页可单独开关保护范围，支持 Windows Hello / 主密码验证与失焦、超时自动锁定",
     "桌面快捷整理与机械轮转舞台：新增机械轮转舞台主题（水车 / 摩天轮 / 胶片卷 / 卡栈）、卡片设置贴边浮层与统一齿轮入口；整理卡支持 3D 轮播、分区与场景背景、智能分组及图标尺寸预设",
@@ -10,20 +10,5 @@
     "多目录镜像与提醒：文件夹镜像支持多目录、目录选择弹窗状态同步与右键管理；接入外部事件 ingress 与插件事件总线提醒调度",
     "文档与测试：重做 README 与使用指南，更新隐私锁 / 扩展 / 架构文档；补充隐私锁、插件门控、悬浮球失焦等回归测试并稳定构建测试"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v2.0.0-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "d615f6179ffb251f2199915ad911b0021b8a7cca44a6fb8dd84dfb35c0d0a939",
-      "size": 13900917,
-      "sizeText": "13.26 MiB"
-    },
-    {
-      "name": "DeckPane-v2.0.0-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "9ff552b2e5910c2ec3c8ded21c427a969c883fdf868dc450362ffc5bbb26a5e5",
-      "size": 12363544,
-      "sizeText": "11.79 MiB"
-    }
-  ]
+  "artifacts": []
 }
