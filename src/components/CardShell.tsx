@@ -94,7 +94,13 @@ export function CardShell({
   children,
 }: Props) {
   const themeAppearance = useThemeAppearance();
-  const { embedded: isEmbedded, interactive: isInteractivePreview = false } = useCardPreview();
+  const {
+    embedded: isEmbedded,
+    interactive: isInteractivePreview = false,
+    isReadOnlyPreview,
+    canInteract,
+    canFreePosition,
+  } = useCardPreview();
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
   const shownInDrawer = isCardShownInDrawer(card);
@@ -163,7 +169,8 @@ export function CardShell({
   });
 
   useEffect(() => {
-    if (!menuOpen || isEmbedded) {
+    // 统一使用 isReadOnlyPreview 门禁：仅跳过不可交互的只读缩略层，确保所有主题的可交互卡片行为一致
+    if (!menuOpen || isReadOnlyPreview) {
       return;
     }
     let active = true;
@@ -186,7 +193,7 @@ export function CardShell({
     return () => {
       active = false;
     };
-  }, [menuOpen, isEmbedded, card]);
+  }, [menuOpen, isReadOnlyPreview, card]);
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (layoutLocked || isDrawer) {
@@ -654,7 +661,7 @@ export function CardShell({
         )}
       </div>
 
-      {(isInteractivePreview || !isEmbedded) && (
+      {canInteract && (
       <div
         data-testid="card-header-actions"
         data-td-chrome="action"
@@ -1052,7 +1059,7 @@ export function CardShell({
         </div>
       )}
 
-      {!isCollapsed && !layoutLocked && !isDrawer && !isEmbedded && resizable && (
+      {!isCollapsed && !layoutLocked && !isDrawer && canFreePosition && resizable && (
         <div
           role="separator"
           title="拖拽调整卡片尺寸"
