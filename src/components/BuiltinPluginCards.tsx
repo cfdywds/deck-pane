@@ -4150,7 +4150,7 @@ function QuickCommandsNativeCard({
           onChange={(e) => saveShell(resolveQuickShell(e.target.value))}
           title="执行终端"
           aria-label="执行终端"
-          className="shrink-0 px-1 py-1 rounded-lg border td-border-soft td-surface-item text-[0.625rem] text-[var(--td-text-primary)] outline-none cursor-pointer"
+          className="shrink-0 px-1.5 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] font-medium text-[var(--td-text-primary)] outline-none cursor-pointer"
         >
           {QUICK_SHELL_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -4166,12 +4166,12 @@ function QuickCommandsNativeCard({
             if (e.key === "Enter") addCommand();
           }}
           placeholder="输入新命令（如 git status -s）..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-xs font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
         <button
           type="button"
           onClick={addCommand}
-          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.625rem] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
+          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
         >
           添加
         </button>
@@ -4195,7 +4195,7 @@ function QuickCommandsNativeCard({
                 }}
                 placeholder="显示名称"
                 aria-label="显示名称"
-                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent text-[0.6875rem] font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+                className="w-full px-1.5 py-0.5 rounded border td-border-soft bg-transparent text-xs font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
               />
               <input
                 value={draftCommand}
@@ -4207,7 +4207,7 @@ function QuickCommandsNativeCard({
                 }}
                 placeholder="要执行的命令"
                 aria-label="命令"
-                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[0.625rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+                className="w-full px-1.5 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[0.6875rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
               />
               <div className="flex items-center gap-1">
                 <select
@@ -4216,7 +4216,7 @@ function QuickCommandsNativeCard({
                     setDraftShell(e.target.value as QuickCommandShell | "")
                   }
                   aria-label="命令终端"
-                  className="flex-1 min-w-0 px-1 py-0.5 rounded border td-border-soft td-surface-item text-[0.625rem] text-[var(--td-text-primary)] outline-none"
+                  className="flex-1 min-w-0 px-1.5 py-0.5 rounded border td-border-soft td-surface-item text-[0.6875rem] text-[var(--td-text-primary)] outline-none"
                 >
                   <option value="">
                     跟随卡片（{QUICK_SHELL_BADGE[shell]}）
@@ -4230,14 +4230,14 @@ function QuickCommandsNativeCard({
                 <button
                   type="button"
                   onClick={() => saveEdit(item.id)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 active:scale-[0.98] transition"
                 >
                   保存
                 </button>
                 <button
                   type="button"
                   onClick={cancelEdit}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem]"
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.6875rem] font-medium"
                 >
                   取消
                 </button>
@@ -4255,18 +4255,18 @@ function QuickCommandsNativeCard({
                 onClick={() => startEdit(item)}
                 className="flex-1 min-w-0 text-left"
               >
-                <div className="flex items-center gap-1 min-w-0">
-                  <span className="text-[0.6875rem] font-semibold truncate">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold truncate">
                     {item.label || item.command}
                   </span>
                   <span
                     title={`终端：${effectiveQuickShell(item, shell)}`}
-                    className="shrink-0 px-1 rounded border td-border-soft text-[0.5625rem] leading-3 text-[var(--td-text-muted)]"
+                    className="shrink-0 px-1.5 py-0.5 rounded td-surface-hover text-[0.625rem] leading-none font-medium text-[var(--td-text-secondary)]"
                   >
                     {QUICK_SHELL_BADGE[effectiveQuickShell(item, shell)]}
                   </span>
                 </div>
-                <div className="text-[0.625rem] font-mono text-[var(--td-text-muted)] truncate">
+                <div className="text-[0.6875rem] font-mono text-[var(--td-text-secondary)] truncate">
                   {item.command}
                 </div>
               </button>
@@ -4275,7 +4275,7 @@ function QuickCommandsNativeCard({
                   type="button"
                   title="在交互终端中打开运行（默认）"
                   onClick={() => void runItem(item, false)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 active:scale-[0.98] transition"
                 >
                   终端运行
                 </button>
@@ -4284,7 +4284,7 @@ function QuickCommandsNativeCard({
                   title="无黑框静默执行并截取末尾 20 行输出"
                   disabled={runningId === item.id}
                   onClick={() => void runItem(item, true)}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem] disabled:opacity-60"
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.6875rem] font-medium disabled:opacity-60"
                 >
                   {runningId === item.id ? "执行中" : "静默运行"}
                 </button>
@@ -4294,7 +4294,7 @@ function QuickCommandsNativeCard({
                   onClick={() =>
                     saveCommands(commands.filter((c) => c.id !== item.id))
                   }
-                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem] hover:text-rose-500"
+                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.6875rem] font-medium hover:text-rose-500"
                 >
                   ×
                 </button>
@@ -4305,7 +4305,7 @@ function QuickCommandsNativeCard({
       </div>
 
       {output && (
-        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[0.625rem] leading-snug whitespace-pre-wrap break-all shrink-0">
+        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[0.6875rem] leading-snug whitespace-pre-wrap break-all shrink-0">
           <div className="flex justify-between text-slate-400 mb-0.5">
             <span>{output.title}</span>
             <span>exit: {output.exitCode}</span>
