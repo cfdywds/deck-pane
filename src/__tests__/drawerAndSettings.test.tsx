@@ -1620,10 +1620,23 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
 
     render(<SettingsApp />);
 
-    expect(await screen.findByTestId("nav-general-update-dot")).toBeInTheDocument();
+    expect(await screen.findByTestId("nav-about-update-dot")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("nav-tab-about"));
+
+    expect(await screen.findByTestId("about-settings-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("about-current-version")).toHaveTextContent("v1.2.0");
     expect(screen.getByTestId("app-install-mode-badge")).toHaveTextContent("NSIS 安装版");
     expect(screen.getByTestId("app-update-available-box")).toHaveTextContent("v1.3.0");
     expect(screen.getByTestId("app-update-available-box")).toHaveTextContent("修复在线更新稳定性");
+
+    fireEvent.click(screen.getByTestId("about-repo-link-deck-pane"));
+    expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/lylyuanliang/deck-pane",
+    );
+    fireEvent.click(screen.getByTestId("about-repo-link-plugins"));
+    expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/lylyuanliang/deck-pane-plugins",
+    );
 
     // 跳过此版本：保存 ignoredAppVersion 并立即隐藏侧边栏红点
     fireEvent.click(screen.getByTestId("skip-app-update-btn"));
@@ -1633,7 +1646,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       );
     });
     await waitFor(() => {
-      expect(screen.queryByTestId("nav-general-update-dot")).toBeNull();
+      expect(screen.queryByTestId("nav-about-update-dot")).toBeNull();
     });
 
     // 关闭启动静默检查开关
@@ -1692,6 +1705,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     ipcMocks.checkAppUpdate.mockResolvedValue(portableAvailable);
 
     render(<SettingsApp />);
+    fireEvent.click(await screen.findByTestId("nav-tab-about"));
 
     expect(await screen.findByTestId("app-install-mode-badge")).toHaveTextContent("绿色便携版");
     fireEvent.click(screen.getByTestId("check-app-update-btn"));

@@ -7,6 +7,8 @@ import { FontSettingsSection } from "../components/FontSettingsSection";
 import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
+import { BusCapabilityPanel } from "../components/BusCapabilityPanel";
+import { AboutSettingsPanel } from "../components/AboutSettingsPanel";
 import { ModalPortal } from "../components/ModalPortal";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
 import { exportBackupJson, isTauriRuntime, openDataDir } from "../shared/ipc";
@@ -87,7 +89,8 @@ type SettingsTabId =
   | "plugins"
   | "data"
   | "reminders"
-  | "privacy";
+  | "privacy"
+  | "about";
 
 type HotkeyField = keyof HotkeyConfig;
 
@@ -107,7 +110,8 @@ const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: "layout", label: "桌面布局" },
   { id: "plugins", label: "插件管理" },
   { id: "data", label: "数据与备份" },
-    { id: "privacy", label: "隐私与安全" },
+  { id: "privacy", label: "隐私与安全" },
+  { id: "about", label: "关于" },
 ];
 
 const EDGE_OPTIONS: Array<{ id: DockEdge; label: string }> = [
@@ -1231,9 +1235,9 @@ export function SettingsApp({
                   }`}
                 >
                   <span>{tab.label}</span>
-                  {tab.id === "general" && showGeneralUpdateDot && (
+                  {tab.id === "about" && showGeneralUpdateDot && (
                     <span
-                      data-testid="nav-general-update-dot"
+                      data-testid="nav-about-update-dot"
                       aria-label="发现应用新版本"
                       className="shrink-0 inline-block h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_0_2px_rgba(244,63,94,0.22)]"
                     />
@@ -1432,218 +1436,22 @@ export function SettingsApp({
               </button>
             </div>
           </section>
-
-          <section
-            data-testid="app-updater-section"
-            className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold">版本与在线更新</h2>
-                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  仅从 GitHub Releases 拉取正式版本与签名校验包，支持低频静默检查与开关控制
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium bg-[var(--td-item-bg)] text-[var(--td-text-primary)] border border-[var(--td-card-border)]">
-                  当前 v{appUpdateSnapshot?.currentVersion ?? "..."}
-                </span>
-                <span
-                  data-testid="app-install-mode-badge"
-                  className="rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium bg-[var(--td-item-bg)] text-[var(--td-text-secondary)] border border-[var(--td-card-border)]"
-                >
-                  {appUpdateSnapshot?.installMode === "installed"
-                    ? "NSIS 安装版"
-                    : "绿色便携版"}
-                </span>
-              </div>
-            </div>
-
-            <div className="divide-y divide-[var(--td-card-border)]">
-              <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
-                <div>
-                  <div className="font-medium">启动后静默检查新版本</div>
-                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                    启动约 10 秒后低频检查一次（24 小时冷却，发现新版仅在侧栏展示小红点，不弹窗打扰）
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  data-testid="auto-check-updates-toggle"
-                  checked={settings.autoCheckUpdates ?? true}
-                  onChange={(e) =>
-                    void updateAndSaveSettings({
-                      ...settings,
-                      autoCheckUpdates: e.target.checked,
-                    })
-                  }
-                  className="td-switch"
-                />
-              </label>
-
-              <div className="py-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                  {appUpdateSnapshot?.checkedAt
-                    ? `上次检查：${new Date(appUpdateSnapshot.checkedAt * 1000).toLocaleString("zh-CN", {
-                        month: "2-digit",
-                        day: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}`
-                    : "尚未执行版本检查"}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="check-app-update-btn"
-                    disabled={
-                      checkingAppUpdate ||
-                      installingAppUpdate ||
-                      appUpdateSnapshot?.status === "downloading" ||
-                      appUpdateSnapshot?.status === "installing"
-                    }
-                    onClick={() => void handleCheckAppUpdate()}
-                    className="px-3.5 py-1.5 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-medium hover:border-[var(--td-accent)] disabled:opacity-50 transition"
-                  >
-                    {checkingAppUpdate ? "正在检查..." : "检查更新"}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {appUpdateSnapshot?.status === "up_to_date" && (
-              <div
-                data-testid="app-update-uptodate"
-                className="rounded-xl px-3.5 py-2.5 text-[0.75rem] border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-              >
-                当前已是最新版本。
-              </div>
-            )}
-
-            {(appUpdateSnapshot?.status === "available" ||
-              appUpdateSnapshot?.status === "downloading" ||
-              appUpdateSnapshot?.status === "installing") &&
-              appUpdateSnapshot.latestVersion && (
-                <div
-                  data-testid="app-update-available-box"
-                  className="rounded-xl p-4 border border-[var(--td-accent)]/30 bg-[var(--td-item-bg)]/80 space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-[0.8125rem] text-[var(--td-text-primary)]">
-                      发现新版本 v{appUpdateSnapshot.latestVersion}
-                    </div>
-                    {settings.ignoredAppVersion === appUpdateSnapshot.latestVersion && (
-                      <span className="rounded-full px-2 py-0.5 text-[0.625rem] bg-[var(--td-card-bg)] text-[var(--td-text-muted)] border border-[var(--td-card-border)]">
-                        已忽略红点提醒
-                      </span>
-                    )}
-                  </div>
-
-                  {appUpdateSnapshot.notes && (
-                    <pre className="whitespace-pre-wrap font-sans text-[0.75rem] leading-relaxed text-[var(--td-text-secondary)] max-h-40 overflow-y-auto rounded-lg bg-[var(--td-card-bg)]/80 p-3 border border-[var(--td-card-border)]">
-                      {appUpdateSnapshot.notes}
-                    </pre>
-                  )}
-
-                  {appUpdateSnapshot.installMode === "installed" ? (
-                    appUpdateSnapshot.status === "downloading" ||
-                    appUpdateSnapshot.status === "installing" ||
-                    installingAppUpdate ? (
-                      <div
-                        data-testid="app-update-progress-bar"
-                        className="space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between text-[0.6875rem] text-[var(--td-text-secondary)]">
-                          <span>
-                            {appUpdateSnapshot.status === "installing"
-                              ? "签名校验通过，正在启动安装程序并退出应用..."
-                              : "正在下载签名安装包..."}
-                          </span>
-                          <span>
-                            {appUpdateProgress?.percent !== null &&
-                            appUpdateProgress?.percent !== undefined
-                              ? `${appUpdateProgress.percent}%`
-                              : "下载中"}
-                          </span>
-                        </div>
-                        <div className="h-2 w-full rounded-full overflow-hidden bg-[var(--td-card-border)]">
-                          <div
-                            className="h-full bg-[var(--td-accent)] transition-all duration-150"
-                            style={{
-                              width: `${appUpdateProgress?.percent ?? 15}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          data-testid="install-app-update-btn"
-                          onClick={() => void handleDownloadAndInstallAppUpdate()}
-                          className="px-3.5 py-1.5 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:opacity-90 transition"
-                        >
-                          立即更新并重启
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="skip-app-update-btn"
-                          onClick={() => void handleSkipAppVersion()}
-                          className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)] transition"
-                        >
-                          跳过此版本
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="open-app-release-url-btn"
-                          onClick={() => void openExternalUrl(appUpdateSnapshot.releaseUrl)}
-                          className="px-3 py-1.5 rounded-xl text-[var(--td-text-secondary)] hover:text-[var(--td-text-primary)] underline-offset-2 hover:underline"
-                        >
-                          查看 Release
-                        </button>
-                      </div>
-                    )
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div
-                        data-testid="portable-update-disabled-notice"
-                        className="rounded-lg px-3 py-2 text-[0.75rem] border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300"
-                      >
-                        当前为绿色便携版，不支持原地在线更新，请前往 GitHub Releases 下载最新压缩包覆盖升级。
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          data-testid="open-app-release-url-btn"
-                          onClick={() => void openExternalUrl(appUpdateSnapshot.releaseUrl)}
-                          className="px-3.5 py-1.5 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:opacity-90 transition"
-                        >
-                          前往下载页
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="skip-app-update-btn"
-                          onClick={() => void handleSkipAppVersion()}
-                          className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)] transition"
-                        >
-                          跳过此版本
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-            {appUpdateSnapshot?.status === "error" && appUpdateSnapshot.error && (
-              <div
-                data-testid="app-update-error"
-                className="rounded-xl px-3.5 py-2.5 text-[0.75rem] border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
-              >
-                {appUpdateSnapshot.error}
-              </div>
-            )}
-          </section>
           </>
+        )}
+
+        {activeTab === "about" && (
+          <AboutSettingsPanel
+            settings={settings}
+            appUpdateSnapshot={appUpdateSnapshot}
+            appUpdateProgress={appUpdateProgress}
+            checkingAppUpdate={checkingAppUpdate}
+            installingAppUpdate={installingAppUpdate}
+            onUpdateSettings={updateAndSaveSettings}
+            onCheckAppUpdate={handleCheckAppUpdate}
+            onDownloadAndInstallAppUpdate={handleDownloadAndInstallAppUpdate}
+            onSkipAppVersion={handleSkipAppVersion}
+            onOpenExternalUrl={openExternalUrl}
+          />
         )}
 
         {activeTab === "reminders" && (
@@ -2074,6 +1882,7 @@ export function SettingsApp({
                 )}
               </div>
             </section>
+            <BusCapabilityPanel />
           </>
         )}
 
