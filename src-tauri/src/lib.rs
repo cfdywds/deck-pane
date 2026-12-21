@@ -840,6 +840,11 @@ pub fn run() {
                 start_display_change_worker(app.handle().clone(), rx);
             }
             app.manage(Mutex::new(handles));
+            // 后台静默预热常驻 Shell STA 发射器与终端路径缓存，消除首次点击「打开文件夹/终端」冷启动延迟
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                shell_ops::prewarm_shell_launcher();
+            });
             // 启动 10 秒后低频静默检查应用更新（受 autoCheckUpdates 与 24 小时冷却期控制）
             {
                 let update_handle = app.handle().clone();
@@ -961,6 +966,8 @@ pub fn run() {
             commands::list_desktop_new_templates,
             commands::create_desktop_item,
             commands::open_user_desktop_folder,
+            commands::copy_items_to_desktop,
+            commands::start_desktop_file_drag,
             commands::classify_dropped_paths,
             commands::run_quick_command,
             commands::read_plugin_entry,

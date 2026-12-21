@@ -374,7 +374,13 @@ export function OrganizerBoard({
     if (!result) return;
     if (result.type === "tile") {
       if (!result.target) return;
-      const next = moveShortcut(layout, loose, result.key, result.target);
+      const next = moveShortcut(
+        layout,
+        loose,
+        result.key,
+        result.target,
+        result.target.area ? groups.get(result.target.area) : undefined,
+      );
       if (next !== layout) onSave(next);
     } else if (!result.invalid) {
       if (result.id) {

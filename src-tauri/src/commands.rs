@@ -5042,12 +5042,10 @@ pub async fn launch_tool(
     .map_err(|e| format!("启动工具线程异常: {e}"))?
 }
 
-/// 打开指定路径所在的系统文件夹或终端（异步脱离 UI 线程）
+/// 打开指定路径所在的系统文件夹或终端（异步直连常驻预热 Shell STA 通道，零新建 explorer 进程开销）
 #[tauri::command]
 pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || shell_ops::open_folder_or_terminal(&path, open_terminal))
-        .await
-        .map_err(|e| format!("打开路径线程异常: {e}"))?
+    shell_ops::open_folder_or_terminal_async(path, open_terminal).await
 }
 
 /// 弹出 Windows 原生文件夹选择对话框（用户取消时返回 `None`，绑定调用窗口为 owner 防止被置顶抽屉遮挡）
@@ -5384,6 +5382,33 @@ pub async fn open_user_desktop_folder() -> Result<(), String> {
     tokio::task::spawn_blocking(shell_ops::open_user_desktop_folder)
         .await
         .map_err(|e| format!("打开桌面目录线程异常: {e}"))?
+}
+
+/// 将外部拖入桌面卡片的文件/文件夹批量安全复制到用户真实桌面
+#[tauri::command]
+pub async fn copy_items_to_desktop(
+    paths: Vec<String>,
+) -> Result<shell_ops::CopyItemsToDesktopResult, String> {
+    tokio::task::spawn_blocking(move || shell_ops::copy_items_to_desktop(&paths))
+        .await
+        .map_err(|e| format!("复制到桌面线程异常: {e}"))?
+}
+
+/// 从桌面卡片发起 Windows 原生 OLE 文件/目录拖动复制（投递至窗口 STA 主线程执行 DoDragDrop）
+#[tauri::command]
+pub async fn start_desktop_file_drag(
+    window: tauri::Window,
+    path: String,
+) -> Result<shell_ops::DesktopFileDragResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let outcome = shell_ops::start_native_file_drag_copy_on_main_thread(&path);
+            let _ = tx.send(outcome);
+        })
+        .map_err(|e| format!("调度原生拖放线程失败: {e}"))?;
+    rx.await
+        .map_err(|_| "原生拖放会话被中断".to_string())?
 }
 
 /// `tdicon` 自定义只读协议：从图标缓存目录返回 `<hash>.png`

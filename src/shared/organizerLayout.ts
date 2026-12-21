@@ -226,6 +226,7 @@ export function readOrganizerLayout(value: unknown): OrganizerLayout {
 }
 
 // 只投影本次扫描可见的条目，扫描失败或磁盘暂时不可用时不抹掉原来的顺序。
+// 未登记且未被显式放入未分区的新增项，若存在对应类型的默认分区（default-<kind>），自动归入其中。
 export function projectShortcuts(
   layout: OrganizerLayout,
   items: DesktopShortcut[],
@@ -243,7 +244,14 @@ export function projectShortcuts(
     layout.areas.map((area) => [area.id, take(area.paths)]),
   );
   const loose = take(layout.loose);
-  loose.push(...remaining.values());
+  for (const item of remaining.values()) {
+    const defaultBucket = groups.get("default-" + item.kind);
+    if (defaultBucket) {
+      defaultBucket.push(item);
+    } else {
+      loose.push(item);
+    }
+  }
   groups.set("", loose);
   return groups;
 }
@@ -259,6 +267,7 @@ export function moveShortcut(
   looseItems: DesktopShortcut[],
   key: string,
   target: DropTarget,
+  targetAreaItems?: DesktopShortcut[],
 ): OrganizerLayout {
   if (
     key === target.anchor ||
@@ -289,8 +298,19 @@ export function moveShortcut(
   return {
     ...layout,
     areas: layout.areas.map((area) => {
-      if (area.id !== target.area && !area.paths.includes(key)) return area;
-      const next = { ...area, paths: reorder(area.id, area.paths) };
+      const isTarget = area.id === target.area;
+      if (!isTarget && !area.paths.includes(key)) return area;
+      // 用户在分区内手动重排时，同步固定自动归入该区的当前可见项顺序
+      const basePaths =
+        isTarget && targetAreaItems?.length
+          ? [
+              ...new Set([
+                ...area.paths,
+                ...targetAreaItems.map((item) => shortcutKey(item.path)),
+              ]),
+            ]
+          : area.paths;
+      const next = { ...area, paths: reorder(area.id, basePaths) };
       delete next.seeded;
       return next;
     }),

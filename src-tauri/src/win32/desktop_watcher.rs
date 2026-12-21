@@ -771,11 +771,20 @@ mod tests {
             scope: "user".into(),
             icon_data_url: None,
             icon_cache_key: Some("abc.png".into()),
+            modified_at_ms: Some(1_700_000_000_000),
+            size_bytes: Some(128),
         };
+        let mut updated_mtime = item.clone();
+        updated_mtime.modified_at_ms = Some(1_700_000_060_000);
         assert!(should_emit_snapshot(None, std::slice::from_ref(&item), &[]));
         assert!(!should_emit_snapshot(
             Some(std::slice::from_ref(&item)),
             std::slice::from_ref(&item),
+            &[]
+        ));
+        assert!(should_emit_snapshot(
+            Some(std::slice::from_ref(&item)),
+            std::slice::from_ref(&updated_mtime),
             &[]
         ));
         assert!(should_emit_snapshot(

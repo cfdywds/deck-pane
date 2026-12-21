@@ -664,19 +664,6 @@ input[type="range"] {
   background: rgb(var(--tile-rgb, 59 130 246) / 0.34);
 }
 
-/* 文件夹顶部柔和圆角微光指示条 */
-.td-metro-tile-folder::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 12px;
-  width: 28px;
-  height: 2.5px;
-  border-radius: 9999px;
-  background: rgb(var(--tile-rgb, 217 119 6) / 0.65);
-  pointer-events: none;
-}
-
 /* 文件右上角极淡语义柔光点缀 */
 .td-metro-tile-file::after {
   content: "";
@@ -957,6 +944,13 @@ input[type="range"] {
 
 .td-metro-mirror-btn:active {
   transform: scale(0.97);
+  transition-duration: 30ms;
+}
+
+.td-metro-mirror-btn[data-launching="true"] {
+  background: rgb(var(--tile-rgb, 217 119 6) / 0.24);
+  border-color: rgb(var(--tile-rgb, 217 119 6) / 0.55);
+  cursor: progress;
 }
 
 /* ---------- 通用列表行语义微光基类：无裁切、无上下位移，适配高密度列表与内嵌弹层 ---------- */
@@ -1194,7 +1188,6 @@ input[type="range"] {
   display: none !important;
 }
 
-:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-folder::before,
 :root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-file::after {
   display: none !important;
 }

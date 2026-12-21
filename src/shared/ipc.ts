@@ -218,6 +218,10 @@ export interface DesktopShortcut {
   iconDataUrl?: string | null;
   /** 本地图标缓存文件名 `<hash>.png`，经 `tdicon` 协议按需加载 */
   iconCacheKey?: string | null;
+  /** 最后修改时间（Unix 毫秒时间戳；系统虚拟应用为空） */
+  modifiedAtMs?: number | null;
+  /** 文件大小（字节；目录与系统虚拟应用为空） */
+  sizeBytes?: number | null;
 }
 
 /**
@@ -269,6 +273,19 @@ export interface CreatedDesktopItem {
   path: string;
   name: string;
   isDir: boolean;
+}
+
+/** 外部拖入桌面卡片批量复制到桌面的执行结果 */
+export interface CopyItemsToDesktopResult {
+  copied: CreatedDesktopItem[];
+  skipped: string[];
+  failed: string[];
+}
+
+/** 桌面卡片向外部应用原生拖出复制的结果 */
+export interface DesktopFileDragResult {
+  dropped: boolean;
+  cancelled: boolean;
 }
 
 /** 纯浏览器/测试环境默认兜底的桌面新建模板列表 */
@@ -1014,6 +1031,20 @@ export function createDesktopItem(params: {
 /** 在系统资源管理器中打开当前用户真实桌面目录 */
 export function openUserDesktopFolder(): Promise<void> {
   return safeInvoke("open_user_desktop_folder", undefined, () => undefined);
+}
+
+/** 将外部拖入桌面卡片的文件/文件夹批量安全复制到用户真实桌面 */
+export function copyItemsToDesktop(
+  paths: string[],
+): Promise<CopyItemsToDesktopResult | null> {
+  return safeInvoke("copy_items_to_desktop", { paths }, () => null);
+}
+
+/** 发起 Windows 原生 OLE 文件/目录拖动复制，可拖放到资源管理器、微信、浏览器等外部窗口 */
+export function startDesktopFileDrag(
+  path: string,
+): Promise<DesktopFileDragResult | null> {
+  return safeInvoke("start_desktop_file_drag", { path }, () => null);
 }
 
 /** 执行快捷命令（默认在交互终端运行；silent=true 时无黑框静默执行并截取末尾 20 行） */

@@ -362,18 +362,542 @@ pub fn canonical_shell_namespace_path(clsid: &str) -> String {
     format!("shell:::{clsid}")
 }
 
-/// 统一打开已通过校验的 Windows Shell 虚拟系统应用（优先 ShellExecuteW，失败时回退 explorer.exe）
+/// 将指定闭包投递到常驻预热的 Win32 Shell STA 线程执行（保持 COM 代理热连接并禁用 OLE1 DDE 广播卡顿）
 #[cfg(windows)]
-fn open_shell_namespace_clsid(clsid: &str, working_dir: Option<&str>) -> Result<(), String> {
+mod shell_launcher_sta {
+    use super::to_wide_null;
+    use super::CREATE_NO_WINDOW;
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        ILCreateFromPathW, ILFree, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, SHGetDesktopFolder,
+        SHOpenFolderAndSelectItems, ShellExecuteExW, ShellExecuteW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+        TranslateMessage, ASFW_ANY, MSG, PM_NOREMOVE, SW_SHOWNORMAL, WM_APP,
+    };
+
+    /// 唤醒常驻 Shell STA 工作线程消费队列的自定义线程消息
+    const WM_APP_SHELL_LAUNCH: u32 = WM_APP + 57;
+    /// 未安装 Windows Terminal 时的负缓存有效期（避免每次点击遍历整个 PATH，同时允许新装后自动恢复）
+    const WT_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+    pub(super) enum ShellStaJob {
+        OpenDirectory(String),
+        RevealFile(PathBuf),
+        OpenNamespaceClsid {
+            clsid: String,
+            working_dir: Option<String>,
+        },
+        Warmup,
+    }
+
+    struct QueuedJob {
+        job: ShellStaJob,
+        reply: Box<dyn FnOnce(Result<(), String>) + Send>,
+    }
+
+    struct ShellStaWorker {
+        thread_id: u32,
+        queue: Arc<Mutex<VecDeque<QueuedJob>>>,
+    }
+
+    struct ComStaInitGuard {
+        should_uninit: bool,
+    }
+
+    impl ComStaInitGuard {
+        fn init() -> Self {
+            let hr = unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            };
+            Self {
+                should_uninit: hr.is_ok(),
+            }
+        }
+    }
+
+    impl Drop for ComStaInitGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    struct ShellPidlGuard(*mut ITEMIDLIST);
+
+    impl Drop for ShellPidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    ILFree(Some(self.0 as *const ITEMIDLIST));
+                }
+            }
+        }
+    }
+
+    struct WtExecutableCache {
+        path: Option<PathBuf>,
+        checked_at: Option<Instant>,
+    }
+
+    static SHELL_STA_WORKER: OnceLock<Result<ShellStaWorker, String>> = OnceLock::new();
+    static WT_EXE_CACHE: OnceLock<Mutex<WtExecutableCache>> = OnceLock::new();
+    static CMD_EXE_CACHE: OnceLock<PathBuf> = OnceLock::new();
+
+    /// 显式放行前台焦点锁，确保被跨进程唤醒的 Explorer / Windows Terminal 瞬间置顶聚焦
+    pub(super) fn allow_foreground_activation() {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
+
+    fn execute_job_on_current_thread(job: ShellStaJob) -> Result<(), String> {
+        match job {
+            ShellStaJob::Warmup => Ok(()),
+            ShellStaJob::OpenDirectory(dir_path) => open_directory_in_shell(&dir_path),
+            ShellStaJob::RevealFile(file_path) => reveal_file_in_shell(&file_path),
+            ShellStaJob::OpenNamespaceClsid { clsid, working_dir } => {
+                super::open_shell_namespace_clsid_direct(&clsid, working_dir.as_deref())
+            }
+        }
+    }
+
+    fn open_directory_in_shell(dir_path: &str) -> Result<(), String> {
+        allow_foreground_activation();
+        let verb_open = to_wide_null("open");
+        let wide_dir = to_wide_null(dir_path);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI,
+            hwnd: HWND::default(),
+            lpVerb: PCWSTR(verb_open.as_ptr()),
+            lpFile: PCWSTR(wide_dir.as_ptr()),
+            lpParameters: PCWSTR::null(),
+            lpDirectory: PCWSTR::null(),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        if unsafe { ShellExecuteExW(&mut info) }.is_ok() {
+            return Ok(());
+        }
+
+        // 极端注册表定制环境下降级尝试 explore 动词，最后兜底 explorer.exe 子进程
+        let verb_explore = to_wide_null("explore");
+        let res = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(verb_explore.as_ptr()),
+                PCWSTR(wide_dir.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) > 32 {
+            return Ok(());
+        }
+
+        Command::new("explorer.exe")
+            .arg(dir_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("打开目录失败: {e}"))
+    }
+
+    fn reveal_file_in_shell(file_path: &Path) -> Result<(), String> {
+        allow_foreground_activation();
+        let path_str = file_path.to_string_lossy();
+        let wide_path = to_wide_null(&path_str);
+        unsafe {
+            let pidl = ILCreateFromPathW(PCWSTR(wide_path.as_ptr()));
+            if !pidl.is_null() {
+                let _guard = ShellPidlGuard(pidl);
+                if SHOpenFolderAndSelectItems(pidl as *const ITEMIDLIST, None, 0).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+
+        // 特殊路径 PIDL 解析失败时使用 raw_arg 安全降级，避免空格/逗号/引号转义破坏参数
+        let raw_select = format!("/select,\"{}\"", path_str.replace('"', ""));
+        Command::new("explorer.exe")
+            .raw_arg(&raw_select)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("打开资源管理器失败: {e}"))
+    }
+
+    fn drain_worker_queue(queue: &Mutex<VecDeque<QueuedJob>>) {
+        loop {
+            let next = match queue.lock() {
+                Ok(mut guard) => guard.pop_front(),
+                Err(poisoned) => poisoned.into_inner().pop_front(),
+            };
+            let Some(item) = next else {
+                break;
+            };
+            // 隔离单次任务 panic，防止常驻 Shell STA 线程意外退出导致后续投递失效
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execute_job_on_current_thread(item.job)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("打开目标时发生内部异常".to_string()),
+            };
+            (item.reply)(result);
+        }
+    }
+
+    /// 兜底在独立短生命周期 STA 线程排空任务队列，避免阻塞或污染调用方（尤其是 Tokio 异步工作线程）的 COM 状态
+    fn spawn_fallback_drain(queue: Arc<Mutex<VecDeque<QueuedJob>>>) {
+        let thread_queue = Arc::clone(&queue);
+        if std::thread::Builder::new()
+            .name("deck-pane-shell-fallback".to_string())
+            .spawn(move || {
+                let _com = ComStaInitGuard::init();
+                drain_worker_queue(&thread_queue);
+            })
+            .is_err()
+        {
+            let mut guard = match queue.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            while let Some(item) = guard.pop_front() {
+                (item.reply)(Err("启动 Shell 兜底线程失败".to_string()));
+            }
+        }
+    }
+
+    fn spawn_fallback_single<F>(job: ShellStaJob, reply: F)
+    where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
+        let queue = Arc::new(Mutex::new(VecDeque::from([QueuedJob {
+            job,
+            reply: Box::new(reply),
+        }])));
+        spawn_fallback_drain(queue);
+    }
+
+    fn ensure_worker() -> Result<&'static ShellStaWorker, String> {
+        let init_res = SHELL_STA_WORKER.get_or_init(|| {
+            let queue = Arc::new(Mutex::new(VecDeque::<QueuedJob>::new()));
+            let worker_queue = Arc::clone(&queue);
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u32>(1);
+
+            std::thread::Builder::new()
+                .name("deck-pane-shell-sta".to_string())
+                .spawn(move || {
+                    let _com = ComStaInitGuard::init();
+                    // 立即初始化线程 Win32 消息队列，保证握手返回后 PostThreadMessageW 100% 可达
+                    let mut init_msg = MSG::default();
+                    unsafe {
+                        let _ = PeekMessageW(&mut init_msg, HWND::default(), 0, 0, PM_NOREMOVE);
+                    }
+                    let tid = unsafe { GetCurrentThreadId() };
+                    let _ = ready_tx.send(tid);
+
+                    // 预热 shell32 桌面根命名空间缓存，消除首次点击冷启动抖动
+                    unsafe {
+                        let _ = SHGetDesktopFolder();
+                    }
+                    drain_worker_queue(&worker_queue);
+
+                    let mut msg = MSG::default();
+                    while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) }.0 > 0 {
+                        if msg.message == WM_APP_SHELL_LAUNCH {
+                            drain_worker_queue(&worker_queue);
+                        } else {
+                            unsafe {
+                                let _ = TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                    }
+                })
+                .map_err(|e| format!("启动常驻 Shell STA 线程失败: {e}"))?;
+
+            let thread_id = ready_rx
+                .recv()
+                .map_err(|e| format!("等待 Shell STA 线程就绪失败: {e}"))?;
+            Ok(ShellStaWorker { thread_id, queue })
+        });
+
+        init_res.as_ref().map_err(Clone::clone)
+    }
+
+    pub(super) fn dispatch_with_callback<F>(job: ShellStaJob, reply: F)
+    where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
+        match ensure_worker() {
+            Ok(worker) => {
+                {
+                    let mut guard = match worker.queue.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard.push_back(QueuedJob {
+                        job,
+                        reply: Box::new(reply),
+                    });
+                }
+                let posted = unsafe {
+                    PostThreadMessageW(
+                        worker.thread_id,
+                        WM_APP_SHELL_LAUNCH,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+                if posted.is_err() {
+                    // 工作线程异常退出时交由独立 STA 线程兜底排空队列，既杜绝调用方悬挂也不污染 Tokio 线程
+                    spawn_fallback_drain(Arc::clone(&worker.queue));
+                }
+            }
+            Err(_) => {
+                spawn_fallback_single(job, reply);
+            }
+        }
+    }
+
+    pub(super) fn execute_sync(job: ShellStaJob) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        dispatch_with_callback(job, move |res| {
+            let _ = tx.send(res);
+        });
+        rx.recv()
+            .map_err(|e| format!("等待 Shell 打开结果异常: {e}"))?
+    }
+
+    pub(super) async fn execute_async(job: ShellStaJob) -> Result<(), String> {
+        // 仅在首次冷启动尚未初始化常驻线程时走 spawn_blocking 握手，热路径零额外线程切换
+        if SHELL_STA_WORKER.get().is_none() {
+            let _ = tokio::task::spawn_blocking(ensure_worker).await;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatch_with_callback(job, move |res| {
+            let _ = tx.send(res);
+        });
+        rx.await
+            .map_err(|e| format!("等待 Shell 打开结果异常: {e}"))?
+    }
+
+    fn probe_wt_executable() -> Option<PathBuf> {
+        // 优先命中固定 App Execution Alias 路径，避免遍历数十个 PATH 目录产生慢盘 I/O
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let alias = PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("wt.exe");
+            if fs::symlink_metadata(&alias).is_ok_and(|m| !m.is_dir()) {
+                return Some(alias);
+            }
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if dir.as_os_str().is_empty() {
+                    continue;
+                }
+                let candidate = dir.join("wt.exe");
+                if fs::symlink_metadata(&candidate).is_ok_and(|m| !m.is_dir()) {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_cached_wt_executable() -> Option<PathBuf> {
+        let cache = WT_EXE_CACHE.get_or_init(|| {
+            Mutex::new(WtExecutableCache {
+                path: None,
+                checked_at: None,
+            })
+        });
+        let mut guard = match cache.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(existing) = &guard.path {
+            return Some(existing.clone());
+        }
+        if let Some(checked_at) = guard.checked_at {
+            if checked_at.elapsed() < WT_NEGATIVE_CACHE_TTL {
+                return None;
+            }
+        }
+        let probed = probe_wt_executable();
+        guard.path = probed.clone();
+        guard.checked_at = Some(Instant::now());
+        probed
+    }
+
+    fn invalidate_cached_wt_executable() {
+        if let Some(cache) = WT_EXE_CACHE.get() {
+            let mut guard = match cache.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.path = None;
+            guard.checked_at = Some(Instant::now());
+        }
+    }
+
+    fn resolve_cached_cmd_executable() -> &'static Path {
+        CMD_EXE_CACHE
+            .get_or_init(|| {
+                if let Some(comspec) = std::env::var_os("COMSPEC") {
+                    let candidate = PathBuf::from(&comspec);
+                    if !candidate.as_os_str().is_empty() && fs::metadata(&candidate).is_ok() {
+                        return candidate;
+                    }
+                }
+                if let Some(sys_root) = std::env::var_os("SystemRoot") {
+                    let candidate = PathBuf::from(sys_root).join("System32").join("cmd.exe");
+                    if fs::metadata(&candidate).is_ok() {
+                        return candidate;
+                    }
+                }
+                PathBuf::from("cmd.exe")
+            })
+            .as_path()
+    }
+
+    /// 使用缓存的终端绝对路径极速拉起终端（省去重复 PATH 扫描，异常自动失效回退 cmd.exe）
+    pub(super) fn spawn_terminal_in_dir(dir: &Path) -> Result<(), String> {
+        allow_foreground_activation();
+        if let Some(wt_exe) = resolve_cached_wt_executable() {
+            match Command::new(&wt_exe)
+                .arg("-d")
+                .arg(dir)
+                .current_dir(dir)
+                .spawn()
+            {
+                Ok(_) => return Ok(()),
+                Err(_) => {
+                    invalidate_cached_wt_executable();
+                }
+            }
+        }
+
+        Command::new(resolve_cached_cmd_executable())
+            .arg("/K")
+            .current_dir(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("打开终端失败: {e}"))
+    }
+
+    pub(super) fn prewarm() {
+        let _ = resolve_cached_wt_executable();
+        let _ = resolve_cached_cmd_executable();
+        dispatch_with_callback(ShellStaJob::Warmup, |_| {});
+    }
+}
+
+/// 后台静默预热常驻 Shell STA 发射器与终端可执行文件缓存，消除首次点击冷启动耗时
+pub fn prewarm_shell_launcher() {
+    #[cfg(windows)]
+    {
+        shell_launcher_sta::prewarm();
+    }
+}
+
+/// 规范化本地文件/目录路径（统一反斜杠、对常规长度路径剥离 `\\?\` 前缀并修正盘符根与尾部冗余分隔符，避免 Win32 Shell API 与 wt.exe 解析退化）
+pub(crate) fn normalize_local_target_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let unified = if trimmed.contains('/') {
+        trimmed.replace('/', "\\")
+    } else {
+        trimmed.to_string()
+    };
+    // 常规长度（<= MAX_PATH）路径剥离 `\\?\` 与 `\\?\UNC\`，兼容 ShellExecuteExW / ILCreateFromPathW / wt.exe
+    let clean = if let Some(rest) = unified.strip_prefix(r"\\?\UNC\") {
+        let unc = format!(r"\\{rest}");
+        if unc.encode_utf16().count() < 260 {
+            unc
+        } else {
+            unified
+        }
+    } else if let Some(rest) = unified.strip_prefix(r"\\?\") {
+        if rest.encode_utf16().count() < 260 {
+            rest.to_string()
+        } else {
+            unified
+        }
+    } else {
+        unified
+    };
+    let bytes = clean.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return format!("{clean}\\");
+    }
+    let stripped = clean.trim_end_matches('\\');
+    if stripped.is_empty() {
+        return if clean.starts_with("\\\\") {
+            "\\\\".to_string()
+        } else {
+            "\\".to_string()
+        };
+    }
+    let s_bytes = stripped.as_bytes();
+    if (s_bytes.len() == 2 && s_bytes[0].is_ascii_alphabetic() && s_bytes[1] == b':')
+        || (s_bytes.len() == 6
+            && stripped.starts_with(r"\\?\")
+            && s_bytes[4].is_ascii_alphabetic()
+            && s_bytes[5] == b':')
+    {
+        return format!("{stripped}\\");
+    }
+    stripped.to_string()
+}
+
+/// 统一打开已通过校验的 Windows Shell 虚拟系统应用（直连执行实现，供 STA 工作线程复用）
+#[cfg(windows)]
+fn open_shell_namespace_clsid_direct(clsid: &str, working_dir: Option<&str>) -> Result<(), String> {
+    shell_launcher_sta::allow_foreground_activation();
     let shell_uri = canonical_shell_namespace_path(clsid);
     if shell_open_target(&shell_uri, working_dir).is_ok() {
         return Ok(());
     }
     Command::new("explorer.exe")
         .arg(&shell_uri)
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("打开系统应用失败: {e}"))
+}
+
+/// 统一打开已通过校验的 Windows Shell 虚拟系统应用（优先常驻 STA ShellExecuteW，失败时回退 explorer.exe）
+#[cfg(windows)]
+fn open_shell_namespace_clsid(clsid: &str, working_dir: Option<&str>) -> Result<(), String> {
+    shell_launcher_sta::execute_sync(shell_launcher_sta::ShellStaJob::OpenNamespaceClsid {
+        clsid: clsid.to_string(),
+        working_dir: working_dir.map(str::to_string),
+    })
 }
 
 /// 判断目标路径是否应交由 Windows ShellExecuteW("open") 启动（如 .lnk、.url、文档文件及 Shell 虚拟系统应用）
@@ -538,7 +1062,7 @@ pub fn launch_program(
         .map_err(|e| format!("启动失败: {e}"))
 }
 
-/// 打开指定文件/目录的所在资源管理器位置，或在该目录启动终端
+/// 打开指定文件/目录的所在资源管理器位置，或在该目录启动终端（同步入口）
 pub fn open_folder_or_terminal(path: &str, open_terminal: bool) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -560,47 +1084,117 @@ pub fn open_folder_or_terminal(path: &str, open_terminal: bool) -> Result<(), St
         }
     }
 
-    let target = Path::new(trimmed);
-    if !target.exists() {
-        return Err(format!("目标路径不存在: {trimmed}"));
-    }
+    let normalized = normalize_local_target_path(trimmed);
+    let target = Path::new(&normalized);
+    // 单次 metadata 系统调用同时完成存在性与文件/目录判定，消除重复磁盘 I/O
+    let meta = fs::metadata(target).map_err(|_| format!("目标路径不存在: {trimmed}"))?;
 
     #[cfg(windows)]
     {
         if open_terminal {
-            let dir = if target.is_file() {
+            let dir = if meta.is_file() {
                 target.parent().unwrap_or(target)
             } else {
                 target
             };
-            let wt_res = Command::new("wt.exe").arg("-d").arg(dir).spawn();
-            match wt_res {
-                Ok(_) => return Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    Command::new("cmd.exe")
-                        .arg("/K")
-                        .current_dir(dir)
-                        .spawn()
-                        .map(|_| ())
-                        .map_err(|e| format!("打开终端失败: {e}"))?;
-                    return Ok(());
-                }
-                Err(err) => return Err(format!("打开终端失败: {err}")),
-            }
+            return shell_launcher_sta::spawn_terminal_in_dir(dir);
         }
 
-        if target.is_file() {
-            Command::new("explorer.exe")
-                .arg(format!("/select,{}", target.display()))
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("打开资源管理器失败: {e}"))
+        if meta.is_file() {
+            shell_launcher_sta::execute_sync(shell_launcher_sta::ShellStaJob::RevealFile(
+                target.to_path_buf(),
+            ))
         } else {
-            Command::new("explorer.exe")
-                .arg(target)
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("打开目录失败: {e}"))
+            shell_launcher_sta::execute_sync(shell_launcher_sta::ShellStaJob::OpenDirectory(
+                normalized,
+            ))
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (meta, open_terminal);
+        Err("当前操作仅支持 Windows 平台".to_string())
+    }
+}
+
+/// 打开指定文件/目录的所在资源管理器位置，或在该目录启动终端（异步极速入口：隔离慢盘 I/O + 常驻 STA 热连接）
+pub async fn open_folder_or_terminal_async(
+    path: String,
+    open_terminal: bool,
+) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("目标路径不能为空".to_string());
+    }
+
+    if let Some(clsid) = extract_shell_clsid(trimmed) {
+        if open_terminal {
+            return Err("系统虚拟应用不支持在终端中打开".to_string());
+        }
+        #[cfg(windows)]
+        {
+            return shell_launcher_sta::execute_async(
+                shell_launcher_sta::ShellStaJob::OpenNamespaceClsid {
+                    clsid,
+                    working_dir: None,
+                },
+            )
+            .await;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = clsid;
+            return Err("当前操作仅支持 Windows 平台".to_string());
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        enum ResolvedAction {
+            OpenDirectory(String),
+            RevealFile(PathBuf),
+            Done,
+        }
+
+        let raw_input = trimmed.to_string();
+        let action = tokio::task::spawn_blocking(move || -> Result<ResolvedAction, String> {
+            let normalized = normalize_local_target_path(&raw_input);
+            let target = Path::new(&normalized);
+            let meta =
+                fs::metadata(target).map_err(|_| format!("目标路径不存在: {raw_input}"))?;
+            if open_terminal {
+                let dir = if meta.is_file() {
+                    target.parent().unwrap_or(target)
+                } else {
+                    target
+                };
+                shell_launcher_sta::spawn_terminal_in_dir(dir)?;
+                return Ok(ResolvedAction::Done);
+            }
+            if meta.is_file() {
+                Ok(ResolvedAction::RevealFile(target.to_path_buf()))
+            } else {
+                Ok(ResolvedAction::OpenDirectory(normalized))
+            }
+        })
+        .await
+        .map_err(|e| format!("打开路径线程异常: {e}"))??;
+
+        match action {
+            ResolvedAction::Done => Ok(()),
+            ResolvedAction::OpenDirectory(dir) => {
+                shell_launcher_sta::execute_async(shell_launcher_sta::ShellStaJob::OpenDirectory(
+                    dir,
+                ))
+                .await
+            }
+            ResolvedAction::RevealFile(file) => {
+                shell_launcher_sta::execute_async(shell_launcher_sta::ShellStaJob::RevealFile(
+                    file,
+                ))
+                .await
+            }
         }
     }
 
@@ -1101,6 +1695,12 @@ pub struct DesktopShortcut {
     /// 本地图标缓存文件名（`<sha256 前 32 位 hex>.png`），前端经 `tdicon` 协议按需加载
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_cache_key: Option<String>,
+    /// 最后修改时间（Unix 毫秒时间戳；系统虚拟应用为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at_ms: Option<i64>,
+    /// 文件大小（字节；目录与系统虚拟应用为 None，与 Windows 原生桌面一致）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// 计算标准 IEEE PNG CRC-32 校验码
@@ -2000,6 +2600,8 @@ fn resolve_shell_namespace_entry(
         scope: "system".to_string(),
         icon_data_url,
         icon_cache_key,
+        modified_at_ms: None,
+        size_bytes: None,
     }
 }
 
@@ -2094,6 +2696,18 @@ pub fn scan_desktop_shortcuts_with_options(
                 file_name
             };
 
+            let entry_meta = entry.metadata().ok();
+            let modified_at_ms = entry_meta
+                .as_ref()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|delta| i64::try_from(delta.as_millis()).ok());
+            let size_bytes = if is_dir {
+                None
+            } else {
+                entry_meta.as_ref().map(|meta| meta.len())
+            };
+
             let (icon_data_url, icon_cache_key) = match icon_cache_dir {
                 Some(dir) => (None, extract_path_icon_cache_file(&path, dir)),
                 None => (extract_path_icon_data_url(&path), None),
@@ -2106,6 +2720,8 @@ pub fn scan_desktop_shortcuts_with_options(
                 scope: scope.to_string(),
                 icon_data_url,
                 icon_cache_key,
+                modified_at_ms,
+                size_bytes,
             });
         }
     }
@@ -2752,6 +3368,481 @@ pub fn open_user_desktop_folder() -> Result<(), String> {
     let (user_desktop, _) = resolve_desktop_dirs();
     let desktop_dir = user_desktop.ok_or_else(|| "未能定位当前用户桌面目录".to_string())?;
     open_folder_or_terminal(&desktop_dir.to_string_lossy(), false)
+}
+
+/// 外部拖入文件/文件夹复制到桌面的批量结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyItemsToDesktopResult {
+    pub copied: Vec<CreatedDesktopItem>,
+    pub skipped: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// 归一化本地路径用于包含与同目录判定（剥离 \\?\ 前缀、统一反斜杠并忽略大小写）
+fn normalize_path_for_compare(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or(raw);
+    let trimmed = if stripped.len() > 3 {
+        stripped.trim_end_matches('\\').to_string()
+    } else {
+        stripped
+    };
+    trimmed.to_ascii_lowercase()
+}
+
+/// 拆分文件名主干与扩展名（文件夹或隐藏点文件不拆分扩展名）
+fn split_copy_name_stem_ext(file_name: &str, is_dir: bool) -> (&str, &str) {
+    if is_dir {
+        return (file_name, "");
+    }
+    if let Some(dot_idx) = file_name.rfind('.') {
+        if dot_idx > 0 && dot_idx + 1 < file_name.len() {
+            return (&file_name[..dot_idx], &file_name[dot_idx..]);
+        }
+    }
+    (file_name, "")
+}
+
+/// 判断 `ancestor_norm` 是否与 `target_norm` 相同或是其祖先目录（兼容盘符根 `c:\` 末尾已带反斜杠的情形）
+fn is_same_or_ancestor_path(ancestor_norm: &str, target_norm: &str) -> bool {
+    if ancestor_norm == target_norm {
+        return true;
+    }
+    if ancestor_norm.ends_with('\\') {
+        target_norm.starts_with(ancestor_norm)
+    } else {
+        target_norm
+            .strip_prefix(ancestor_norm)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    }
+}
+
+/// 判断元数据是否属于符号链接或 Windows NTFS 重解析点（含目录联接 Junction，防止递归复制死循环）
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// 递归复制目录子项（跳过符号链接与 Windows NTFS 重解析点/Junction 避免死循环）
+fn copy_dir_entries_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(src).map_err(|e| format!("读取源目录失败: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取目录项失败: {e}"))?;
+        let entry_path = entry.path();
+        let meta =
+            fs::symlink_metadata(&entry_path).map_err(|e| format!("读取文件元数据失败: {e}"))?;
+        if is_symlink_or_reparse_point(&meta) {
+            continue;
+        }
+        let target_path = dst.join(entry.file_name());
+        if meta.is_dir() {
+            fs::create_dir(&target_path).map_err(|e| format!("创建目标子目录失败: {e}"))?;
+            copy_dir_entries_recursive(&entry_path, &target_path)?;
+        } else if meta.is_file() {
+            fs::copy(&entry_path, &target_path).map_err(|e| format!("复制文件失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// 将单个本地文件或目录非覆盖复制到指定目标目录（重名自动追加 (2)、(3)...，失败自动清理半成品）
+fn copy_single_item_into_dir(
+    source: &Path,
+    target_dir: &Path,
+    is_dir: bool,
+) -> Result<CreatedDesktopItem, String> {
+    let file_name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "无法解析源项目名称".to_string())?;
+    let (stem, ext) = split_copy_name_stem_ext(file_name, is_dir);
+
+    for idx in 1..=999 {
+        let candidate_name = if idx == 1 {
+            file_name.to_string()
+        } else {
+            format!("{stem} ({idx}){ext}")
+        };
+        let candidate_path = target_dir.join(&candidate_name);
+
+        if is_dir {
+            match fs::create_dir(&candidate_path) {
+                Ok(()) => {
+                    if let Err(err) = copy_dir_entries_recursive(source, &candidate_path) {
+                        let _ = fs::remove_dir_all(&candidate_path);
+                        return Err(err);
+                    }
+                    return Ok(CreatedDesktopItem {
+                        path: candidate_path.to_string_lossy().into_owned(),
+                        name: candidate_name,
+                        is_dir: true,
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(format!("创建目标目录失败: {err}")),
+            }
+        } else {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate_path)
+            {
+                Ok(mut writer) => {
+                    let src_modified = fs::metadata(source).and_then(|m| m.modified()).ok();
+                    let copy_res = fs::File::open(source)
+                        .map_err(|e| format!("打开源文件失败: {e}"))
+                        .and_then(|mut reader| {
+                            std::io::copy(&mut reader, &mut writer)
+                                .map_err(|e| format!("复制文件失败: {e}"))
+                        });
+                    if copy_res.is_ok() {
+                        if let Some(mtime) = src_modified {
+                            // 保持与 fs::copy 及 Windows 原生拖放一致：保留源文件最后修改时间
+                            let _ = writer.set_modified(mtime);
+                        }
+                    }
+                    drop(writer);
+                    if let Err(err) = copy_res {
+                        let _ = fs::remove_file(&candidate_path);
+                        return Err(err);
+                    }
+                    return Ok(CreatedDesktopItem {
+                        path: candidate_path.to_string_lossy().into_owned(),
+                        name: candidate_name,
+                        is_dir: false,
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(format!("写入目标文件失败: {err}")),
+            }
+        }
+    }
+
+    Err(format!("桌面同名项过多，无法复制「{file_name}」"))
+}
+
+/// 将外部拖入的文件/文件夹批量安全复制到指定桌面目录（支持额外指定公共桌面等跳过目录，防递归拷贝，自动防重名）
+pub fn copy_items_to_dir_with_skip_dirs(
+    desktop_dir: &Path,
+    extra_skip_dirs: &[&Path],
+    source_paths: &[String],
+) -> Result<CopyItemsToDesktopResult, String> {
+    if !desktop_dir.exists() || !desktop_dir.is_dir() {
+        return Err("目标桌面目录不存在或不可访问".to_string());
+    }
+    let desktop_canon = fs::canonicalize(desktop_dir).unwrap_or_else(|_| desktop_dir.to_path_buf());
+    let desktop_norm = normalize_path_for_compare(&desktop_canon);
+
+    let mut skip_parent_norms = HashSet::new();
+    skip_parent_norms.insert(desktop_norm.clone());
+    for dir in extra_skip_dirs {
+        let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        skip_parent_norms.insert(normalize_path_for_compare(&canon));
+    }
+
+    let mut result = CopyItemsToDesktopResult {
+        copied: Vec::new(),
+        skipped: Vec::new(),
+        failed: Vec::new(),
+    };
+    let mut seen = HashSet::new();
+
+    for raw in source_paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let source = Path::new(trimmed);
+        let dedup_key = normalize_path_for_compare(source);
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+
+        let meta = match fs::symlink_metadata(source) {
+            Ok(m) => m,
+            Err(_) => {
+                result.failed.push(format!("找不到源文件：{trimmed}"));
+                continue;
+            }
+        };
+
+        let src_canon = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        let src_norm = normalize_path_for_compare(&src_canon);
+
+        // 防止将桌面目录自身或其祖先目录（含盘符根目录如 C:\ 或指向它的符号链接）复制进桌面造成递归死循环
+        if is_same_or_ancestor_path(&src_norm, &desktop_norm) {
+            result
+                .failed
+                .push(format!("不能将包含桌面的目录复制到桌面：{trimmed}"));
+            continue;
+        }
+
+        // 已位于用户桌面或公共桌面顶层的项目直接跳过（避免卡片内拖出误落回或跨桌面卡片拖放触发重复副本）
+        if let Some(parent) = src_canon.parent() {
+            if skip_parent_norms.contains(&normalize_path_for_compare(parent)) {
+                result.skipped.push(trimmed.to_string());
+                continue;
+            }
+        }
+
+        let is_dir = meta.is_dir() || source.is_dir();
+        match copy_single_item_into_dir(source, desktop_dir, is_dir) {
+            Ok(created) => result.copied.push(created),
+            Err(err) => result.failed.push(err),
+        }
+    }
+
+    Ok(result)
+}
+
+/// 将外部拖入的文件/文件夹批量安全复制到指定桌面目录（同目录项自动跳过，防递归拷贝，自动防重名）
+pub fn copy_items_to_dir(
+    desktop_dir: &Path,
+    source_paths: &[String],
+) -> Result<CopyItemsToDesktopResult, String> {
+    copy_items_to_dir_with_skip_dirs(desktop_dir, &[], source_paths)
+}
+
+/// 将外部拖入的文件/文件夹批量复制到当前用户真实桌面（生产入口，自动跳过用户桌面与公共桌面顶层已有项）
+pub fn copy_items_to_desktop(source_paths: &[String]) -> Result<CopyItemsToDesktopResult, String> {
+    let (user_desktop, public_desktop) = resolve_desktop_dirs();
+    let desktop_dir = user_desktop.ok_or_else(|| "未能定位当前用户桌面目录".to_string())?;
+    let extra_skips: Vec<&Path> = public_desktop.iter().map(PathBuf::as_path).collect();
+    copy_items_to_dir_with_skip_dirs(&desktop_dir, &extra_skips, source_paths)
+}
+
+/// 桌面卡片向外部应用原生拖出复制的执行结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopFileDragResult {
+    pub dropped: bool,
+    pub cancelled: bool,
+}
+
+/// 发起 Windows 原生 OLE 文件/目录拖动复制（必须在拥有窗口的 UI 主 STA 线程上调用）
+///
+/// 通过 `IShellFolder::GetUIObjectOf` 构造系统原生 `IDataObject`（自动携带 `CF_HDROP` 与 Shell 扩展格式），
+/// 仅开放 `DROPEFFECT_COPY`，保证拖向资源管理器、微信、浏览器或编辑器时始终执行安全复制而不移动原文件。
+#[cfg(windows)]
+pub fn start_native_file_drag_copy_on_main_thread(
+    raw_path: &str,
+) -> Result<DesktopFileDragResult, String> {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{
+        BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_NOINTERFACE,
+        E_POINTER, HWND, S_OK,
+    };
+    use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+    use windows::Win32::System::Ole::{
+        DoDragDrop, IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT,
+        DROPEFFECT_COPY,
+    };
+    use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{IShellFolder, SHBindToParent, SHParseDisplayName};
+
+    static DRAG_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+    struct DragBusyGuard;
+    impl Drop for DragBusyGuard {
+        fn drop(&mut self) {
+            DRAG_IN_PROGRESS.store(false, Ordering::Release);
+        }
+    }
+
+    struct OleInitGuard(bool);
+    impl Drop for OleInitGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { OleUninitialize() };
+            }
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CoTaskMemFree(Some(self.0 as *const c_void)) };
+            }
+        }
+    }
+
+    // 静态无状态 COM IDropSource 实现：避免 #[implement] 宏受多版本 windows-core 路径冲突影响，且零堆分配
+    #[repr(C)]
+    struct StaticCopyDropSource {
+        vtbl: *const IDropSource_Vtbl,
+    }
+    unsafe impl Sync for StaticCopyDropSource {}
+
+    unsafe extern "system" fn ds_query_interface(
+        this: *mut c_void,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> HRESULT {
+        if ppv.is_null() {
+            return E_POINTER;
+        }
+        if !riid.is_null() && (*riid == IUnknown::IID || *riid == IDropSource::IID) {
+            *ppv = this;
+            return S_OK;
+        }
+        *ppv = null_mut();
+        E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn ds_add_ref(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn ds_release(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn ds_query_continue_drag(
+        _this: *mut c_void,
+        fescapepressed: BOOL,
+        grfkeystate: MODIFIERKEYS_FLAGS,
+    ) -> HRESULT {
+        if fescapepressed.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if (grfkeystate.0 & MK_LBUTTON.0) == 0 {
+            return DRAGDROP_S_DROP;
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn ds_give_feedback(
+        _this: *mut c_void,
+        _dweffect: DROPEFFECT,
+    ) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+
+    static COPY_DROP_SOURCE_VTBL: IDropSource_Vtbl = IDropSource_Vtbl {
+        base__: IUnknown_Vtbl {
+            QueryInterface: ds_query_interface,
+            AddRef: ds_add_ref,
+            Release: ds_release,
+        },
+        QueryContinueDrag: ds_query_continue_drag,
+        GiveFeedback: ds_give_feedback,
+    };
+
+    static COPY_DROP_SOURCE: StaticCopyDropSource = StaticCopyDropSource {
+        vtbl: &COPY_DROP_SOURCE_VTBL,
+    };
+
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("拖出路径为空".to_string());
+    }
+    if trimmed.to_ascii_lowercase().starts_with("shell:::") || trimmed.starts_with("::{") {
+        return Err("系统虚拟应用不支持作为文件拖动复制".to_string());
+    }
+    let normalized = trimmed.replace('/', "\\");
+    let clean = normalized
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| normalized.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or(normalized);
+    if !Path::new(&clean).exists() {
+        return Err("目标文件或目录不存在，无法拖动复制".to_string());
+    }
+
+    if DRAG_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(DesktopFileDragResult {
+            dropped: false,
+            cancelled: true,
+        });
+    }
+    let _busy_guard = DragBusyGuard;
+
+    let ole_inited = unsafe { OleInitialize(None).is_ok() };
+    let _ole_guard = OleInitGuard(ole_inited);
+
+    let wide_path: Vec<u16> = OsStr::new(&clean)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let mut full_pidl: *mut ITEMIDLIST = null_mut();
+        SHParseDisplayName(PCWSTR(wide_path.as_ptr()), None, &mut full_pidl, 0, None)
+            .map_err(|e| format!("解析拖放文件路径失败: {e}"))?;
+        let _pidl_guard = PidlGuard(full_pidl);
+
+        let mut child_pidl: *mut ITEMIDLIST = null_mut();
+        let parent_folder: IShellFolder = SHBindToParent(full_pidl, Some(&mut child_pidl))
+            .map_err(|e| format!("绑定拖放父级目录失败: {e}"))?;
+        if child_pidl.is_null() {
+            return Err("获取拖放子项标识失败".to_string());
+        }
+
+        let pidls = [child_pidl as *const ITEMIDLIST];
+        let data_object: IDataObject = parent_folder
+            .GetUIObjectOf(HWND::default(), &pidls, None)
+            .map_err(|e| format!("构造系统拖放数据对象失败: {e}"))?;
+
+        // 异步 IPC 投递到主线程期间若用户已松开左键，直接取消拖放，避免在当前鼠标位置意外触发 drop
+        if (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) == 0 {
+            return Ok(DesktopFileDragResult {
+                dropped: false,
+                cancelled: true,
+            });
+        }
+
+        let drop_source = IDropSource::from_raw(
+            &COPY_DROP_SOURCE as *const StaticCopyDropSource as *mut c_void,
+        );
+        let mut effect = DROPEFFECT(0);
+        let hr = DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect);
+        if hr == DRAGDROP_S_DROP {
+            return Ok(DesktopFileDragResult {
+                dropped: (effect.0 & DROPEFFECT_COPY.0) != 0,
+                cancelled: false,
+            });
+        }
+        if hr == DRAGDROP_S_CANCEL {
+            return Ok(DesktopFileDragResult {
+                dropped: false,
+                cancelled: true,
+            });
+        }
+        Err(format!("系统拖放执行失败: {hr:?}"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn start_native_file_drag_copy_on_main_thread(
+    _raw_path: &str,
+) -> Result<DesktopFileDragResult, String> {
+    Err("当前平台暂不支持原生文件拖动复制".to_string())
 }
 
 /// 快捷命令执行结果（静默模式保留末尾 20 行输出）
@@ -3451,9 +4542,13 @@ mod tests {
 
         let folder = items.iter().find(|i| i.name == "Projects").unwrap();
         assert_eq!(folder.kind, "folder");
+        assert!(folder.modified_at_ms.is_some());
+        assert_eq!(folder.size_bytes, None);
 
         let txt = items.iter().find(|i| i.name == "notes.txt").unwrap();
         assert_eq!(txt.kind, "file");
+        assert!(txt.modified_at_ms.is_some());
+        assert_eq!(txt.size_bytes, Some(5));
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -3506,6 +4601,64 @@ mod tests {
         assert!(create_desktop_item_in_dir(&dir, "custom", Some("CON.txt")).is_err());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn copies_dropped_files_and_folders_to_desktop_safely_with_dedup_and_guards() {
+        let base = std::env::temp_dir().join(format!(
+            "deck_pane_copy_to_desktop_test_{}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&base).ok();
+        let desktop = base.join("desktop");
+        let external = base.join("external");
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(external.join("资料夹").join("子目录")).unwrap();
+
+        let ext_file = external.join("方案.txt");
+        std::fs::write(&ext_file, "hello copy").unwrap();
+        std::fs::write(external.join("资料夹").join("子目录").join("a.md"), "# doc").unwrap();
+        let existing_on_desktop = desktop.join("方案.txt");
+        std::fs::write(&existing_on_desktop, "already on desktop").unwrap();
+
+        let res = copy_items_to_dir(
+            &desktop,
+            &[
+                ext_file.to_string_lossy().into_owned(),
+                external.join("资料夹").to_string_lossy().into_owned(),
+                existing_on_desktop.to_string_lossy().into_owned(),
+                base.to_string_lossy().into_owned(),
+            ],
+        )
+        .unwrap();
+
+        // 1. 外部同名文件自动防重名复制，原桌面文件保持完整不被覆盖
+        assert_eq!(res.copied.len(), 2);
+        let copied_file = res.copied.iter().find(|c| !c.is_dir).unwrap();
+        assert_eq!(copied_file.name, "方案 (2).txt");
+        assert_eq!(std::fs::read_to_string(&copied_file.path).unwrap(), "hello copy");
+        assert_eq!(
+            std::fs::read_to_string(&existing_on_desktop).unwrap(),
+            "already on desktop"
+        );
+
+        // 2. 外部目录递归复制成功
+        let copied_dir = res.copied.iter().find(|c| c.is_dir).unwrap();
+        assert_eq!(copied_dir.name, "资料夹");
+        assert_eq!(
+            std::fs::read_to_string(
+                Path::new(&copied_dir.path).join("子目录").join("a.md")
+            )
+            .unwrap(),
+            "# doc"
+        );
+
+        // 3. 已在桌面目录顶层的项目被跳过（防止自拖回卡片重复复制）
+        assert_eq!(res.skipped.len(), 1);
+        // 4. 包含桌面目录的父级路径被拒绝（防止递归死循环）
+        assert_eq!(res.failed.len(), 1);
+
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
@@ -3767,5 +4920,109 @@ mod tests {
             assert!((0.0..=100.0).contains(&sample.cpu_percent));
             assert!((0.0..=100.0).contains(&sample.memory_percent));
         }
+    }
+
+    #[test]
+    fn normalizes_local_target_paths_for_fast_shell_dispatch() {
+        assert_eq!(normalize_local_target_path("   "), "");
+        assert_eq!(normalize_local_target_path("D:"), r"D:\");
+        assert_eq!(normalize_local_target_path("D:/"), r"D:\");
+        assert_eq!(normalize_local_target_path(r"D:\\"), r"D:\");
+        assert_eq!(
+            normalize_local_target_path("  D:/Projects/deck-pane/  "),
+            r"D:\Projects\deck-pane"
+        );
+        assert_eq!(
+            normalize_local_target_path(r"\\nas\share\folder\"),
+            r"\\nas\share\folder"
+        );
+        // 常规长度 \\?\ 与 \\?\UNC\ 前缀自动剥离以兼容 Shell API / wt.exe
+        assert_eq!(normalize_local_target_path(r"\\?\D:\"), r"D:\");
+        assert_eq!(
+            normalize_local_target_path(r"\\?\D:\Projects\deck-pane\"),
+            r"D:\Projects\deck-pane"
+        );
+        assert_eq!(
+            normalize_local_target_path(r"\\?\UNC\nas\share\folder\"),
+            r"\\nas\share\folder"
+        );
+        // 超长路径保留 \\?\ 前缀
+        let long_seg = "a".repeat(260);
+        let long_raw = format!(r"\\?\D:\{long_seg}\");
+        let long_expected = format!(r"\\?\D:\{long_seg}");
+        assert_eq!(normalize_local_target_path(&long_raw), long_expected);
+    }
+
+    #[test]
+    fn guards_drive_root_ancestor_public_desktop_skip_and_preserves_mtime() {
+        // 1. 盘符根路径（末尾已带 \）必须正确命中祖先目录防递归守卫，同时避免前缀误伤
+        assert!(is_same_or_ancestor_path(r"c:\", r"c:\users\admin\desktop"));
+        assert!(is_same_or_ancestor_path(r"c:\users", r"c:\users\admin\desktop"));
+        assert!(!is_same_or_ancestor_path(r"c:\user", r"c:\users\admin\desktop"));
+
+        // 2. 公共桌面顶层项应自动跳过，且顶层文件复制应保留原修改时间
+        let base = std::env::temp_dir().join(format!(
+            "deck_pane_copy_guard_test_{}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&base).ok();
+        let user_desktop = base.join("user_desktop");
+        let public_desktop = base.join("public_desktop");
+        let external = base.join("external");
+        std::fs::create_dir_all(&user_desktop).unwrap();
+        std::fs::create_dir_all(&public_desktop).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+
+        let pub_lnk = public_desktop.join("App.lnk");
+        std::fs::write(&pub_lnk, "public shortcut").unwrap();
+
+        let ext_doc = external.join("report.txt");
+        std::fs::write(&ext_doc, "mtime check").unwrap();
+        let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&ext_doc)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+
+        let res = copy_items_to_dir_with_skip_dirs(
+            &user_desktop,
+            &[public_desktop.as_path()],
+            &[
+                pub_lnk.to_string_lossy().into_owned(),
+                ext_doc.to_string_lossy().into_owned(),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(res.skipped.len(), 1);
+        assert_eq!(res.copied.len(), 1);
+        let copied_mtime = std::fs::metadata(&res.copied[0].path)
+            .unwrap()
+            .modified()
+            .unwrap();
+        let diff = copied_mtime
+            .duration_since(old_time)
+            .or_else(|_| old_time.duration_since(copied_mtime))
+            .unwrap();
+        assert!(diff.as_secs() <= 2);
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn rejects_empty_or_missing_paths_before_shell_launch() {
+        assert_eq!(
+            open_folder_or_terminal("   ", false),
+            Err("目标路径不能为空".to_string())
+        );
+        assert_eq!(
+            open_folder_or_terminal("shell:::{645FF040-5081-101B-9F08-00AA002F954E}", true),
+            Err("系统虚拟应用不支持在终端中打开".to_string())
+        );
+        let missing = r"Z:\__deck_pane_nonexistent_mirror_dir_9f8e7d__";
+        let err = open_folder_or_terminal(missing, false).expect_err("不存在的路径应立即返回错误");
+        assert!(err.contains("目标路径不存在"));
     }
 }
