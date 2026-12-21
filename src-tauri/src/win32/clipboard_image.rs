@@ -434,7 +434,7 @@ pub fn decode_png_to_rgba(png: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         match color_type {
             6 => rgba.extend_from_slice(&curr_row),
             2 => {
-                for px in curr_row.chunks_exact(3) {
+                for px in curr_row.as_chunks::<3>().0 {
                     rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
                 }
             }
@@ -444,7 +444,7 @@ pub fn decode_png_to_rgba(png: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 }
             }
             4 => {
-                for px in curr_row.chunks_exact(2) {
+                for px in curr_row.as_chunks::<2>().0 {
                     rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
                 }
             }
@@ -553,7 +553,7 @@ pub fn is_supported_dib_bytes(dib: &[u8]) -> bool {
     let Some(pixel_offset) = pixel_offset.checked_add(palette_bytes) else {
         return false;
     };
-    let row_stride = (((width as usize) * (bit_count as usize) + 31) / 32) * 4;
+    let row_stride = ((width as usize) * (bit_count as usize)).div_ceil(32) * 4;
     let Some(required_bytes) = row_stride
         .checked_mul(height as usize)
         .and_then(|n| pixel_offset.checked_add(n))
@@ -644,7 +644,7 @@ pub fn decode_dib_to_rgba(dib: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         .checked_add(palette_bytes)
         .ok_or_else(|| "DIB 像素偏移溢出".to_string())?;
 
-    let row_stride = (((width as usize) * (bit_count as usize) + 31) / 32) * 4;
+    let row_stride = ((width as usize) * (bit_count as usize)).div_ceil(32) * 4;
     let required_bytes = row_stride
         .checked_mul(height as usize)
         .and_then(|n| pixel_offset.checked_add(n))
@@ -731,8 +731,8 @@ pub fn decode_dib_to_rgba(dib: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
             }
             8 => {
                 has_nonzero_alpha = true;
-                for x in 0..(width as usize) {
-                    let idx = src_row[x] as usize;
+                for (x, &raw_idx) in src_row.iter().enumerate().take(width as usize) {
+                    let idx = raw_idx as usize;
                     if idx >= palette_entries {
                         return Err("DIB 8-bit 调色板索引越界".to_string());
                     }
@@ -750,7 +750,7 @@ pub fn decode_dib_to_rgba(dib: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 
     // Windows 许多 GDI 截图写入的 32bpp CF_DIB 将第 4 字节全部留 0，此时应视为不透明而非全透明
     if bit_count == 32 && !has_nonzero_alpha {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
@@ -787,7 +787,7 @@ pub fn encode_rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8
     let row_bytes = (width as usize) * 4;
     for y in (0..(height as usize)).rev() {
         let src = &rgba[y * row_bytes..(y + 1) * row_bytes];
-        for px in src.chunks_exact(4) {
+        for px in src.as_chunks::<4>().0 {
             dib.push(px[2]); // B
             dib.push(px[1]); // G
             dib.push(px[0]); // R
@@ -841,7 +841,7 @@ unsafe fn read_clipboard_unicode_text_while_open() -> Option<String> {
     }
     let wide_len = bytes.len() / 2;
     let mut wide = Vec::with_capacity(wide_len);
-    for chunk in bytes[..wide_len * 2].chunks_exact(2) {
+    for chunk in bytes[..wide_len * 2].as_chunks::<2>().0 {
         let code_unit = u16::from_le_bytes([chunk[0], chunk[1]]);
         if code_unit == 0 {
             break;
