@@ -262,8 +262,13 @@ pub fn insert_clipboard_entry(
             .clipboard
             .lock()
             .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
-        let orphan_images =
-            guard.insert_entry(&id, &kind, &content, validated_image_path.as_deref(), pinned)?;
+        let orphan_images = guard.insert_entry(
+            &id,
+            &kind,
+            &content,
+            validated_image_path.as_deref(),
+            pinned,
+        )?;
         // 在剪贴板存储锁内回收孤儿图片，消除与并发写入同哈希图片的 TOCTOU 删文件竞态
         clipboard_image::remove_clipboard_image_files(
             &state.paths.clipboard_images_dir,
@@ -423,27 +428,22 @@ pub fn sync_system_clipboard_blocking(app: &AppHandle) -> Result<bool, String> {
             .as_nanos();
         let seq = CLIPBOARD_SYNC_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = format!("clip-{nanos}-{seq}");
-        let orphan_images = match guard.insert_entry(
-            &id,
-            kind,
-            &content,
-            committed_image_path.as_deref(),
-            false,
-        ) {
-            Ok(orphans) => orphans,
-            Err(err) => {
-                // 若本次新落盘了目标图片但 DB 写入失败，立即在锁内回滚删除，避免留下磁盘孤儿
-                if created_new_file {
-                    if let Some(ref file_name) = committed_image_path {
-                        clipboard_image::remove_clipboard_image_files(
-                            &images_dir,
-                            std::slice::from_ref(file_name),
-                        );
+        let orphan_images =
+            match guard.insert_entry(&id, kind, &content, committed_image_path.as_deref(), false) {
+                Ok(orphans) => orphans,
+                Err(err) => {
+                    // 若本次新落盘了目标图片但 DB 写入失败，立即在锁内回滚删除，避免留下磁盘孤儿
+                    if created_new_file {
+                        if let Some(ref file_name) = committed_image_path {
+                            clipboard_image::remove_clipboard_image_files(
+                                &images_dir,
+                                std::slice::from_ref(file_name),
+                            );
+                        }
                     }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-        };
+            };
         clipboard_image::remove_clipboard_image_files(&images_dir, &orphan_images);
     }
     let _ = app.emit("state:clipboard-updated", ());
@@ -468,7 +468,10 @@ pub async fn write_system_clipboard(text: String) -> Result<(), String> {
 
 /// 将本地托管的剪贴板历史图片写回系统剪贴板（同时写入 CF_DIB 与 PNG 格式）
 #[tauri::command]
-pub async fn write_system_clipboard_image(image_path: String, app: AppHandle) -> Result<(), String> {
+pub async fn write_system_clipboard_image(
+    image_path: String,
+    app: AppHandle,
+) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let file = clipboard_image::resolve_clipboard_image_file(

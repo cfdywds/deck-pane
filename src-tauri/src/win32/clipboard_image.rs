@@ -146,7 +146,10 @@ pub fn prepare_clipboard_image_png(
         .unwrap_or_default()
         .as_nanos();
     let seq = TEMP_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_path = dir.join(format!("{file_name}.{}.{nanos}.{seq}.tmp", std::process::id()));
+    let temp_path = dir.join(format!(
+        "{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
     if let Err(err) = fs::write(&temp_path, png_bytes) {
         let _ = fs::remove_file(&temp_path);
         return Err(format!("写入剪贴板图片缓存失败: {err}"));
@@ -201,7 +204,11 @@ pub fn parse_png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
 
 /// 校验图像宽高是否在安全范围内
 fn validate_image_dimensions(width: u32, height: u32) -> bool {
-    if width == 0 || height == 0 || width > MAX_CLIPBOARD_IMAGE_DIM || height > MAX_CLIPBOARD_IMAGE_DIM {
+    if width == 0
+        || height == 0
+        || width > MAX_CLIPBOARD_IMAGE_DIM
+        || height > MAX_CLIPBOARD_IMAGE_DIM
+    {
         return false;
     }
     let Some(pixels) = (width as usize).checked_mul(height as usize) else {
@@ -655,7 +662,8 @@ pub fn decode_dib_to_rgba(dib: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         } else {
             (height as usize) - 1 - y
         };
-        let src_row = &dib[pixel_offset + src_y * row_stride..pixel_offset + (src_y + 1) * row_stride];
+        let src_row =
+            &dib[pixel_offset + src_y * row_stride..pixel_offset + (src_y + 1) * row_stride];
         let dst_row = &mut rgba[y * (width as usize) * 4..(y + 1) * (width as usize) * 4];
 
         match bit_count {
@@ -792,6 +800,8 @@ pub fn encode_rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8
 
 /// 在已打开剪贴板会话内读取指定格式的原始字节副本
 #[cfg(windows)]
+// SAFETY: 调用方已通过 `ClipboardSession::open_with_retry` 持有进程级剪贴板锁与打开会话，
+// GetClipboardData 返回的 HGLOBAL 在本会话关闭前有效，经 GlobalLock 校验非空且按 GlobalSize 拷贝后立即 GlobalUnlock。
 unsafe fn read_clipboard_format_bytes(fmt: u32, max_bytes: usize) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};
@@ -823,6 +833,7 @@ unsafe fn read_clipboard_format_bytes(fmt: u32, max_bytes: usize) -> Option<Vec<
 
 /// 在已打开剪贴板会话内读取 UTF-16 文本
 #[cfg(windows)]
+// SAFETY: 调用方已持有打开的系统剪贴板会话与进程级锁，仅委托 `read_clipboard_format_bytes` 安全拷贝字节。
 unsafe fn read_clipboard_unicode_text_while_open() -> Option<String> {
     let bytes = read_clipboard_format_bytes(CF_UNICODETEXT_FMT, 8 * 1024 * 1024)?;
     if bytes.len() < 2 {
@@ -855,10 +866,12 @@ pub fn read_clipboard_snapshot_if_safe() -> Result<Option<ClipboardSnapshot>, St
             Dib(Vec<u8>),
         }
 
-        let exclude_fmt_name = shell_ops::to_wide_null("ExcludeClipboardContentFromMonitorProcessing");
+        let exclude_fmt_name =
+            shell_ops::to_wide_null("ExcludeClipboardContentFromMonitorProcessing");
         let history_fmt_name = shell_ops::to_wide_null("CanIncludeInClipboardHistory");
         let png_fmt_name = shell_ops::to_wide_null("PNG");
 
+        // SAFETY: 所有格式名均以 NUL 结尾的 UTF-16 切片构造；剪贴板读写在 `ClipboardSession` RAII 会话内串行完成并自动 CloseClipboard。
         let raw_payload = unsafe {
             let exclude_fmt = RegisterClipboardFormatW(PCWSTR(exclude_fmt_name.as_ptr()));
             if exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok() {
@@ -980,6 +993,8 @@ pub fn write_clipboard_image_png(png_bytes: &[u8]) -> Result<(), String> {
             .and_then(|(w, h, rgba)| encode_rgba_to_dib(w, h, &rgba).ok());
         let png_fmt_name = shell_ops::to_wide_null("PNG");
 
+        // SAFETY: `png_fmt_name` 为以 NUL 结尾的 UTF-16 切片；`ClipboardSession` 串行化并自动关闭剪贴板；
+        // `alloc_hglobal_bytes` 分配的 HGLOBAL 仅在 SetClipboardData 失败时调用 GlobalFree，成功则交由系统接管，无双重释放。
         unsafe {
             let png_fmt = RegisterClipboardFormatW(PCWSTR(png_fmt_name.as_ptr()));
             let _session = shell_ops::ClipboardSession::open_with_retry()?;

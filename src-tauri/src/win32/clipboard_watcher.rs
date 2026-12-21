@@ -34,6 +34,7 @@ pub fn is_current_clipboard_from_self_write() -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        // SAFETY: GetClipboardSequenceNumber 为无指针参数的只读线程安全 Win32 查询。
         let current_seq = unsafe { GetClipboardSequenceNumber() };
         is_self_clipboard_write(current_seq)
     }
@@ -70,6 +71,7 @@ impl ClipboardWatcherHandle {
 
             let tid = self.thread_id.load(Ordering::SeqCst);
             if tid != 0 {
+                // SAFETY: `tid` 为本结构体启动的监听线程 ID，向其投递 WM_QUIT 仅用于唤醒退出消息循环，无指针解引用。
                 unsafe {
                     let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
                 }
@@ -153,6 +155,8 @@ struct WatcherWindowState {
 }
 
 #[cfg(windows)]
+// SAFETY: 仅由 Windows 消息分发机制在监听消息窗口线程内调用；GWLP_USERDATA 指向同线程栈上托管的 `Box<WatcherWindowState>`，
+// 窗口销毁前已清零指针并在销毁后才释放 Box，不存在悬垂指针或跨线程数据竞争。
 unsafe extern "system" fn clipboard_wnd_proc(
     hwnd: windows::Win32::Foundation::HWND,
     msg: u32,
@@ -219,6 +223,8 @@ fn run_win32_clipboard_loop(
         WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
     };
 
+    // SAFETY: 全部 Win32 窗口类注册、HWND_MESSAGE 窗口创建、剪贴板监听注册与消息循环均在本专职线程内顺序执行；
+    // 退出前按 KillTimer -> RemoveClipboardFormatListener -> 清零 GWLP_USERDATA -> DestroyWindow -> UnregisterClassW -> drop(state) 严格逆序释放。
     unsafe {
         let tid = GetCurrentThreadId();
         thread_id.store(tid, Ordering::SeqCst);
