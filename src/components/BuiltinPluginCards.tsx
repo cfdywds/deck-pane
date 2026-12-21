@@ -55,6 +55,7 @@ import { CardSettingsModal } from "./CardSettingsModal";
 import { ModalPortal } from "./ModalPortal";
 import {
   DEFAULT_DESKTOP_NEW_TEMPLATES,
+  copyItemsToDesktop,
   createDesktopItem,
   getSystemStats,
   launchTool,
@@ -66,14 +67,26 @@ import {
   openUserDesktopFolder,
   renameLocalPath,
   resolveShortcutIconSrc,
+  startDesktopFileDrag,
 } from "../shared/ipc";
 import type { DesktopNewTemplate } from "../shared/ipc";
 import {
+  getLastNativeDragOutEndedAt,
+  isNativeDragOutActive,
   openDeckContextMenu,
   openNativeShellContextMenu,
+  setNativeDragOutActive,
   splitEditableFileName,
   validateLocalFileName,
 } from "../shared/nativeContextMenu";
+import {
+  NATIVE_DRAG_HOVER_EVENT,
+  NATIVE_FILE_DROP_EVENT,
+} from "../shared/useNativeFileDrop";
+import type {
+  NativeDragHoverDetail,
+  NativeFileDropDetail,
+} from "../shared/useNativeFileDrop";
 import type { CustomContextMenuAction } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import { resolveCardPresentation } from "../shared/themeEngine";
@@ -286,6 +299,11 @@ export function DesktopOrganizerNativeCard({
   const [iconBoxSize, setIconBoxSize] = useState<{ width: number; height: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [externalDragOver, setExternalDragOver] = useState(false);
+  const draggingOutRef = useRef(false);
+  const copyingInFlightRef = useRef(false);
+  const noticeTimerRef = useRef<number | null>(null);
   // 懒加载缓存的桌面「新建」模板清单（含 Windows 注册表 ShellNew 探测项）
   const newTemplatesCacheRef = useRef<DesktopNewTemplate[] | null>(null);
   // 建完即命名（对齐 Windows 原生右键新建）与自定义文件创建弹窗状态
@@ -704,6 +722,126 @@ export function DesktopOrganizerNativeCard({
     [createDialog, loadShortcuts],
   );
 
+  const showNotice = useCallback((message: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    setNoticeMsg(message);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNoticeMsg(null);
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      if (draggingOutRef.current) {
+        draggingOutRef.current = false;
+        setNativeDragOutActive(false);
+      }
+    };
+  }, []);
+
+  // 接管外部文件/目录拖入桌面卡片：自动安全复制到真实桌面（跨多卡片共享拖出状态，防并发重入与自拖出误落回）
+  useEffect(() => {
+    const handleHover = (evt: Event) => {
+      const detail = (evt as CustomEvent<NativeDragHoverDetail>).detail;
+      setExternalDragOver(
+        Boolean(detail?.cardId === card.id) &&
+          !draggingOutRef.current &&
+          !isNativeDragOutActive(),
+      );
+    };
+
+    const handleNativeDrop = (evt: Event) => {
+      const detail = (evt as CustomEvent<NativeFileDropDetail>).detail;
+      if (!detail || detail.cardId !== card.id || detail.items.length === 0) {
+        return;
+      }
+      setExternalDragOver(false);
+      if (
+        draggingOutRef.current ||
+        isNativeDragOutActive() ||
+        Date.now() - getLastNativeDragOutEndedAt() < 450
+      ) {
+        return;
+      }
+      if (copyingInFlightRef.current) {
+        showNotice("正在复制到桌面，请稍候…");
+        return;
+      }
+      const paths = detail.items.map((item) => item.path).filter(Boolean);
+      if (paths.length === 0) {
+        return;
+      }
+      copyingInFlightRef.current = true;
+      setErrorMsg(null);
+      void copyItemsToDesktop(paths)
+        .then((res) => {
+          if (!res) {
+            return;
+          }
+          if (res.copied.length > 0) {
+            void loadShortcuts();
+            showNotice(
+              res.copied.length === 1
+                ? `已复制「${res.copied[0].name}」到桌面`
+                : `已复制 ${res.copied.length} 项到桌面`,
+            );
+          }
+          if (res.failed.length > 0) {
+            setErrorMsg(res.failed[0]);
+          }
+        })
+        .catch((err) => {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+                ? err
+                : "复制文件到桌面失败",
+          );
+        })
+        .finally(() => {
+          copyingInFlightRef.current = false;
+        });
+    };
+
+    window.addEventListener(NATIVE_DRAG_HOVER_EVENT, handleHover);
+    window.addEventListener(NATIVE_FILE_DROP_EVENT, handleNativeDrop);
+    return () => {
+      window.removeEventListener(NATIVE_DRAG_HOVER_EVENT, handleHover);
+      window.removeEventListener(NATIVE_FILE_DROP_EVENT, handleNativeDrop);
+    };
+  }, [card.id, loadShortcuts, showNotice]);
+
+  // 发起 Windows 原生 OLE 拖动复制，支持将桌面文件/文件夹拖到微信、浏览器、资源管理器等外部窗口
+  const handleDragOutShortcut = useCallback(async (item: DesktopShortcut) => {
+    if (draggingOutRef.current || isNativeDragOutActive()) {
+      return;
+    }
+    draggingOutRef.current = true;
+    setNativeDragOutActive(true);
+    setErrorMsg(null);
+    try {
+      await startDesktopFileDrag(item.path);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+            ? err
+            : `拖动复制「${item.name}」失败`,
+      );
+    } finally {
+      draggingOutRef.current = false;
+      setNativeDragOutActive(false);
+    }
+  }, []);
+
   const handleOpenShortcut = async (item: DesktopShortcut, kind: OrganizerGroupKind) => {
     if (launching.current) return;
     launching.current = true;
@@ -870,6 +1008,7 @@ export function DesktopOrganizerNativeCard({
     } as CSSProperties;
 
     const isSystemApp = item.scope === "system" || isShellNamespacePath(item.path);
+    const canDragOut = !isSystemApp && !(custom && boardEditing) && !orbit;
     const tileTooltip = buildDesktopShortcutTooltip(item, visual, singleClickOpen);
     const compactModified = formatDesktopModifiedCompact(item.modifiedAtMs);
     const flowMetaText = compactModified
@@ -880,6 +1019,7 @@ export function DesktopOrganizerNativeCard({
       <button
         key={`${kind}-${item.path}`}
         type="button"
+        draggable={canDragOut}
         data-selectable-tile="true"
         data-metro-kind={kind}
         data-metro-tone={visual.tone}
@@ -887,6 +1027,15 @@ export function DesktopOrganizerNativeCard({
         data-metro-size={String(metrics.minWidth)}
         style={isIconOnly && !custom && !orbit ? iconOnlyTileStyle : tileStyle}
         title={tileTooltip}
+        onDragStart={
+          canDragOut
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void handleDragOutShortcut(item);
+              }
+            : undefined
+        }
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -1484,8 +1633,11 @@ export function DesktopOrganizerNativeCard({
   return (
     <div
       ref={container}
-      className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"}`}
+      className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"} ${
+        externalDragOver ? "ring-2 ring-[var(--td-accent)] rounded-xl" : ""
+      }`}
       data-organizer-custom={custom}
+      data-external-drag-over={externalDragOver ? "true" : undefined}
       onContextMenu={(e) => {
         const targetEl = e.target as HTMLElement | null;
         if (
@@ -1710,6 +1862,33 @@ export function DesktopOrganizerNativeCard({
             </button>
           </div>
         )}
+        </div>
+      )}
+
+      {externalDragOver && (
+        <div
+          data-testid="organizer-drop-copy-hint"
+          className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex items-center justify-center rounded-xl border td-border-soft td-modal-surface px-3 py-1.5 text-[0.6875rem] font-semibold text-[var(--td-accent)] shadow-lg"
+        >
+          松开以复制到桌面
+        </div>
+      )}
+
+      {noticeMsg && (
+        <div
+          role="status"
+          data-testid="organizer-copy-notice"
+          className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl td-surface-item border td-border-soft text-[var(--td-text-primary)] text-[0.625rem] shrink-0"
+        >
+          <span className="truncate">{noticeMsg}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMsg(null)}
+            className="px-1 leading-none text-[var(--td-text-muted)]"
+            aria-label="关闭提示"
+          >
+            ×
+          </button>
         </div>
       )}
 

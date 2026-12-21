@@ -966,6 +966,8 @@ pub fn run() {
             commands::list_desktop_new_templates,
             commands::create_desktop_item,
             commands::open_user_desktop_folder,
+            commands::copy_items_to_desktop,
+            commands::start_desktop_file_drag,
             commands::classify_dropped_paths,
             commands::run_quick_command,
             commands::read_plugin_entry,

@@ -84,13 +84,15 @@ type ContextMenuHostListener = (req: DeckContextMenuRequest | null) => void;
 
 let openMenuDepth = 0;
 let deckMenuOpen = false;
+let nativeDragOutActive = false;
+let lastNativeDragOutEndedAt = 0;
 const hostListeners = new Set<ContextMenuHostListener>();
 
 function syncMenuOpenAttr() {
   if (!document.documentElement) {
     return;
   }
-  if (openMenuDepth > 0 || deckMenuOpen) {
+  if (openMenuDepth > 0 || deckMenuOpen || nativeDragOutActive) {
     document.documentElement.dataset.nativeContextMenuOpen = "true";
   } else {
     delete document.documentElement.dataset.nativeContextMenuOpen;
@@ -103,6 +105,31 @@ function syncMenuOpenAttr() {
 export function setDeckContextMenuOpenState(open: boolean): void {
   deckMenuOpen = open;
   syncMenuOpenAttr();
+}
+
+/**
+ * 同步当前是否正处于原生文件拖出复制会话（防止拖出期间侧边抽屉因失焦立即收起，并跨多张桌面卡片共享状态）
+ */
+export function setNativeDragOutActive(active: boolean): void {
+  if (nativeDragOutActive && !active) {
+    lastNativeDragOutEndedAt = Date.now();
+  }
+  nativeDragOutActive = active;
+  syncMenuOpenAttr();
+}
+
+/**
+ * 查询当前是否正处于原生文件拖出复制会话（跨多卡片实例共享）
+ */
+export function isNativeDragOutActive(): boolean {
+  return nativeDragOutActive;
+}
+
+/**
+ * 获取最近一次原生文件拖出复制结束的时间戳（Unix ms），用于多卡片共享自落回冷却窗
+ */
+export function getLastNativeDragOutEndedAt(): number {
+  return lastNativeDragOutEndedAt;
 }
 
 /**
@@ -276,6 +303,7 @@ export function isNativeContextMenuOpen(): boolean {
   return (
     openMenuDepth > 0 ||
     deckMenuOpen ||
+    nativeDragOutActive ||
     document.documentElement?.dataset.nativeContextMenuOpen === "true"
   );
 }

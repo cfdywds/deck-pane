@@ -5384,6 +5384,33 @@ pub async fn open_user_desktop_folder() -> Result<(), String> {
         .map_err(|e| format!("打开桌面目录线程异常: {e}"))?
 }
 
+/// 将外部拖入桌面卡片的文件/文件夹批量安全复制到用户真实桌面
+#[tauri::command]
+pub async fn copy_items_to_desktop(
+    paths: Vec<String>,
+) -> Result<shell_ops::CopyItemsToDesktopResult, String> {
+    tokio::task::spawn_blocking(move || shell_ops::copy_items_to_desktop(&paths))
+        .await
+        .map_err(|e| format!("复制到桌面线程异常: {e}"))?
+}
+
+/// 从桌面卡片发起 Windows 原生 OLE 文件/目录拖动复制（投递至窗口 STA 主线程执行 DoDragDrop）
+#[tauri::command]
+pub async fn start_desktop_file_drag(
+    window: tauri::Window,
+    path: String,
+) -> Result<shell_ops::DesktopFileDragResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let outcome = shell_ops::start_native_file_drag_copy_on_main_thread(&path);
+            let _ = tx.send(outcome);
+        })
+        .map_err(|e| format!("调度原生拖放线程失败: {e}"))?;
+    rx.await
+        .map_err(|_| "原生拖放会话被中断".to_string())?
+}
+
 /// `tdicon` 自定义只读协议：从图标缓存目录返回 `<hash>.png`
 ///
 /// 安全边界：文件名必须先通过 [`shell_ops::sanitize_icon_request_path`]，

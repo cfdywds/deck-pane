@@ -10,6 +10,11 @@ import {
   clearTileSelection,
   installTileSelectionGuard,
 } from "../shared/tileSelection";
+import { isNativeContextMenuOpen } from "../shared/nativeContextMenu";
+import {
+  NATIVE_DRAG_HOVER_EVENT,
+  NATIVE_FILE_DROP_EVENT,
+} from "../shared/useNativeFileDrop";
 import {
   DEFAULT_ORGANIZER_TILE_SIZE,
   clampOrganizerTileSize,
@@ -29,6 +34,8 @@ const ipcMocks = vi.hoisted(() => ({
   listDesktopNewTemplates: vi.fn(),
   createDesktopItem: vi.fn(),
   openUserDesktopFolder: vi.fn(),
+  copyItemsToDesktop: vi.fn(),
+  startDesktopFileDrag: vi.fn(),
   renameLocalPath: vi.fn(),
   launchTool: vi.fn(),
   openFolderOrTerminal: vi.fn(),
@@ -44,6 +51,8 @@ vi.mock("../shared/ipc", async (importOriginal) => {
     listDesktopNewTemplates: ipcMocks.listDesktopNewTemplates,
     createDesktopItem: ipcMocks.createDesktopItem,
     openUserDesktopFolder: ipcMocks.openUserDesktopFolder,
+    copyItemsToDesktop: ipcMocks.copyItemsToDesktop,
+    startDesktopFileDrag: ipcMocks.startDesktopFileDrag,
     renameLocalPath: ipcMocks.renameLocalPath,
     launchTool: ipcMocks.launchTool,
     openFolderOrTerminal: ipcMocks.openFolderOrTerminal,
@@ -1431,5 +1440,115 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       expect.stringContaining("B-新笔记.txt"),
       expect.stringContaining("A-旧方案.pdf"),
     ]);
+  });
+
+  it("支持双向拖动复制：外部文件拖入卡片复制到桌面，卡片内文件可发起原生拖出且保护抽屉不失焦", async () => {
+    ipcMocks.listDesktopShortcuts.mockResolvedValue([
+      {
+        name: "回收站",
+        path: "shell:::{645FF040-5081-101B-9F08-00AA002F954E}",
+        kind: "app",
+        scope: "system",
+      },
+      {
+        name: "方案.pdf",
+        path: "C:\\Users\\Me\\Desktop\\方案.pdf",
+        kind: "file",
+        scope: "user",
+      },
+    ]);
+    ipcMocks.copyItemsToDesktop.mockResolvedValue({
+      copied: [
+        {
+          path: "C:\\Users\\Me\\Desktop\\合同.docx",
+          name: "合同.docx",
+          isDir: false,
+        },
+      ],
+      skipped: [],
+      failed: [],
+    });
+
+    let resolveDrag: ((val: { dropped: boolean; cancelled: boolean }) => void) | null = null;
+    ipcMocks.startDesktopFileDrag.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDrag = resolve;
+        }),
+    );
+
+    render(
+      <DesktopOrganizerNativeCard
+        card={baseOrganizerCard}
+        onUpdateCard={vi.fn()}
+      />,
+    );
+
+    const fileTile = (await screen.findByText("方案.pdf")).closest("button")!;
+    const recycleTile = screen.getByText("回收站").closest("button")!;
+
+    // 1. 普通文件可拖动复制，系统虚拟应用不可作为文件拖出
+    expect(fileTile).toHaveAttribute("draggable", "true");
+    expect(recycleTile).toHaveAttribute("draggable", "false");
+
+    // 2. 发起原生拖出期间保护抽屉不失焦，结束后立即释放
+    expect(isNativeContextMenuOpen()).toBe(false);
+    fireEvent.dragStart(fileTile);
+    await waitFor(() => {
+      expect(ipcMocks.startDesktopFileDrag).toHaveBeenCalledWith(
+        "C:\\Users\\Me\\Desktop\\方案.pdf",
+      );
+    });
+    expect(isNativeContextMenuOpen()).toBe(true);
+    await act(async () => {
+      resolveDrag?.({ dropped: true, cancelled: false });
+    });
+    await waitFor(() => {
+      expect(isNativeContextMenuOpen()).toBe(false);
+    });
+
+    // 3. 模拟外部文件拖到桌面卡片悬停与放下复制到桌面（避开自拖出冷却窗）
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    try {
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent(NATIVE_DRAG_HOVER_EVENT, {
+            detail: { cardId: baseOrganizerCard.id },
+          }),
+        );
+      });
+      expect(screen.getByTestId("organizer-drop-copy-hint")).toHaveTextContent(
+        "松开以复制到桌面",
+      );
+
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent(NATIVE_FILE_DROP_EVENT, {
+            detail: {
+              cardId: baseOrganizerCard.id,
+              items: [
+                {
+                  path: "D:\\work\\合同.docx",
+                  name: "合同.docx",
+                  isDir: false,
+                  kind: "file",
+                },
+              ],
+            },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(ipcMocks.copyItemsToDesktop).toHaveBeenCalledWith([
+          "D:\\work\\合同.docx",
+        ]);
+      });
+      expect(await screen.findByTestId("organizer-copy-notice")).toHaveTextContent(
+        "已复制「合同.docx」到桌面",
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
