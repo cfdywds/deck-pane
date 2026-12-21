@@ -2005,6 +2005,8 @@ export interface MarketPlugin {
   versions?: MarketVersion[];
   yanked?: boolean;
   yankedReason?: string | null;
+  /** 索引摘要：是否至少包含一张声明了有效 busContract 的卡片 */
+  hasBusContract?: boolean;
 }
 
 /** 市场标签词表项 */

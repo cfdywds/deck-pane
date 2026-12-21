@@ -1,6 +1,8 @@
 // 机械卡栈管理浮层：加卡 / 减卡 / 隐藏恢复 / 新建卡片入口（纯展示 + 本地 UI 状态）
 import { useMemo, useState } from "react";
 import type { CardInstance } from "../shared/types";
+import { isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
+import { BusBadge } from "./BusBadge";
 
 export type MechanicalPanelKind = "add-left" | "add-right" | "remove-left" | "remove-right";
 
@@ -153,6 +155,7 @@ export function MechanicalCardPanel({
     action: "hide" | "delete";
   } | null>(null);
   const [pendingLeftCardId, setPendingLeftCardId] = useState<string | null>(null);
+  const busTypeIds = useBusTypeIds(true);
 
   const normalized = query.trim().toLowerCase();
   const trayFull = trayCards.length >= 3;
@@ -336,7 +339,10 @@ export function MechanicalCardPanel({
                     <CardGlyph card={card} />
                   </span>
                   <span className="mr-panel-meta">
-                    <span className="mr-panel-row-title">{card.title}</span>
+                    <span className="mr-panel-row-title inline-flex items-center gap-1.5">
+                      <span>{card.title}</span>
+                      {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
+                    </span>
                     <span className="mr-panel-row-sub">
                       {typeLabel(card)} · {isLeft ? "右侧卡栈" : "左侧托架"}
                     </span>
@@ -392,7 +398,10 @@ export function MechanicalCardPanel({
                       <CardGlyph card={card} />
                     </span>
                     <span className="mr-panel-meta">
-                      <span className="mr-panel-row-title">{card.title}</span>
+                      <span className="mr-panel-row-title inline-flex items-center gap-1.5">
+                        <span>{card.title}</span>
+                        {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
+                      </span>
                       <span className="mr-panel-row-sub">{typeLabel(card)} · 已隐藏</span>
                     </span>
                     <div className="mr-panel-row-actions">
@@ -465,7 +474,10 @@ export function MechanicalCardPanel({
                     <CardGlyph card={card} />
                   </span>
                   <span className="mr-panel-meta">
-                    <span className="mr-panel-row-title">{card.title}</span>
+                    <span className="mr-panel-row-title inline-flex items-center gap-1.5">
+                      <span>{card.title}</span>
+                      {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
+                    </span>
                     <span className="mr-panel-row-sub">
                       {typeLabel(card)} ·{" "}
                       {isLeft ? `左槽：${SLOT_NAMES[index] ?? index + 1}` : "右侧卡栈"}

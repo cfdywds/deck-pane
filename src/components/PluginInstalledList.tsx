@@ -3,6 +3,8 @@
 // 抽出来的原因同灰卡：它属于市场新增界面，必须吃主题令牌，
 // 而写在 2000 行的 SettingsApp 里 `themeTokens.test.ts` 扫不到。
 import type { LoadedPlugin } from "../shared/ipc";
+import { pluginHasBusContract } from "../shared/cardBus";
+import { BusBadge } from "./BusBadge";
 
 /**
  * 插件是否落在用户数据目录（市场安装的位置，可以删除）。
@@ -69,6 +71,7 @@ export function PluginInstalledList({
                 >
                   {plugin.manifest.name}
                 </span>
+                {pluginHasBusContract(plugin) && <BusBadge size="md" />}
                 <span
                   className="text-[0.6875rem] font-mono"
                   style={{ color: "var(--td-text-secondary)" }}
