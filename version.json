@@ -10,5 +10,20 @@
     "机械轮转舞台修复：修复 API 说明弹窗在悬停离开时被误关的问题，以及第 2 张卡片底边压盖第 3 张卡片金色边框的裁切问题；收口预览态交互语义",
     "工程规范与代码治理：新增 AGENTS.md 仓库规范，拆分 commands.rs 与 shell_ops.rs 为领域子模块并补齐 unsafe SAFETY 注释；清理 docs/designs 过程稿并修复 clipboard_image 8 处 clippy 警告"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.1.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "a32a87eb8466cc0d049ffd5789df1d63e76250d5d62bce1bd6c0b30cb34ceed8",
+      "size": 14200087,
+      "sizeText": "13.54 MiB"
+    },
+    {
+      "name": "DeckPane-v2.1.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "e4ac69e3180c6afcc4252a8219d4c67d1275142da636c7f1f03c04e1fb2ad1db",
+      "size": 12586440,
+      "sizeText": "12.00 MiB"
+    }
+  ]
 }
