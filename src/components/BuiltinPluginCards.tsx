@@ -116,7 +116,7 @@ import { reminderAct } from "../shared/ipc";
 import { reminderDeleteBySource } from "../shared/ipc";
 import { reminderPreview } from "../shared/ipc";
 import { useCardBusHandler } from "../shared/cardBus";
-import { reminderPut } from "../shared/ipc";
+import { busPublish, reminderPut } from "../shared/ipc";
 import { reminderQuery } from "../shared/ipc";
 import { capsuleShow } from "../shared/ipc";
 import { listenRemindersUpdated } from "../shared/ipc";
@@ -4496,6 +4496,15 @@ function PomodoroTimerNativeCard({
               completedCount: prevDone + 1,
             },
           });
+          try {
+            void busPublish({
+              topic: "pomodoro.finished",
+              source: { kind: "card", id: latest.id, name: latest.title },
+              payload: { cardId: latest.id, phase: "focus", completedCount: prevDone + 1 },
+            });
+          } catch {
+            // 兼容未 mock 总线的测试环境
+          }
           setPhase("break");
           return breakSec;
         }
@@ -4505,6 +4514,66 @@ function PomodoroTimerNativeCard({
     }, 1000);
     return () => window.clearInterval(id);
   }, [breakSec, focusSec, phase, running]);
+
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const remainingRef = useRef(remainingSec);
+  remainingRef.current = remainingSec;
+  const runningRef = useRef(running);
+  runningRef.current = running;
+
+  useCardBusHandler({
+    cardId: card.id,
+    typeId: "pomodoro-timer",
+    title: card.title,
+    handlers: {
+      "pomodoro.status": () => ({
+        cardId: card.id,
+        phase: phaseRef.current,
+        running: runningRef.current,
+        remainingSec: remainingRef.current,
+        completedCount,
+      }),
+      "pomodoro.start": (params) => {
+        const nextPhase =
+          params.phase === "focus" || params.phase === "break"
+            ? params.phase
+            : phaseRef.current;
+        if (nextPhase !== phaseRef.current) {
+          setPhase(nextPhase);
+          setRemainingSec(nextPhase === "focus" ? focusSec : breakSec);
+        }
+        if (typeof params.minutes === "number" && Number.isFinite(params.minutes) && params.minutes > 0) {
+          setRemainingSec(Math.round(params.minutes) * 60);
+        }
+        setRunning(true);
+        return { phase: nextPhase, running: true };
+      },
+      "pomodoro.pause": () => {
+        setRunning(false);
+        return { phase: phaseRef.current, running: false, remainingSec: remainingRef.current };
+      },
+      "pomodoro.reset": () => {
+        setRunning(false);
+        const nextSec = phaseRef.current === "focus" ? focusSec : breakSec;
+        setRemainingSec(nextSec);
+        return { phase: phaseRef.current, running: false, remainingSec: nextSec };
+      },
+      "pomodoro.switch_mode": (params) => {
+        const targetPhase =
+          params.phase === "focus" || params.phase === "break"
+            ? params.phase
+            : phaseRef.current === "focus"
+              ? "break"
+              : "focus";
+        setRunning(false);
+        setPhase(targetPhase);
+        const nextSec = targetPhase === "focus" ? focusSec : breakSec;
+        setRemainingSec(nextSec);
+        return { phase: targetPhase, running: false, remainingSec: nextSec };
+      },
+    },
+  });
 
   const total = phase === "focus" ? focusSec : breakSec;
   const circumference = 2 * Math.PI * 52;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { satisfiesVersion } from "../shared/version";
 import { describeMarketErrorCode } from "../shared/marketErrors";
 import { PluginIcon } from "./PluginIcon";
+import { BusBadge } from "./BusBadge";
 import { parseMarkdownLite } from "../shared/markdownLite";
 import { pluginAssetUrls } from "../shared/pluginAssets";
 import {
@@ -567,6 +568,7 @@ export function PluginMarketPanel({
                       >
                         {localized(plugin.title, plugin.name)}
                       </button>
+                      {plugin.hasBusContract && <BusBadge size="md" />}
                       <span
                         className="text-[0.625rem] font-mono"
                         style={{ color: "var(--td-text-secondary)" }}

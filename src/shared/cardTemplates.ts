@@ -12,6 +12,10 @@ export interface BuiltinCardTemplate {
   defaultSize: DefaultCardSize;
   /** 唯一卡片：同类只允许存在一张，已添加时画廊置灰 */
   unique?: boolean;
+  /** 已废弃卡片：仅保留既有实例兼容，新增画廊中不再展示且拒绝新建 */
+  deprecated?: boolean;
+  /** 废弃提示文案 */
+  deprecatedMessage?: string;
 }
 
 /**
@@ -31,9 +35,11 @@ export const CORE_CARD_TEMPLATES: BuiltinCardTemplate[] = [
   {
     kind: "folder_mirror",
     title: "文件夹镜像",
-    desc: "绑定本地目录并一键打开资源管理器或终端",
+    desc: "已废弃，将在后续版本完全移除；请改用「通用容器」添加文件夹",
     icon: "📁",
     defaultSize: { width: 288, height: 224 },
+    deprecated: true,
+    deprecatedMessage: "此卡片已废弃，将在后续版本完全移除，请改用「通用容器」添加文件夹。",
   },
   {
     kind: "notes",

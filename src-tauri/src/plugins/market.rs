@@ -129,6 +129,9 @@ pub struct MarketPlugin {
     pub yanked: bool,
     #[serde(default)]
     pub yanked_reason: Option<String>,
+    /// 索引摘要：是否至少包含一张声明了有效 busContract 的卡片
+    #[serde(default)]
+    pub has_bus_contract: bool,
 }
 
 impl MarketPlugin {
@@ -228,7 +231,7 @@ impl Serialize for LocalizedText {
 impl Serialize for MarketPlugin {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("MarketPlugin", 17)?;
+        let mut s = serializer.serialize_struct("MarketPlugin", 16)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("pluginId", &self.plugin_id)?;
         s.serialize_field("title", &self.title)?;
@@ -244,6 +247,7 @@ impl Serialize for MarketPlugin {
         s.serialize_field("versions", &self.versions)?;
         s.serialize_field("yanked", &self.yanked)?;
         s.serialize_field("yankedReason", &self.yanked_reason)?;
+        s.serialize_field("hasBusContract", &self.has_bus_contract)?;
         s.end()
     }
 }

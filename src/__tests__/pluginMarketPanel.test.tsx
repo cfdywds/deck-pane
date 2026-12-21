@@ -331,4 +331,16 @@ describe("PluginMarketPanel 发现页", () => {
     expect(screen.getByText("已下架")).toBeInTheDocument();
     expect(screen.getByText("不可安装")).toBeInTheDocument();
   });
+
+  it("仅在 hasBusContract 为 true 的插件上显示消息总线徽章", async () => {
+    marketMocks.pluginMarketIndex.mockResolvedValue(
+      payload([
+        themePlugin,
+        { ...cardPlugin, hasBusContract: true },
+      ]),
+    );
+    renderPanel();
+    await screen.findByText("快捷命令台");
+    expect(screen.getAllByTestId("bus-badge")).toHaveLength(1);
+  });
 });

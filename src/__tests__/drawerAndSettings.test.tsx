@@ -1719,19 +1719,12 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     );
   });
 
-  it("提醒页签支持开关外部事件接入网关、设置端口与复制/轮换本地令牌", async () => {
+  it("提醒页签支持设置外部事件接入端口与复制/轮换本地令牌（已移除启停开关）", async () => {
     render(<SettingsApp />);
     fireEvent.click(await screen.findByRole("button", { name: "提醒" }));
 
     expect(await screen.findByTestId("ingress-gateway-section")).toBeInTheDocument();
-    expect(screen.getByTestId("ingress-runtime-badge")).toHaveTextContent("已停用");
-
-    fireEvent.click(screen.getByTestId("ingress-enabled-toggle"));
-    await waitFor(() => {
-      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ ingressEnabled: true }),
-      );
-    });
+    expect(screen.queryByTestId("ingress-enabled-toggle")).toBeNull();
 
     fireEvent.change(screen.getByTestId("ingress-port-input"), {
       target: { value: "18421" },

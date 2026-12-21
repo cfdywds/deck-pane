@@ -3,10 +3,20 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { Settings } from "lucide-react";
 import type { ErrorInfo } from "react";
 import type { ReactNode } from "react";
-import { busPublish, busQueryEvents, getSystemStats, listenBusEvent } from "../shared/ipc";
-import { clearClipboardHistory } from "../shared/ipc";
-import { deleteClipboardEntries } from "../shared/ipc";
-import { deleteClipboardEntry } from "../shared/ipc";
+import {
+  busPublish,
+  busQueryEvents,
+  busRegisterInstance,
+  busReply,
+  busUnregisterInstance,
+  clearClipboardHistory,
+  deleteClipboardEntries,
+  deleteClipboardEntry,
+  getSystemStats,
+  listenBusCall,
+  listenBusEvent,
+} from "../shared/ipc";
+import { useCardPreview } from "../shared/cardPreview";
 import { insertClipboardEntry } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
@@ -145,6 +155,7 @@ function PluginSandboxFrame({
   onUpdateLayoutRef.current = onUpdateLayout;
 
   const { bringToFront, onShapedHitChange } = useCardLayer(card.id);
+  const { isReadOnlyPreview } = useCardPreview();
   const bringToFrontRef = useRef(bringToFront);
   bringToFrontRef.current = bringToFront;
   const onShapedHitChangeRef = useRef(onShapedHitChange);
@@ -509,10 +520,100 @@ function PluginSandboxFrame({
           subscribedPrefixesRef.current = normalized.length > 0 ? normalized : null;
           return { subscribed: normalized };
         },
+        busReply: async (params) => {
+          const id = typeof params.id === "string" ? params.id.trim() : "";
+          if (!id) {
+            throw new Error("缺少有效的回执 id");
+          }
+          const ok = Boolean(params.ok);
+          const errorRaw =
+            params.error && typeof params.error === "object" && !Array.isArray(params.error)
+              ? (params.error as Record<string, unknown>)
+              : undefined;
+          return busReply({
+            id,
+            ok,
+            data: params.data,
+            error: errorRaw
+              ? {
+                  code: typeof errorRaw.code === "string" ? errorRaw.code : "handler_error",
+                  message:
+                    typeof errorRaw.message === "string" ? errorRaw.message : "插件处理器返回失败",
+                  details: errorRaw.details,
+                }
+              : undefined,
+          });
+        },
       },
       "null",
     );
   }, [plugin]);
+
+  // 声明了 busContract 的沙箱插件自动向 BusRuntime 登记在线实例，并把 bus:call 透传进 iframe
+  useEffect(() => {
+    if (isReadOnlyPreview || !cardType || !("busContract" in cardType) || !cardType.busContract) {
+      return;
+    }
+    const windowLabel = mode === "drawer" ? "drawer" : "desktop";
+    const typeId = cardType.typeId;
+    const register = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      try {
+        void busRegisterInstance({
+          cardId: card.id,
+          typeId,
+          title: card.title,
+          windowLabel,
+        });
+      } catch {
+        // 兼容未 mock 总线命令的既有单测
+      }
+    };
+    const unregister = () => {
+      try {
+        void busUnregisterInstance(card.id, windowLabel);
+      } catch {
+        // 兼容未 mock 总线命令的既有单测
+      }
+    };
+    register();
+    const onVisibility = () => {
+      if (document.hidden) unregister();
+      else register();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    try {
+      const promise = listenBusCall((call) => {
+        if (!active || call.targetCardId !== card.id) return;
+        const win = iframeRef.current?.contentWindow;
+        if (win) {
+          win.postMessage({ type: "td-bus-call", call }, "*");
+        }
+      });
+      if (promise && typeof promise.then === "function") {
+        void promise.then((fn) => {
+          if (active) unlisten = fn;
+          else fn();
+        });
+      }
+    } catch {
+      // 忽略测试降级环境事件绑定异常
+    }
+
+    return () => {
+      active = false;
+      unlisten?.();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      unregister();
+    };
+  }, [isReadOnlyPreview, cardType, card.id, card.title, mode]);
 
   useEffect(() => {
     if (!plugin?.manifest.permissions.includes("bus.subscribe")) {

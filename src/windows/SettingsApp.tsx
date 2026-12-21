@@ -8,7 +8,9 @@ import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { BusCapabilityPanel } from "../components/BusCapabilityPanel";
+import { BusBadge } from "../components/BusBadge";
 import { AboutSettingsPanel } from "../components/AboutSettingsPanel";
+import { isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
 import { ModalPortal } from "../components/ModalPortal";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
 import { exportBackupJson, isTauriRuntime, openDataDir } from "../shared/ipc";
@@ -633,6 +635,7 @@ export function SettingsApp({
   );
 
   const privateCards = useMemo(() => listPrivateCardTypes(plugins), [plugins]);
+  const busTypeIds = useBusTypeIds(true, plugins);
   const dialogDomain = protectionDialog
     ? normalizePrivacyDomain(protectionDialog.domain)
     : null;
@@ -1396,8 +1399,11 @@ export function SettingsApp({
                           key={card.id}
                           className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70 cursor-pointer"
                         >
-                          <span className="truncate font-medium text-[var(--td-text-secondary)]">
-                            {card.title}
+                          <span className="min-w-0 flex items-center gap-1.5">
+                            <span className="truncate font-medium text-[var(--td-text-secondary)]">
+                              {card.title}
+                            </span>
+                            {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
                           </span>
                           <input
                             type="checkbox"
@@ -1748,36 +1754,9 @@ export function SettingsApp({
                 >
                   {ingressStatus?.running && ingressStatus.port
                     ? `运行中 · 127.0.0.1:${ingressStatus.port}`
-                    : "已停用（0 后台任务）"}
+                    : "默认启用（等待就绪）"}
                 </span>
               </div>
-
-              <label className="py-2 flex items-center justify-between gap-4 cursor-pointer">
-                <div>
-                  <div className="font-medium">开启本地 HTTP 事件接入</div>
-                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                    关闭时立即销毁端口并清理发现文件，零内存与零 CPU 占用；外部通知限流且仅支持 http(s)/已有路径跳转
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  data-testid="ingress-enabled-toggle"
-                  checked={Boolean(settings.ingressEnabled)}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    setIngressNotice(null);
-                    void updateAndSaveSettings({
-                      ...settings,
-                      ingressEnabled: enabled,
-                    }).then(() => {
-                      if (typeof getIngressStatus === "function") {
-                        void getIngressStatus().then(setIngressStatus).catch(() => undefined);
-                      }
-                    });
-                  }}
-                  className="td-switch"
-                />
-              </label>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-[var(--td-card-border)] pt-3">
                 <label className="text-[0.6875rem] text-[var(--td-text-secondary)]">
@@ -2855,6 +2834,9 @@ export function SettingsApp({
                   const protectedNow = isPrivacyProtected(item.domain);
                   const isMail = item.domain === MAIL_DOMAIN;
                   const isVault = item.domain === VAULT_DOMAIN;
+                  const privacyBusTypeId =
+                    item.cardTypeId ??
+                    (item.domain.startsWith("core:") ? item.domain.slice(5) : item.domain);
                   const icon = isMail ? (
                     <Mail size={15} />
                   ) : (
@@ -2887,6 +2869,7 @@ export function SettingsApp({
                           <span className="text-xs font-semibold text-[var(--td-text-primary)]">
                             {item.title}
                           </span>
+                          {busTypeIds.has(privacyBusTypeId) && <BusBadge size="sm" />}
                           {item.pluginName && !isMail && (
                             <span className="text-[0.5625rem] text-[var(--td-text-muted)]">
                               {item.pluginName}

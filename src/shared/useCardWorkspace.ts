@@ -1287,6 +1287,10 @@ export function useCardWorkspace({
     (draft: CardTemplateDraft, slotBounds?: SlotBounds) => {
       let vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
+      // 已废弃卡片二次防线：禁止通过任何入口新建 folder_mirror（既有实例仍保留兼容）
+      if (draft.kind === "folder_mirror") {
+        return false;
+      }
       // 唯一卡片二次防线：即使绕过画廊也不允许出现第二张（隐藏卡片同样计入）
       if (isDuplicateUniqueCard(prev, draft)) {
         return;

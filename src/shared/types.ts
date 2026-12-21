@@ -415,6 +415,8 @@ export interface CardTypeContribution {
   resizable?: boolean;
   /** 私密卡片：宿主自动接入统一隐私锁（domain = plugin:<typeId>） */
   privacy?: boolean;
+  /** 可选：卡片消息总线公共规范契约 */
+  busContract?: CardBusContract;
   typeId: string;
   title: string;
   description?: string;
