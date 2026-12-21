@@ -1,4 +1,5 @@
 // 基于插件 configSchema 的自动配置表单组件
+import { useEffect, useRef, useState } from "react";
 import type { SchemaField } from "./types";
 
 interface Props {
@@ -76,26 +77,15 @@ function renderSchemaInput(
   }
 
   if (field.type === "select") {
-    const options = field.options ?? [];
     return (
-      <select
+      <SchemaSelect
         id={id}
+        field={field}
         value={String(val)}
-        required={field.required}
-        onChange={(e) =>
-          onChange({
-            ...currentValue,
-            [key]: e.target.value,
-          })
-        }
-        className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
-      >
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
+        currentValue={currentValue}
+        fieldKey={key}
+        onChange={onChange}
+      />
     );
   }
 
@@ -122,5 +112,113 @@ function renderSchemaInput(
       }}
       className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
     />
+  );
+}
+
+/**
+ * Schema 下拉选择：刻意不使用原生 <select>。
+ * 原生下拉弹层是独立系统窗口，在桌面穿透窗口 + 非模态设置浮层里会触发 window blur /
+ * 原生外部点击广播，导致设置浮层在选值的瞬间被收起、本次修改丢失。
+ * 这里用 DOM 内联展开的 listbox 选项，点击始终落在浮层容器内，选择后立即回调并可正常持久化。
+ */
+function SchemaSelect({
+  id,
+  field,
+  value,
+  currentValue,
+  fieldKey,
+  onChange,
+}: {
+  id: string;
+  field: SchemaField;
+  value: string;
+  currentValue: Record<string, unknown>;
+  fieldKey: string;
+  onChange: (next: Record<string, unknown>) => void;
+}) {
+  const options = field.options ?? [];
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const selectedLabel =
+    options.find((opt) => String(opt.value) === value)?.label ?? value;
+
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    const onMouseDown = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      setOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        id={id}
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={field.title}
+        aria-required={field.required || undefined}
+        onClick={() => setOpen((prev) => !prev)}
+        className="w-full rounded-xl px-2.5 py-1.5 text-left text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)] flex items-center justify-between gap-2 cursor-pointer"
+      >
+        <span className="truncate">{selectedLabel}</span>
+        <span aria-hidden className="shrink-0 text-[0.5rem] opacity-70">
+          ▾
+        </span>
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-label={field.title}
+          className="mt-1 w-full max-h-[180px] overflow-y-auto rounded-xl border td-border-soft td-surface-item p-1 space-y-0.5"
+        >
+          {options.map((opt) => {
+            const selected = String(opt.value) === value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  setOpen(false);
+                  if (!selected) {
+                    onChange({
+                      ...currentValue,
+                      [fieldKey]: opt.value,
+                    });
+                  }
+                }}
+                className={`w-full rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  selected
+                    ? "bg-[var(--td-accent)] text-[var(--td-on-accent)]"
+                    : "td-surface-hover text-[var(--td-text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

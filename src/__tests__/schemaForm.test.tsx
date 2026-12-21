@@ -1,4 +1,5 @@
 // JSON Schema 自动配置表单组件单元测试
+import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { SchemaForm } from "../shared/schemaForm";
@@ -71,14 +72,17 @@ describe("SchemaForm", () => {
       autoRefresh: true,
     });
 
-    const select = screen.getByLabelText("展示单位") as HTMLSelectElement;
-    expect(select.tagName).toBe("SELECT");
-    expect(select.value).toBe("celsius");
+    const select = screen.getByLabelText("展示单位") as HTMLButtonElement;
+    expect(select.tagName).toBe("BUTTON");
+    expect(select.textContent).toContain("摄氏度");
 
-    fireEvent.change(select, { target: { value: "fahrenheit" } });
+    fireEvent.click(select);
+    expect(screen.getByRole("listbox", { name: "展示单位" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "华氏度" }));
     expect(onChange).toHaveBeenCalledWith({
       autoRefresh: false,
       unit: "fahrenheit",
     });
+    expect(screen.queryByRole("listbox", { name: "展示单位" })).toBeNull();
   });
 });
