@@ -1,6 +1,8 @@
 // Win32 双态桌面引擎与原生窗口集成模块导出
 pub mod acrylic;
 pub mod capsule;
+pub mod clipboard_image;
+pub mod clipboard_watcher;
 pub mod context_menu;
 pub mod desktop_layer;
 pub mod desktop_watcher;

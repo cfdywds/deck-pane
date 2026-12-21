@@ -105,6 +105,8 @@ pub struct DataPaths {
     pub cache_dir: PathBuf,
     /// 桌面快捷方式图标的本地 PNG 缓存目录（由 `tdicon` 自定义协议只读对外提供）
     pub icon_cache_dir: PathBuf,
+    /// 剪贴板历史图片的本地 PNG 存储目录（由 `tdclip` 自定义协议只读对外提供）
+    pub clipboard_images_dir: PathBuf,
 }
 
 impl DataPaths {
@@ -135,6 +137,7 @@ impl DataPaths {
             legacy_plugins_dir: root.join("plugins"),
             cache_dir: root.join("cache"),
             icon_cache_dir: root.join("icon-cache"),
+            clipboard_images_dir: root.join("clipboard-images"),
             config_dir,
             root,
         }
@@ -152,6 +155,7 @@ impl DataPaths {
             &self.legacy_plugins_dir,
             &self.cache_dir,
             &self.icon_cache_dir,
+            &self.clipboard_images_dir,
         ];
 
         for dir in dirs {
@@ -256,6 +260,10 @@ mod tests {
         assert_eq!(resolved.plugins_dir, exe_dir.join("plugins"));
         assert_eq!(resolved.legacy_plugins_dir, custom_root.join("plugins"));
         assert_eq!(resolved.cache_dir, custom_root.join("cache"));
+        assert_eq!(
+            resolved.clipboard_images_dir,
+            custom_root.join("clipboard-images")
+        );
 
         resolved.ensure_dirs().unwrap();
         assert!(resolved.snapshots_dir.exists());
@@ -263,6 +271,7 @@ mod tests {
         assert!(resolved.vault_file.parent().unwrap().exists());
         assert!(resolved.legacy_plugins_dir.exists());
         assert!(resolved.cache_dir.exists());
+        assert!(resolved.clipboard_images_dir.exists());
 
         fs::remove_dir_all(&root).ok();
     }
