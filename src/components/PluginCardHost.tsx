@@ -4,6 +4,9 @@ import { Settings } from "lucide-react";
 import type { ErrorInfo } from "react";
 import type { ReactNode } from "react";
 import { busPublish, busQueryEvents, getSystemStats, listenBusEvent } from "../shared/ipc";
+import { clearClipboardHistory } from "../shared/ipc";
+import { deleteClipboardEntries } from "../shared/ipc";
+import { deleteClipboardEntry } from "../shared/ipc";
 import { insertClipboardEntry } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
@@ -16,6 +19,7 @@ import { setDesktopIconsHidden } from "../shared/ipc";
 import { syncSystemClipboard } from "../shared/ipc";
 import { toggleClipboardPin } from "../shared/ipc";
 import { writeSystemClipboard } from "../shared/ipc";
+import { writeSystemClipboardImage } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import { useCardLayer } from "../shared/cardLayer";
 import {
@@ -243,30 +247,82 @@ function PluginSandboxFrame({
           return queryClipboardHistory(kindFilter, keyword);
         },
         clipboardWrite: async (params) => {
-          if (params.action === "pin" && typeof params.id === "string") {
-            const pinned = await toggleClipboardPin(params.id);
-            return { pinned };
-          }
-          if (
-            params.action === "insert" &&
-            typeof params.content === "string"
-          ) {
-            const inserted = await insertClipboardEntry({
-              id:
-                typeof params.id === "string"
-                  ? params.id
-                  : `clip-${Date.now()}`,
-              kind: typeof params.kind === "string" ? params.kind : "text",
-              content: params.content,
-              imagePath:
-                typeof params.imagePath === "string" ? params.imagePath : null,
-              pinned: Boolean(params.pinned),
-              fromClipboard:
-                params.fromClipboard === undefined
-                  ? false
-                  : Boolean(params.fromClipboard),
-            });
-            return { inserted };
+          const action = typeof params.action === "string" ? params.action : "";
+          if (action) {
+            switch (action) {
+              case "pin": {
+                if (typeof params.id !== "string" || !params.id.trim()) {
+                  throw new Error("缺少要置顶的剪贴板记录 ID");
+                }
+                const pinned = await toggleClipboardPin(params.id);
+                return { pinned };
+              }
+              case "delete": {
+                if (typeof params.id !== "string" || !params.id.trim()) {
+                  throw new Error("缺少要删除的剪贴板记录 ID");
+                }
+                const deleted = await deleteClipboardEntry(params.id);
+                return { deleted };
+              }
+              case "deleteBatch": {
+                if (!Array.isArray(params.ids)) {
+                  throw new Error("批量删除缺少有效的记录 ID 列表");
+                }
+                const ids = params.ids.filter(
+                  (item): item is string => typeof item === "string",
+                );
+                const deleted = await deleteClipboardEntries(ids);
+                return { deleted };
+              }
+              case "clear": {
+                const deleted = await clearClipboardHistory({
+                  keepPinned:
+                    params.keepPinned === undefined
+                      ? true
+                      : Boolean(params.keepPinned),
+                  kindFilter:
+                    typeof params.kindFilter === "string"
+                      ? params.kindFilter
+                      : "all",
+                });
+                return { deleted };
+              }
+              case "copyImage": {
+                if (
+                  typeof params.imagePath !== "string" ||
+                  !params.imagePath.trim()
+                ) {
+                  throw new Error("缺少要复制的剪贴板图片路径");
+                }
+                await writeSystemClipboardImage(params.imagePath);
+                return { ok: true };
+              }
+              case "insert": {
+                if (typeof params.content !== "string") {
+                  throw new Error("缺少要写入的剪贴板历史内容");
+                }
+                const inserted = await insertClipboardEntry({
+                  id:
+                    typeof params.id === "string"
+                      ? params.id
+                      : `clip-${Date.now()}`,
+                  kind: typeof params.kind === "string" ? params.kind : "text",
+                  content: params.content,
+                  imagePath:
+                    typeof params.imagePath === "string"
+                      ? params.imagePath
+                      : null,
+                  pinned: Boolean(params.pinned),
+                  fromClipboard:
+                    params.fromClipboard === undefined
+                      ? false
+                      : Boolean(params.fromClipboard),
+                });
+                return { inserted };
+              }
+              default:
+                throw new Error(`不支持的剪贴板操作: ${action}`);
+            }
           }
           const text =
             typeof params.text === "string"
