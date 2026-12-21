@@ -132,33 +132,75 @@ const CARDSTACK_SLOT_GEOM = [
   { left: 170, top: 437, width: 288, height: 223 },
 ];
 const CARDSTACK_TITLE_MAX_WIDTH = [220, 226, 236];
-  /** 卡栈主题槽位实际倾斜角：与 MechanicalReelStage.css
+  /** 卡栈槽位统一倾斜角：与 MechanicalReelStage.css
    * `[data-mechanical-reel="cardstack"] .mr-free-slot { transform: rotate(3deg) }` 保持一致 */
   const CARDSTACK_SLOT_TILT_DEG = 3;
 
   /**
-   * 左托架卡叠裁切：当前槽位内容在下一张卡顶边处截止，避免上一层缩略内容透过下一张卡透明内容区显示。
-   * 槽位自身旋转 +3°，这里把“下一张卡旋转后的顶边中点”换算到当前槽位的局部坐标，得到底部裁切量。
+   * 第二张卡实测下一层（第三张卡）烘焙金色外沿顶边（世界坐标两端点，预留约 2px 余量）。
+   * 因第三张卡烘焙顶边略向右上翘（约 -0.7°），仅用水平 inset 会在右侧压盖金边；
+   * 保持槽位尺寸与 rotate(3deg) 不变，改用局部 polygon 贴边裁切。
    */
-  function cardstackTrayClipBottom(slotIndex: number): number | null {
+  const CARDSTACK_SLOT1_NEXT_GOLD_TOP: [[number, number], [number, number]] = [
+    [140, 434],
+    [460, 430],
+  ];
+
+  function cardstackTrayClipPath(slotIndex: number): string | null {
     if (slotIndex >= CARDSTACK_SLOT_GEOM.length - 1) return null;
     const current = CARDSTACK_SLOT_GEOM[slotIndex];
-    const next = CARDSTACK_SLOT_GEOM[slotIndex + 1];
     const currentCenterX = current.left + current.width / 2;
     const currentCenterY = current.top + current.height / 2;
+    const theta = (CARDSTACK_SLOT_TILT_DEG * Math.PI) / 180;
+    const cos = Math.cos(theta);
+    const sin = Math.sin(theta);
+
+    if (slotIndex === 1) {
+      const toWorld = (lx: number, ly: number): [number, number] => {
+        const sx = lx - current.width / 2;
+        const sy = ly - current.height / 2;
+        return [currentCenterX + sx * cos - sy * sin, currentCenterY + sx * sin + sy * cos];
+      };
+      const toLocalY = (wx: number, wy: number): number => {
+        const dx = wx - currentCenterX;
+        const dy = wy - currentCenterY;
+        return -dx * sin + dy * cos + current.height / 2;
+      };
+      const intersect = (
+        p1: [number, number],
+        p2: [number, number],
+        p3: [number, number],
+        p4: [number, number],
+      ): [number, number] => {
+        const [x1, y1] = p1;
+        const [x2, y2] = p2;
+        const [x3, y3] = p3;
+        const [x4, y4] = p4;
+        const denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+        const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+        return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)];
+      };
+      const tl = toWorld(0, 0);
+      const tr = toWorld(current.width, 0);
+      const bl = toWorld(0, current.height);
+      const br = toWorld(current.width, current.height);
+      const [lineA, lineB] = CARDSTACK_SLOT1_NEXT_GOLD_TOP;
+      const cutL = Math.max(0, Math.min(current.height, toLocalY(...intersect(tl, bl, lineA, lineB))));
+      const cutR = Math.max(0, Math.min(current.height, toLocalY(...intersect(tr, br, lineA, lineB))));
+      return `polygon(0px 0px, ${current.width}px 0px, ${current.width}px ${cutR.toFixed(1)}px, 0px ${cutL.toFixed(1)}px)`;
+    }
+
+    const next = CARDSTACK_SLOT_GEOM[slotIndex + 1];
     const nextCenterX = next.left + next.width / 2;
     const nextCenterY = next.top + next.height / 2;
-    const theta = (CARDSTACK_SLOT_TILT_DEG * Math.PI) / 180;
-    // 下一张卡顶边中点 (0, -h/2) 经 CSS rotate(θ) 后的世界坐标相对当前槽位中心的偏移：
-    // x 分量 = nextCenterX + (h/2)*sinθ，y 分量 = nextCenterY - (h/2)*cosθ
-    const dx =
-      nextCenterX + (next.height / 2) * Math.sin(theta) - currentCenterX;
-    const dy =
-      nextCenterY - (next.height / 2) * Math.cos(theta) - currentCenterY;
-    // 反向旋转 -θ 换算到当前槽位局部 Y：localY = -dx*sinθ + dy*cosθ
-    const localY = -dx * Math.sin(theta) + dy * Math.cos(theta);
+    // 下一张卡顶边中点 (0, -h/2) 经 CSS rotate(θ) 后的世界坐标相对当前槽位中心的偏移
+    const dx = nextCenterX + (next.height / 2) * sin - currentCenterX;
+    const dy = nextCenterY - (next.height / 2) * cos - currentCenterY;
+    // 反向旋转 -θ 换算到当前槽位局部 Y
+    const localY = -dx * sin + dy * cos;
     const lineFromTop = current.height / 2 + localY;
-    return Math.max(0, Math.min(current.height, current.height - lineFromTop));
+    const clipBottom = Math.max(0, Math.min(current.height, current.height - lineFromTop));
+    return `inset(0 0 ${clipBottom.toFixed(1)}px 0)`;
   }
 
 const WHEEL_ZONE_START = 690;
@@ -1979,16 +2021,14 @@ export function MechanicalReelStage({
           <div className="mr-tray-text-layer">
             {traySlotGeom.map((slotGeom, slot) => {
               const card = layout.trayCards[slot];
-              const clipBottom =
-                variant === "cardstack" ? cardstackTrayClipBottom(slot) : null;
+              const clipPath =
+                variant === "cardstack" ? cardstackTrayClipPath(slot) : null;
               const slotStyle = {
                 left: `${slotGeom.left}px`,
                 top: `${slotGeom.top}px`,
                 width: `${slotGeom.width}px`,
                 height: `${slotGeom.height}px`,
-                ...(clipBottom !== null
-                  ? { clipPath: `inset(0 0 ${clipBottom.toFixed(1)}px 0)` }
-                  : {}),
+                ...(clipPath ? { clipPath } : {}),
               };
               if (!card) {
                 return (
