@@ -41,6 +41,170 @@
             "title": "附件下载位置（为空时每次下载弹窗选择）",
             "default": ""
           }
+        },
+        "busContract": {
+          "version": "1",
+          "summary": "查询邮箱账号、邮件、草稿并支持同步、标记已读、保存草稿与发信（受隐私锁保护）",
+          "apis": [
+            {
+              "id": "mail.list_accounts",
+              "kind": "query",
+              "title": "列出邮箱账号",
+              "description": "返回已配置邮箱账号及未读数量",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": { "type": "object", "properties": {} },
+              "example": {}
+            },
+            {
+              "id": "mail.list_messages",
+              "kind": "query",
+              "title": "列出邮件头",
+              "description": "按文件夹与账号查询最近邮件列表",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "accountId": { "type": "string" },
+                  "folder": { "type": "string", "enum": ["inbox", "sent"] },
+                  "limit": { "type": "integer" }
+                }
+              },
+              "example": { "folder": "inbox", "limit": 10 }
+            },
+            {
+              "id": "mail.get_message",
+              "kind": "query",
+              "title": "读取邮件正文",
+              "description": "按账号 ID 与 UID 读取本地缓存的邮件详情",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "required": ["accountId", "uid"],
+                "properties": {
+                  "accountId": { "type": "string" },
+                  "uid": { "type": "integer" },
+                  "folder": { "type": "string", "enum": ["inbox", "sent"] }
+                }
+              },
+              "example": { "accountId": "acc-1", "uid": 101, "folder": "inbox" }
+            },
+            {
+              "id": "mail.list_drafts",
+              "kind": "query",
+              "title": "列出草稿箱",
+              "description": "查询本地保存的邮件草稿",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "accountId": { "type": "string" }
+                }
+              },
+              "example": {}
+            },
+            {
+              "id": "mail.sync",
+              "kind": "command",
+              "title": "同步邮件",
+              "description": "拉取指定账号或全部账号的最新邮件",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "accountId": { "type": "string" },
+                  "limit": { "type": "integer" },
+                  "folder": { "type": "string", "enum": ["inbox", "sent"] }
+                }
+              },
+              "example": { "limit": 20 }
+            },
+            {
+              "id": "mail.mark_read",
+              "kind": "command",
+              "title": "标记已读或未读",
+              "description": "修改指定邮件的本地已读标记",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["accountId", "uid"],
+                "properties": {
+                  "accountId": { "type": "string" },
+                  "uid": { "type": "integer" },
+                  "seen": { "type": "boolean" },
+                  "folder": { "type": "string", "enum": ["inbox", "sent"] }
+                }
+              },
+              "example": { "accountId": "acc-1", "uid": 101, "seen": true }
+            },
+            {
+              "id": "mail.save_draft",
+              "kind": "command",
+              "title": "保存草稿",
+              "description": "在本地草稿箱新建或覆盖一封草稿",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["accountId"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "accountId": { "type": "string" },
+                  "to": { "type": "array" },
+                  "cc": { "type": "array" },
+                  "subject": { "type": "string" },
+                  "bodyText": { "type": "string" },
+                  "bodyHtml": { "type": "string" }
+                }
+              },
+              "example": { "accountId": "acc-1", "to": ["user@example.com"], "subject": "跟进事项", "bodyText": "你好" }
+            },
+            {
+              "id": "mail.send",
+              "kind": "command",
+              "title": "发送邮件",
+              "description": "通过已配置账号的 SMTP / EWS / Gmail API 发送邮件",
+              "handler": "backend",
+              "risk": "sensitive",
+              "inputSchema": {
+                "type": "object",
+                "required": ["accountId", "to"],
+                "properties": {
+                  "accountId": { "type": "string" },
+                  "to": { "type": "array" },
+                  "cc": { "type": "array" },
+                  "bcc": { "type": "array" },
+                  "subject": { "type": "string" },
+                  "bodyText": { "type": "string" },
+                  "bodyHtml": { "type": "string" },
+                  "messageId": { "type": "string" },
+                  "draftId": { "type": "string" }
+                }
+              },
+              "example": { "accountId": "acc-1", "to": ["user@example.com"], "subject": "测试", "bodyText": "来自总线" }
+            },
+            {
+              "id": "mail.synced",
+              "kind": "emit",
+              "title": "邮件已同步",
+              "description": "通过总线完成邮件同步时广播",
+              "risk": "read",
+              "example": { "accountCount": 2 }
+            },
+            {
+              "id": "mail.sent",
+              "kind": "emit",
+              "title": "邮件已发送",
+              "description": "通过总线成功发信时广播",
+              "risk": "read",
+              "example": { "accountId": "acc-1", "messageId": "<id>" }
+            }
+          ]
         }
       }
     ]

@@ -3,7 +3,25 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { AppUpdateProgress, AppUpdateSnapshot, BusEventRecord, CardInstance, IngressStatus, PrivacyDomain, PrivacySettings, PrivacySnapshot, ThemeWorkspaceLayoutRef } from "./types";
+import type {
+  AppUpdateProgress,
+  AppUpdateSnapshot,
+  BusCallRequest,
+  BusCallResult,
+  BusEventRecord,
+  BusIncomingCall,
+  BusSource,
+  BusTraceEntry,
+  CardCapabilityDetail,
+  CardCapabilitySummary,
+  CardInstance,
+  IngressStatus,
+  OnlineCardInstance,
+  PrivacyDomain,
+  PrivacySettings,
+  PrivacySnapshot,
+  ThemeWorkspaceLayoutRef,
+} from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -547,6 +565,8 @@ export interface IpcEventMap {
   "app:update-progress": AppUpdateProgress;
   /** 外部/内部通用事件总线推送 */
   "bus:event": BusEventRecord;
+  /** 宿主派发给 frontend 卡片处理器的 command / query 调用 */
+  "bus:call": BusIncomingCall;
 }
 
 /** 判断当前是否处于 Tauri WebView 运行时环境中 */
@@ -2189,6 +2209,82 @@ export function listenBusEvent(
   handler: (event: BusEventRecord) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("bus:event", handler);
+}
+
+/** 实时订阅宿主派发给前端卡片的 command / query 调用 */
+export function listenBusCall(
+  handler: (call: BusIncomingCall) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("bus:call", handler);
+}
+
+/** 一级能力发现：获取声明了总线契约的卡片摘要列表 */
+export function busListCapabilities(
+  includeOffline = true,
+): Promise<CardCapabilitySummary[]> {
+  return safeInvoke("bus_list_capabilities", { includeOffline }, () => []);
+}
+
+/** 二级能力发现：获取指定卡片类型的完整总线契约与 JSON Schema */
+export function busDescribeCard(typeId: string): Promise<CardCapabilityDetail> {
+  return invoke("bus_describe_card", { typeId });
+}
+
+/** 统一 command / query 调用入口 */
+export function busCall<T = unknown>(request: BusCallRequest): Promise<BusCallResult<T>> {
+  return safeInvoke(
+    "bus_call",
+    { request },
+    (): BusCallResult<T> => ({
+      id: request.id ?? "preview",
+      traceId: request.traceId ?? "preview",
+      ok: false,
+      error: {
+        code: "card_offline",
+        message: "当前处于纯浏览器预览环境，后端消息总线不可用",
+      },
+    }),
+  );
+}
+
+/** 内部卡片/AI 发布 emit 事件到统一总线 */
+export function busPublish(event: {
+  topic: string;
+  idempotencyKey?: string;
+  source?: BusSource;
+  payload?: unknown;
+  openTarget?: string;
+}): Promise<{ ok: boolean; seq: number; eventId: string }> {
+  return safeInvoke(
+    "bus_publish",
+    { event: { ...event, payload: event.payload ?? {} } },
+    () => ({ ok: true, seq: 0, eventId: "preview" }),
+  );
+}
+
+/** 前端卡片执行完 bus:call 后回传结果 */
+export function busReply(reply: {
+  id: string;
+  ok: boolean;
+  data?: unknown;
+  error?: { code: string; message: string; details?: unknown };
+}): Promise<boolean> {
+  return safeInvoke("bus_reply", { reply }, () => false);
+}
+
+/** 前端卡片挂载或标题变更时登记在线实例 */
+export function busRegisterInstance(instance: OnlineCardInstance): Promise<void> {
+  return safeInvoke("bus_register_instance", { instance }, () => undefined);
+}
+
+/** 前端卡片卸载或挂起时注销在线实例 */
+export function busUnregisterInstance(cardId: string, windowLabel: string): Promise<void> {
+  return safeInvoke("bus_unregister_instance", { cardId, windowLabel }, () => undefined);
+}
+
+/** 读取最近调用追踪记录 */
+export function busListTrace(limit = 50): Promise<BusTraceEntry[]> {
+  return safeInvoke("bus_list_trace", { limit }, () => []);
 }
 
 /** 读取外部接入网关脱敏状态（不含 Bearer Token 明文） */

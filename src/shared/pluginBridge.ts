@@ -34,6 +34,8 @@ export interface BridgeHandlers {
   hitRegionSetShapes?: (params: Record<string, unknown>) => Promise<unknown>;
   cardRequestDrag?: (params: Record<string, unknown>) => Promise<unknown>;
   busQuery?: (params: Record<string, unknown>) => Promise<unknown>;
+  busPublish?: (params: Record<string, unknown>) => Promise<unknown>;
+  busSubscribe?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
 /** 卡片实例本地配置与安全命中/拖拽能力（无需在 manifest 中额外声明系统权限） */
@@ -137,7 +139,11 @@ export class PluginBridgeHost {
     if (
       !CARD_SCOPED_METHODS.has(req.method) &&
       !this.permissions.includes(req.method) &&
-      !(req.method === "bus.query" && this.permissions.includes("bus.subscribe"))
+      !(
+        (req.method === "bus.query" || req.method === "bus.subscribe") &&
+        this.permissions.includes("bus.subscribe")
+      ) &&
+      !(req.method === "bus.publish" && this.permissions.includes("bus.publish"))
     ) {
       return {
         reqId: req.reqId,
@@ -282,6 +288,12 @@ export class PluginBridgeHost {
     }
     if (method === "bus.query" && this.handlers.busQuery) {
       return this.handlers.busQuery(params);
+    }
+    if (method === "bus.publish" && this.handlers.busPublish) {
+      return this.handlers.busPublish(params);
+    }
+    if (method === "bus.subscribe" && this.handlers.busSubscribe) {
+      return this.handlers.busSubscribe(params);
     }
     return UNIMPLEMENTED_METHOD;
   }

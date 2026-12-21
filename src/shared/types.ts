@@ -193,6 +193,142 @@ export interface IngressStatus {
   tokenConfigured: boolean;
 }
 
+/** 单条卡片消息总线 API 声明 */
+export interface CardBusApiSpec {
+  id: string;
+  kind: "emit" | "command" | "query";
+  title: string;
+  description: string;
+  handler?: "backend" | "frontend";
+  risk?: "read" | "write" | "destructive" | "sensitive";
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  example?: Record<string, unknown>;
+}
+
+/** 卡片声明的消息总线能力契约 */
+export interface CardBusContract {
+  version?: string;
+  summary: string;
+  multiInstance?: boolean;
+  disabledByPolicy?: boolean;
+  disabledReason?: string;
+  apis: CardBusApiSpec[];
+}
+
+export interface OnlineCardInstance {
+  cardId: string;
+  typeId: string;
+  title: string;
+  windowLabel: string;
+}
+
+export interface CardCapabilitySummary {
+  typeId: string;
+  title: string;
+  origin: "core" | "builtin" | "plugin" | string;
+  summary: string;
+  version: string;
+  multiInstance: boolean;
+  privacy: boolean;
+  privacyLocked: boolean;
+  disabledByPolicy: boolean;
+  disabledReason?: string | null;
+  commandCount: number;
+  queryCount: number;
+  emitCount: number;
+  onlineInstances: OnlineCardInstance[];
+}
+
+export interface CardCapabilityDetail {
+  typeId: string;
+  title: string;
+  origin: string;
+  version: string;
+  summary: string;
+  multiInstance: boolean;
+  privacy: boolean;
+  privacyLocked: boolean;
+  disabledByPolicy: boolean;
+  disabledReason?: string | null;
+  apis: CardBusApiSpec[];
+  onlineInstances: OnlineCardInstance[];
+}
+
+export interface BusSource {
+  kind: "card" | "plugin" | "ai" | "external" | "system";
+  id: string;
+  name?: string;
+}
+
+export interface BusCallRequest {
+  id?: string;
+  traceId?: string;
+  hop?: number;
+  source?: BusSource;
+  target: {
+    typeId: string;
+    cardId?: string;
+    broadcast?: boolean;
+  };
+  action: string;
+  kind: "command" | "query";
+  params?: Record<string, unknown>;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+}
+
+export interface BusCallError {
+  code:
+    | "not_found"
+    | "ambiguous_target"
+    | "card_offline"
+    | "invalid_params"
+    | "locked"
+    | "forbidden"
+    | "loop_detected"
+    | "timeout"
+    | "handler_error";
+  message: string;
+  details?: unknown;
+}
+
+export interface BusCallResult<T = unknown> {
+  id: string;
+  traceId: string;
+  ok: boolean;
+  data?: T;
+  error?: BusCallError;
+}
+
+export interface BusIncomingCall {
+  id: string;
+  traceId: string;
+  hop: number;
+  source: BusSource;
+  targetCardId: string;
+  targetTypeId: string;
+  action: string;
+  kind: "command" | "query";
+  params: Record<string, unknown>;
+}
+
+export interface BusTraceEntry {
+  id: string;
+  traceId: string;
+  at: string;
+  kind: string;
+  sourceKind: string;
+  sourceId: string;
+  targetTypeId: string;
+  targetCardId?: string | null;
+  action: string;
+  ok: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  durationMs: number;
+}
+
 /** 应用安装形态 */
 export type AppInstallMode = "installed" | "portable";
 

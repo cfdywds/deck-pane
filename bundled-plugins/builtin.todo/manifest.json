@@ -75,6 +75,137 @@
               { "label": "系统通知", "value": "system" }
             ]
           }
+        },
+        "busContract": {
+          "version": "1",
+          "summary": "查询、新建、勾选、更新与删除待办事项，并可切换待办卡片视图 Tab",
+          "apis": [
+            {
+              "id": "todo.list",
+              "kind": "query",
+              "title": "查询待办列表",
+              "description": "按完成状态或优先级筛选待办清单",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "done": { "type": "boolean" },
+                  "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+                }
+              },
+              "example": { "done": false }
+            },
+            {
+              "id": "todo.create",
+              "kind": "command",
+              "title": "新建待办",
+              "description": "向待办清单添加一条任务",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                  "text": { "type": "string" },
+                  "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+                }
+              },
+              "example": { "text": "明天上午整理周报", "priority": "high" }
+            },
+            {
+              "id": "todo.toggle",
+              "kind": "command",
+              "title": "切换完成状态",
+              "description": "按 todoId 勾选或取消完成某条待办",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["todoId"],
+                "properties": {
+                  "todoId": { "type": "string" },
+                  "done": { "type": "boolean" }
+                }
+              },
+              "example": { "todoId": "todo-1", "done": true }
+            },
+            {
+              "id": "todo.update",
+              "kind": "command",
+              "title": "更新待办",
+              "description": "修改指定待办的文案、优先级或状态",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["todoId"],
+                "properties": {
+                  "todoId": { "type": "string" },
+                  "text": { "type": "string" },
+                  "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+                  "done": { "type": "boolean" }
+                }
+              },
+              "example": { "todoId": "todo-1", "priority": "high" }
+            },
+            {
+              "id": "todo.delete",
+              "kind": "command",
+              "title": "删除待办",
+              "description": "按 todoId 删除指定待办",
+              "handler": "backend",
+              "risk": "destructive",
+              "inputSchema": {
+                "type": "object",
+                "required": ["todoId"],
+                "properties": {
+                  "todoId": { "type": "string" }
+                }
+              },
+              "example": { "todoId": "todo-1" }
+            },
+            {
+              "id": "todo.focus_tab",
+              "kind": "command",
+              "title": "切换视图标签",
+              "description": "在前端待办卡片上切换 待办/周期/日历 标签页（卡片离线时返回 card_offline）",
+              "handler": "frontend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "required": ["tab"],
+                "properties": {
+                  "tab": { "type": "string", "enum": ["once", "recurring", "calendar"] }
+                }
+              },
+              "example": { "tab": "calendar" }
+            },
+            {
+              "id": "todo.created",
+              "kind": "emit",
+              "title": "待办已创建",
+              "description": "新增待办时广播",
+              "risk": "read",
+              "example": { "todoId": "todo-1", "text": "明天上午整理周报" }
+            },
+            {
+              "id": "todo.completed",
+              "kind": "emit",
+              "title": "待办已完成",
+              "description": "待办被标记完成时广播",
+              "risk": "read",
+              "example": { "todoId": "todo-1", "text": "明天上午整理周报" }
+            },
+            {
+              "id": "todo.deleted",
+              "kind": "emit",
+              "title": "待办已删除",
+              "description": "待办被删除时广播",
+              "risk": "read",
+              "example": { "todoId": "todo-1" }
+            }
+          ]
         }
       },
       {
@@ -84,7 +215,148 @@
         "entry": "",
         "rendering": "native",
         "unique": true,
-        "defaultSize": { "width": 320, "height": 288 }
+        "defaultSize": { "width": 320, "height": 288 },
+        "busContract": {
+          "version": "1",
+          "summary": "创建即时或定时提醒，查询、暂停、完成与删除提醒规则（卡片未打开亦可后台运行）",
+          "apis": [
+            {
+              "id": "reminder.list",
+              "kind": "query",
+              "title": "查询提醒列表",
+              "description": "查询全部或指定状态的提醒规则",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "state": { "type": "string", "enum": ["active", "paused", "done"] }
+                }
+              },
+              "example": { "state": "active" }
+            },
+            {
+              "id": "reminder.expand",
+              "kind": "query",
+              "title": "展开时间窗口",
+              "description": "展开指定起止时间内的提醒触发实例",
+              "handler": "backend",
+              "risk": "read",
+              "inputSchema": {
+                "type": "object",
+                "required": ["from", "to"],
+                "properties": {
+                  "from": { "type": "string" },
+                  "to": { "type": "string" }
+                }
+              },
+              "example": { "from": "2026-12-21T00:00:00+08:00", "to": "2026-12-28T00:00:00+08:00" }
+            },
+            {
+              "id": "reminder.notify",
+              "kind": "command",
+              "title": "立即弹出提醒",
+              "description": "立即写入并唤醒调度器弹出胶囊或系统通知",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                  "title": { "type": "string" },
+                  "body": { "type": "string" },
+                  "delivery": { "type": "string", "enum": ["auto", "capsule", "system"] },
+                  "openTarget": { "type": "string" }
+                }
+              },
+              "example": { "title": "构建完成", "body": "全部回归测试通过", "delivery": "capsule" }
+            },
+            {
+              "id": "reminder.schedule",
+              "kind": "command",
+              "title": "创建定时提醒",
+              "description": "按 RFC3339 时间戳或周期规则创建提醒",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                  "title": { "type": "string" },
+                  "body": { "type": "string" },
+                  "fireAt": { "type": "string" },
+                  "recurrence": { "type": "object" },
+                  "delivery": { "type": "string", "enum": ["auto", "capsule", "system"] }
+                }
+              },
+              "example": { "title": "站会提醒", "fireAt": "2026-12-22T09:30:00+08:00" }
+            },
+            {
+              "id": "reminder.pause",
+              "kind": "command",
+              "title": "暂停或恢复提醒",
+              "description": "切换指定提醒规则的暂停状态",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "paused": { "type": "boolean" }
+                }
+              },
+              "example": { "id": "rem-1", "paused": true }
+            },
+            {
+              "id": "reminder.complete",
+              "kind": "command",
+              "title": "完成提醒",
+              "description": "将指定提醒标记为已完成",
+              "handler": "backend",
+              "risk": "write",
+              "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "occurrenceAt": { "type": "string" }
+                }
+              },
+              "example": { "id": "rem-1" }
+            },
+            {
+              "id": "reminder.delete",
+              "kind": "command",
+              "title": "删除提醒",
+              "description": "永久删除指定提醒规则",
+              "handler": "backend",
+              "risk": "destructive",
+              "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+              },
+              "example": { "id": "rem-1" }
+            },
+            {
+              "id": "reminder.scheduled",
+              "kind": "emit",
+              "title": "提醒已排程",
+              "description": "有新提醒写入时广播",
+              "risk": "read",
+              "example": { "id": "rem-1", "title": "站会提醒" }
+            },
+            {
+              "id": "reminder.acted",
+              "kind": "emit",
+              "title": "提醒已处置",
+              "description": "提醒被完成或处置时广播",
+              "risk": "read",
+              "example": { "id": "rem-1", "action": "done" }
+            }
+          ]
+        }
       }
     ]
   }

@@ -88,6 +88,7 @@ import { writeSystemClipboard } from "../shared/ipc";
 import { reminderAct } from "../shared/ipc";
 import { reminderDeleteBySource } from "../shared/ipc";
 import { reminderPreview } from "../shared/ipc";
+import { useCardBusHandler } from "../shared/cardBus";
 import { reminderPut } from "../shared/ipc";
 import { reminderQuery } from "../shared/ipc";
 import { capsuleShow } from "../shared/ipc";
@@ -1841,6 +1842,22 @@ function TodoListNativeCard({
 
   const [filter, setFilter] = useState<TodoFilter>(defaultFilter);
   const [tab, setTab] = useState<"once" | "recurring" | "calendar">(defaultTab);
+
+  useCardBusHandler({
+    cardId: card.id,
+    typeId: "todo-list",
+    title: card.title,
+    handlers: {
+      "todo.focus_tab": (params) => {
+        const nextTab = params.tab;
+        if (nextTab === "once" || nextTab === "recurring" || nextTab === "calendar") {
+          setTab(nextTab);
+          return { tab: nextTab };
+        }
+        throw new Error("tab 仅支持 once / recurring / calendar");
+      },
+    },
+  });
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<{ id: string; recurrence: Recurrence } | null>(null);
   const [draftPriority, setDraftPriority] =

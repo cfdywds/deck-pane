@@ -3,7 +3,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { Settings } from "lucide-react";
 import type { ErrorInfo } from "react";
 import type { ReactNode } from "react";
-import { busQueryEvents, getSystemStats, listenBusEvent } from "../shared/ipc";
+import { busPublish, busQueryEvents, getSystemStats, listenBusEvent } from "../shared/ipc";
 import { insertClipboardEntry } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
@@ -196,10 +196,12 @@ function PluginSandboxFrame({
     };
   }, [plugin, cardType]);
 
+  const subscribedPrefixesRef = useRef<string[] | null>(null);
   const bridgeHost = useMemo(() => {
     if (!plugin) {
       return null;
     }
+    subscribedPrefixesRef.current = null;
     return new PluginBridgeHost(
       plugin.manifest.id,
       plugin.manifest.permissions,
@@ -419,6 +421,38 @@ function PluginSandboxFrame({
                 : 50,
           });
         },
+        busPublish: async (params) => {
+          const topic = typeof params.topic === "string" ? params.topic.trim() : "";
+          if (!topic) {
+            throw new Error("缺少有效的 topic");
+          }
+          return busPublish({
+            topic,
+            idempotencyKey:
+              typeof params.idempotencyKey === "string" ? params.idempotencyKey : undefined,
+            // 强制覆写插件身份，防止沙箱插件伪造 sourceKind / sourceId 提权
+            source: {
+              kind: "plugin",
+              id: plugin.manifest.id,
+              name: plugin.manifest.name,
+            },
+            payload: params.payload ?? {},
+            openTarget: typeof params.openTarget === "string" ? params.openTarget : undefined,
+          });
+        },
+        busSubscribe: async (params) => {
+          const raw = Array.isArray(params.topicPrefixes)
+            ? params.topicPrefixes
+            : typeof params.topicPrefix === "string"
+              ? [params.topicPrefix]
+              : [];
+          const normalized = raw
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim())
+            .filter(Boolean);
+          subscribedPrefixesRef.current = normalized.length > 0 ? normalized : null;
+          return { subscribed: normalized };
+        },
       },
       "null",
     );
@@ -429,8 +463,24 @@ function PluginSandboxFrame({
       return;
     }
     let active = true;
+    const matchesPrefix = (topic: string, pattern: string): boolean => {
+      if (pattern === "*" || pattern === topic) return true;
+      if (pattern.endsWith(".*")) {
+        return topic.startsWith(pattern.slice(0, -1));
+      }
+      if (pattern.endsWith("*")) {
+        return topic.startsWith(pattern.slice(0, -1));
+      }
+      return topic.startsWith(pattern);
+    };
     const unlistenPromise = listenBusEvent((event) => {
       if (!active) return;
+      const prefixes = subscribedPrefixesRef.current;
+      if (prefixes && prefixes.length > 0) {
+        if (!prefixes.some((p) => matchesPrefix(event.topic, p))) {
+          return;
+        }
+      }
       const win = iframeRef.current?.contentWindow;
       if (win) {
         win.postMessage({ type: "td-bus-event", event }, "*");
