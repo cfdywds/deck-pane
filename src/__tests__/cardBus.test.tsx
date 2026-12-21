@@ -116,9 +116,13 @@ vi.mock("../shared/ipc", () => ({
 
 import { useCardBusHandler } from "../shared/cardBus";
 import { CardPreviewProvider } from "../shared/cardPreview";
-import { CardApiModal } from "../components/CardApiModal";
+import { CardApiModal, isCardApiModalOpen } from "../components/CardApiModal";
 import { CardShell } from "../components/CardShell";
 import { BusCapabilityPanel } from "../components/BusCapabilityPanel";
+import { PluginInstalledList } from "../components/PluginInstalledList";
+import { CardGalleryModal } from "../components/CardGalleryModal";
+import { MechanicalCardPanel } from "../components/MechanicalCardPanel";
+import type { LoadedPlugin } from "../shared/ipc";
 
 function TestBusCard() {
   useCardBusHandler({
@@ -186,7 +190,10 @@ describe("卡片消息总线公共规范前端能力", () => {
   });
 
   it("CardApiModal 展示契约详情并支持一键试调", async () => {
-    render(<CardApiModal card={sampleCard} onClose={() => undefined} />);
+    const onClose = vi.fn();
+    expect(isCardApiModalOpen()).toBe(false);
+    const { unmount } = render(<CardApiModal card={sampleCard} onClose={onClose} />);
+    expect(isCardApiModalOpen()).toBe(true);
     await screen.findByText("新建待办");
     expect(screen.getByText("todo.create")).toBeInTheDocument();
 
@@ -201,6 +208,11 @@ describe("卡片消息总线公共规范前端能力", () => {
       );
     });
     await screen.findByTestId("card-api-output-todo.create");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(isCardApiModalOpen()).toBe(false);
   });
 
   it("BusCapabilityPanel 展示能力目录并标注安全禁用项", async () => {
@@ -240,5 +252,129 @@ describe("卡片消息总线公共规范前端能力", () => {
       "API 接口说明",
     );
     expect(mocks.busDescribeCard).toHaveBeenCalledWith("todo-list");
+  });
+
+  it("BusBadge 在已安装插件、卡片画廊（含已隐藏）与机械轮转面板按能力精确显示", async () => {
+    const busPlugin: LoadedPlugin = {
+      source: "builtin",
+      pluginDir: "p1",
+      themes: [],
+      manifest: {
+        apiVersion: "1.0",
+        id: "builtin.todo",
+        name: "待办扩展",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "todo-list",
+              title: "待办清单",
+              entry: "native://todo",
+              defaultSize: { width: 300, height: 280 },
+              busContract: {
+                summary: "管理待办",
+                apis: [
+                  {
+                    id: "todo.create",
+                    kind: "command",
+                    title: "新建",
+                    description: "新建待办",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    const plainPlugin: LoadedPlugin = {
+      source: "user",
+      pluginDir: "p2",
+      themes: [],
+      manifest: {
+        apiVersion: "1.0",
+        id: "custom.plain",
+        name: "纯展示插件",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "plain-card",
+              title: "静态贴纸",
+              entry: "index.html",
+              defaultSize: { width: 200, height: 120 },
+            },
+          ],
+        },
+      },
+    };
+
+    const { unmount: unmountInstalled } = render(
+      <PluginInstalledList
+        plugins={[busPlugin, plainPlugin]}
+        enabledPlugins={["builtin.todo", "custom.plain"]}
+        onToggle={() => undefined}
+        onUninstall={() => undefined}
+      />,
+    );
+    expect(screen.getAllByTestId("bus-badge")).toHaveLength(1);
+    unmountInstalled();
+
+    const vaultCard: CardInstance = {
+      ...sampleCard,
+      id: "card-vault",
+      kind: "vault",
+      pluginTypeId: undefined,
+      title: "密钥保险箱",
+      hidden: true,
+    };
+    const hiddenTodo: CardInstance = {
+      ...sampleCard,
+      id: "card-hidden-todo",
+      title: "隐藏待办",
+      hidden: true,
+    };
+    const { unmount: unmountGallery } = render(
+      <CardGalleryModal
+        open
+        plugins={[busPlugin, plainPlugin]}
+        enabledPluginIds={["builtin.todo", "custom.plain"]}
+        hiddenCards={[hiddenTodo, vaultCard]}
+        onCreateCard={() => true}
+        onClose={() => undefined}
+      />,
+    );
+    await waitFor(() => {
+      // 扩展卡片待办 + 已隐藏待办共 2 个（静态贴纸与保险箱均不显示）
+      expect(screen.getAllByTestId("bus-badge")).toHaveLength(2);
+    });
+    unmountGallery();
+
+    render(
+      <MechanicalCardPanel
+        kind="add-left"
+        trayCards={[]}
+        queueCards={[sampleCard, { ...vaultCard, hidden: false }]}
+        hiddenCards={[hiddenTodo, vaultCard]}
+        replacementSlot={2}
+        onReplacementSlotChange={() => undefined}
+        onAddToLeft={() => undefined}
+        onAddToRight={() => undefined}
+        onRemoveToRight={() => undefined}
+        onRemoveToLeft={() => undefined}
+        onRestoreHiddenToLeft={() => undefined}
+        onRestoreHiddenToRight={() => undefined}
+        onHideCard={() => undefined}
+        onDeleteCard={() => undefined}
+        onRequestNewCard={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    await waitFor(() => {
+      // 候选中待办 + 已隐藏中待办共 2 个（保险箱均不显示）
+      expect(screen.getAllByTestId("bus-badge")).toHaveLength(2);
+    });
   });
 });

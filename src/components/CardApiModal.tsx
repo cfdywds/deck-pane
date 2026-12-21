@@ -89,6 +89,13 @@ function buildCurlExample(
   })}'`;
 }
 
+let openCardApiModalCount = 0;
+
+/** 当前是否有卡片总线 API 说明弹窗处于打开状态（供机械轮转舞台等防误收起复用） */
+export function isCardApiModalOpen(): boolean {
+  return openCardApiModalCount > 0;
+}
+
 export function CardApiModal({ card, onClose }: Props) {
   const typeId = resolveCardBusTypeId(card);
   const [detail, setDetail] = useState<CardCapabilityDetail | null>(null);
@@ -98,6 +105,22 @@ export function CardApiModal({ card, onClose }: Props) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [testingApi, setTestingApi] = useState<string | null>(null);
   const [testOutput, setTestOutput] = useState<Record<string, string>>({});
+
+  // 挂载期间登记打开计数，避免宿主预览态/浮层因 Portal 移出 DOM 子树而在 pointerleave 时误卸载本弹窗
+  useEffect(() => {
+    openCardApiModalCount += 1;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      openCardApiModalCount = Math.max(0, openCardApiModalCount - 1);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [onClose]);
 
   useEffect(() => {
     let active = true;

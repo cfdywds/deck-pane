@@ -14,6 +14,7 @@ import cardstackTray from "../assets/mechanical-reel/cardstack-tray.png";
 import cardstackMechanism from "../assets/mechanical-reel/cardstack-mechanism.png";
 import "./MechanicalReelStage.css";
 import { CardStackRealCard } from "./CardStackRealCard";
+import { isCardApiModalOpen } from "./CardApiModal";
 import { MechanicalCardPanel } from "./MechanicalCardPanel";
 import type { MechanicalPanelKind } from "./MechanicalCardPanel";
 
@@ -693,8 +694,11 @@ export function MechanicalReelStage({
   }, []);
 
   const clearHoverPreview = useCallback((force = false) => {
-    // 放大预览内打开二级弹窗或右键菜单时保持预览，直到用户关闭它们
-    if (!force && (previewModalOpenRef.current || isDeckContextMenuOpen())) {
+    // 放大预览内打开二级弹窗（含 Portal 出去的 API 面板）或右键菜单时保持预览，直到用户关闭它们
+    if (
+      !force &&
+      (previewModalOpenRef.current || isDeckContextMenuOpen() || isCardApiModalOpen())
+    ) {
       return;
     }
     cancelClosePreview();
@@ -912,8 +916,8 @@ export function MechanicalReelStage({
         cancelClosePreview();
         return;
       }
-      // 放大卡内右键菜单（fixed 遮罩接管指针）打开期间保持预览，不把遮罩当成指针离开
-      if (isDeckContextMenuOpen()) {
+      // 放大卡内右键菜单（fixed 遮罩接管指针）或 API 面板打开期间保持预览，不把遮罩当成指针离开
+      if (isDeckContextMenuOpen() || isCardApiModalOpen()) {
         cancelClosePreview();
         return;
       }
@@ -986,7 +990,7 @@ export function MechanicalReelStage({
       // 指针直接移出窗口（无 relatedTarget）时兜底清除；
       // 但窗口因空白区穿透切换会产生 relatedTarget=null 的合成 mouseout，指针仍在走廊内时不能误清预览
       if (cardPanelRef.current || searchOpenRef.current) return;
-      if (previewModalOpenRef.current || isDeckContextMenuOpen()) return;
+      if (previewModalOpenRef.current || isDeckContextMenuOpen() || isCardApiModalOpen()) return;
       if (!event.relatedTarget && !isPointInPreviewCorridor(event.clientX, event.clientY)) {
         clearHoverPreview();
       }
@@ -997,14 +1001,14 @@ export function MechanicalReelStage({
         return;
       }
       if (searchOpenRef.current) return;
-      if (previewModalOpenRef.current || isDeckContextMenuOpen()) return;
+      if (previewModalOpenRef.current || isDeckContextMenuOpen() || isCardApiModalOpen()) return;
       if (event.key === "Escape") {
         clearHoverPreview();
       }
     };
     const onWindowBlur = () => {
       if (cardPanelRef.current || searchOpenRef.current) return;
-      if (previewModalOpenRef.current || isDeckContextMenuOpen()) return;
+      if (previewModalOpenRef.current || isDeckContextMenuOpen() || isCardApiModalOpen()) return;
       // 点击放大卡内的插件 iframe 时焦点会从父文档切换到 iframe，WebView 会派发 window blur；
       // 此时指针仍停在放大卡/走廊内，不能把 preview 当成“窗口失焦”清掉。
       const pointer = lastPointerRef.current;
@@ -2293,6 +2297,13 @@ export function MechanicalReelStage({
             }}
             onPointerLeave={(event) => {
               event.stopPropagation();
+              if (
+                previewModalOpenRef.current ||
+                isDeckContextMenuOpen() ||
+                isCardApiModalOpen()
+              ) {
+                return;
+              }
               scheduleClosePreview(160);
             }}
             onWheel={(event) => {
