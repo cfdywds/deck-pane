@@ -61,6 +61,11 @@ pub async fn execute_backend_api(
         "reminder-board" => handle_reminder_board(app, state, action, params, source),
         "mail" => handle_mail(app, state, action, params, source).await,
         "desktop-organizer" => handle_desktop_organizer(app, state, action, params, source).await,
+        "clipboard-history" => handle_clipboard_history(app, state, action, params, source),
+        "quick-commands" => {
+            handle_quick_commands(app, state, action, target_card_id, params, source).await
+        }
+        "system-monitor" => handle_system_monitor(state, action).await,
         _ => Err(not_found_err(format!("未实现的后端卡片处理器: {type_id}"))),
     }
 }
@@ -1409,5 +1414,351 @@ async fn handle_desktop_organizer(
         _ => Err(not_found_err(format!(
             "未知 desktop-organizer 动作: {action}"
         ))),
+    }
+}
+
+// =========================================================================
+// 8. 市场官方原生卡：clipboard-history（复用 ClipboardDb）
+// =========================================================================
+
+fn handle_clipboard_history(
+    app: &AppHandle,
+    state: &AppState,
+    action: &str,
+    params: &Value,
+    _source: &BusSource,
+) -> HandlerResult {
+    match action {
+        "clipboard.list" => {
+            let kind_filter = params.get("kind").and_then(|v| v.as_str()).unwrap_or("all");
+            let keyword = params.get("keyword").and_then(|v| v.as_str()).unwrap_or("");
+            let pinned_only = params
+                .get("pinnedOnly")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(50)
+                .clamp(1, 200) as usize;
+            let db = state
+                .clipboard
+                .lock()
+                .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
+            let mut rows = db.query(kind_filter, keyword).map_err(handler_err)?;
+            if pinned_only {
+                rows.retain(|r| r.pinned);
+            }
+            rows.truncate(limit);
+            serde_json::to_value(rows).map_err(|e| handler_err(e.to_string()))
+        }
+        "clipboard.get" => {
+            let id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid_err("缺少 id"))?;
+            let db = state
+                .clipboard
+                .lock()
+                .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
+            let row = db
+                .get_entry(id)
+                .map_err(handler_err)?
+                .ok_or_else(|| not_found_err(format!("未找到剪贴板记录: {id}")))?;
+            serde_json::to_value(row).map_err(|e| handler_err(e.to_string()))
+        }
+        "clipboard.copy" => {
+            let id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid_err("缺少 id"))?;
+            let content = {
+                let db = state
+                    .clipboard
+                    .lock()
+                    .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
+                let row = db
+                    .get_entry(id)
+                    .map_err(handler_err)?
+                    .ok_or_else(|| not_found_err(format!("未找到剪贴板记录: {id}")))?;
+                row.content
+            };
+            shell_ops::write_clipboard_text(&content).map_err(handler_err)?;
+            emit_internal_event(
+                app,
+                "clipboard.copied",
+                "clipboard-history",
+                json!({ "id": id }),
+            );
+            Ok(json!({ "copied": true, "id": id }))
+        }
+        "clipboard.pin" => {
+            let id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid_err("缺少 id"))?;
+            let pinned = {
+                let db = state
+                    .clipboard
+                    .lock()
+                    .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
+                db.toggle_pin(id).map_err(handler_err)?
+            };
+            let _ = app.emit("state:clipboard-updated", ());
+            Ok(json!({ "id": id, "pinned": pinned }))
+        }
+        "clipboard.delete" => {
+            let id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid_err("缺少 id"))?;
+            let deleted = {
+                let db = state
+                    .clipboard
+                    .lock()
+                    .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
+                db.delete_entry(id).map_err(handler_err)?
+            };
+            if deleted {
+                let _ = app.emit("state:clipboard-updated", ());
+            }
+            Ok(json!({ "deleted": deleted }))
+        }
+        "clipboard.clear" => {
+            let removed = {
+                let db = state
+                    .clipboard
+                    .lock()
+                    .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
+                db.clear_unpinned().map_err(handler_err)?
+            };
+            let _ = app.emit("state:clipboard-updated", ());
+            Ok(json!({ "removed": removed }))
+        }
+        _ => Err(not_found_err(format!(
+            "未知 clipboard-history 动作: {action}"
+        ))),
+    }
+}
+
+// =========================================================================
+// 9. 市场官方原生卡：quick-commands（复用 cards.json 与 shell_ops::run_quick_command）
+// =========================================================================
+
+fn ensure_commands_array(card: &mut Value) -> &mut Vec<Value> {
+    if !card
+        .get("pluginConfig")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        card["pluginConfig"] = json!({});
+    }
+    let cfg = card["pluginConfig"].as_object_mut().unwrap();
+    if !cfg.get("commands").map(|v| v.is_array()).unwrap_or(false) {
+        cfg.insert("commands".to_string(), json!([]));
+    }
+    cfg.get_mut("commands").unwrap().as_array_mut().unwrap()
+}
+
+async fn handle_quick_commands(
+    app: &AppHandle,
+    state: &AppState,
+    action: &str,
+    target_card_id: Option<&str>,
+    params: &Value,
+    _source: &BusSource,
+) -> HandlerResult {
+    match action {
+        "commands.list" => {
+            let cards_val = load_cards_from_paths(&state.paths).map_err(handler_err)?;
+            let cards = cards_val
+                .as_array()
+                .ok_or_else(|| handler_err("cards.json 格式错误"))?;
+            let idx = resolve_card_index(cards, "quick-commands", target_card_id)?;
+            let card = &cards[idx];
+            let commands = card
+                .get("pluginConfig")
+                .and_then(|c| c.get("commands"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Ok(json!({
+                "cardId": card.get("id").cloned().unwrap_or(Value::Null),
+                "commands": commands,
+            }))
+        }
+        "commands.add" => {
+            let name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid_err("缺少 name"))?;
+            let command = params
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid_err("缺少 command"))?;
+            let cmd_id = format!("cmd-{}", next_hex_id());
+            let mut entry = json!({
+                "id": cmd_id,
+                "name": name,
+                "command": command,
+            });
+            if let Some(wd) = params.get("workingDir").and_then(|v| v.as_str()) {
+                entry["workingDir"] = json!(wd);
+            }
+            if let Some(sh) = params.get("shell").and_then(|v| v.as_str()) {
+                entry["shell"] = json!(sh);
+            }
+            let (card_id, rev) = {
+                let _guard = state
+                    .cards_write_lock
+                    .lock()
+                    .map_err(|_| handler_err("卡片存储锁已损坏"))?;
+                let mut cards_val = load_cards_from_paths(&state.paths).map_err(handler_err)?;
+                let cards = cards_val
+                    .as_array_mut()
+                    .ok_or_else(|| handler_err("cards.json 格式错误"))?;
+                let idx = resolve_card_index(cards, "quick-commands", target_card_id)?;
+                let card = &mut cards[idx];
+                ensure_commands_array(card).push(entry.clone());
+                let card_id = card
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let updated_card = card.clone();
+                let rev = persist_and_emit_patched_card(app, state, &cards_val, &updated_card)?;
+                (card_id, rev)
+            };
+            Ok(json!({ "cardId": card_id, "command": entry, "rev": rev }))
+        }
+        "commands.remove" => {
+            let cmd_id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid_err("缺少 id"))?;
+            let removed = {
+                let _guard = state
+                    .cards_write_lock
+                    .lock()
+                    .map_err(|_| handler_err("卡片存储锁已损坏"))?;
+                let mut cards_val = load_cards_from_paths(&state.paths).map_err(handler_err)?;
+                let cards = cards_val
+                    .as_array_mut()
+                    .ok_or_else(|| handler_err("cards.json 格式错误"))?;
+                let idx = resolve_card_index(cards, "quick-commands", target_card_id)?;
+                let card = &mut cards[idx];
+                let list = ensure_commands_array(card);
+                let before = list.len();
+                list.retain(|it| it.get("id").and_then(|v| v.as_str()) != Some(cmd_id));
+                let changed = list.len() != before;
+                if changed {
+                    let updated_card = card.clone();
+                    persist_and_emit_patched_card(app, state, &cards_val, &updated_card)?;
+                }
+                changed
+            };
+            Ok(json!({ "removed": removed }))
+        }
+        "commands.run" => {
+            let cmd_id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid_err("缺少 id"))?;
+            let silent = params
+                .get("silent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let (command, working_dir, shell) = {
+                let cards_val = load_cards_from_paths(&state.paths).map_err(handler_err)?;
+                let cards = cards_val
+                    .as_array()
+                    .ok_or_else(|| handler_err("cards.json 格式错误"))?;
+                let idx = resolve_card_index(cards, "quick-commands", target_card_id)?;
+                let card = &cards[idx];
+                let default_wd = card
+                    .get("pluginConfig")
+                    .and_then(|c| c.get("defaultWorkDir"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let default_shell = card
+                    .get("pluginConfig")
+                    .and_then(|c| c.get("shell"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let found = card
+                    .get("pluginConfig")
+                    .and_then(|c| c.get("commands"))
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|it| it.get("id").and_then(|v| v.as_str()) == Some(cmd_id))
+                            .cloned()
+                    })
+                    .ok_or_else(|| not_found_err(format!("未找到快捷命令: {cmd_id}")))?;
+                let cmd = found
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| handler_err("该快捷命令缺少 command 字段"))?
+                    .to_string();
+                let wd = found
+                    .get("workingDir")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or(default_wd);
+                let sh = found
+                    .get("shell")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or(default_shell);
+                (cmd, wd, sh)
+            };
+            let result = tokio::task::spawn_blocking(move || {
+                shell_ops::run_quick_command(
+                    &command,
+                    working_dir.as_deref(),
+                    silent,
+                    shell.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| handler_err(format!("快捷命令执行线程异常: {e}")))?
+            .map_err(handler_err)?;
+            emit_internal_event(
+                app,
+                "commands.executed",
+                "quick-commands",
+                json!({ "id": cmd_id, "exitCode": result.exit_code, "silent": silent }),
+            );
+            serde_json::to_value(result).map_err(|e| handler_err(e.to_string()))
+        }
+        _ => Err(not_found_err(format!("未知 quick-commands 动作: {action}"))),
+    }
+}
+
+// =========================================================================
+// 10. 市场官方原生卡：system-monitor（复用 state.sys_monitor）
+// =========================================================================
+
+async fn handle_system_monitor(state: &AppState, action: &str) -> HandlerResult {
+    match action {
+        "monitor.get_stats" => {
+            let sample = {
+                let mut sys = state
+                    .sys_monitor
+                    .lock()
+                    .map_err(|_| handler_err("系统监控锁已损坏"))?;
+                sys.sample()
+            };
+            Ok(json!({
+                "cpuPercent": sample.cpu_percent,
+                "usedMemoryMb": sample.used_memory_mb,
+                "totalMemoryMb": sample.total_memory_mb,
+                "memoryPercent": sample.memory_percent,
+            }))
+        }
+        _ => Err(not_found_err(format!("未知 system-monitor 动作: {action}"))),
     }
 }

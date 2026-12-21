@@ -197,6 +197,42 @@ impl ClipboardDb {
             .map_err(|e| e.to_string())?;
         Ok(pinned_val != 0)
     }
+
+    /// 按 ID 读取单条剪贴板记录
+    pub fn get_entry(&self, id: &str) -> Result<Option<ClipboardEntry>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, kind, content, image_path, pinned FROM clipboard_history WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(ClipboardEntry {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        content: r.get(2)?,
+                        image_path: r.get(3)?,
+                        pinned: r.get::<_, i32>(4)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// 按 ID 删除单条剪贴板记录
+    pub fn delete_entry(&self, id: &str) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM clipboard_history WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(changed > 0)
+    }
+
+    /// 清空全部未置顶记录并返回删除条数
+    pub fn clear_unpinned(&self) -> Result<usize, String> {
+        self.conn
+            .execute("DELETE FROM clipboard_history WHERE pinned = 0", [])
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

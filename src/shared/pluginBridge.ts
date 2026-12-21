@@ -36,6 +36,7 @@ export interface BridgeHandlers {
   busQuery?: (params: Record<string, unknown>) => Promise<unknown>;
   busPublish?: (params: Record<string, unknown>) => Promise<unknown>;
   busSubscribe?: (params: Record<string, unknown>) => Promise<unknown>;
+  busReply?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
 /** 卡片实例本地配置与安全命中/拖拽能力（无需在 manifest 中额外声明系统权限） */
@@ -44,6 +45,7 @@ const CARD_SCOPED_METHODS = new Set([
   "storage.set",
   "hitRegion.setShapes",
   "card.requestDrag",
+  "bus.reply",
 ]);
 
 /** 插件卡片容器当前像素尺寸 */
@@ -294,6 +296,9 @@ export class PluginBridgeHost {
     }
     if (method === "bus.subscribe" && this.handlers.busSubscribe) {
       return this.handlers.busSubscribe(params);
+    }
+    if (method === "bus.reply" && this.handlers.busReply) {
+      return this.handlers.busReply(params);
     }
     return UNIMPLEMENTED_METHOD;
   }
