@@ -1472,18 +1472,32 @@ fn handle_clipboard_history(
                 .get("id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| invalid_err("缺少 id"))?;
-            let content = {
+            let row = {
                 let db = state
                     .clipboard
                     .lock()
                     .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
-                let row = db
-                    .get_entry(id)
+                db.get_entry(id)
                     .map_err(handler_err)?
-                    .ok_or_else(|| not_found_err(format!("未找到剪贴板记录: {id}")))?;
-                row.content
+                    .ok_or_else(|| not_found_err(format!("未找到剪贴板记录: {id}")))?
             };
-            shell_ops::write_clipboard_text(&content).map_err(handler_err)?;
+            if row.kind == "image" {
+                let image_path = row
+                    .image_path
+                    .as_deref()
+                    .ok_or_else(|| handler_err("图片剪贴板记录缺少图片路径"))?;
+                let file = crate::win32::clipboard_image::resolve_clipboard_image_file(
+                    &state.paths.clipboard_images_dir,
+                    image_path,
+                )
+                .map_err(handler_err)?;
+                let bytes = std::fs::read(&file)
+                    .map_err(|_| handler_err("图片缓存文件不存在或已被清理"))?;
+                crate::win32::clipboard_image::write_clipboard_image_png(&bytes)
+                    .map_err(handler_err)?;
+            } else {
+                shell_ops::write_clipboard_text(&row.content).map_err(handler_err)?;
+            }
             emit_internal_event(
                 app,
                 "clipboard.copied",
@@ -1517,7 +1531,12 @@ fn handle_clipboard_history(
                     .clipboard
                     .lock()
                     .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
-                db.delete_entry(id).map_err(handler_err)?
+                let (deleted, orphan_images) = db.delete_entry(id).map_err(handler_err)?;
+                crate::win32::clipboard_image::remove_clipboard_image_files(
+                    &state.paths.clipboard_images_dir,
+                    &orphan_images,
+                );
+                deleted
             };
             if deleted {
                 let _ = app.emit("state:clipboard-updated", ());
@@ -1530,7 +1549,13 @@ fn handle_clipboard_history(
                     .clipboard
                     .lock()
                     .map_err(|_| handler_err("剪贴板数据库锁已损坏"))?;
-                db.clear_unpinned().map_err(handler_err)?
+                let (removed, orphan_images) =
+                    db.clear_entries(true, "all").map_err(handler_err)?;
+                crate::win32::clipboard_image::remove_clipboard_image_files(
+                    &state.paths.clipboard_images_dir,
+                    &orphan_images,
+                );
+                removed
             };
             let _ = app.emit("state:clipboard-updated", ());
             Ok(json!({ "removed": removed }))

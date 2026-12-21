@@ -897,6 +897,19 @@ input[type="range"] {
   background: rgb(var(--tile-rgb, 59 130 246) / 0.34);
 }
 
+.td-metro-entry[data-launching="true"] {
+  border-color: rgb(var(--tile-rgb, 59 130 246) / 0.56);
+  background:
+    linear-gradient(
+      90deg,
+      rgb(var(--tile-rgb, 59 130 246) / 0.2) 0%,
+      rgb(var(--tile-rgb, 59 130 246) / 0.06) 62%,
+      transparent 100%
+    ),
+    var(--td-item-bg);
+  cursor: progress;
+}
+
 .td-metro-entry-icon {
   position: relative;
   overflow: hidden;
@@ -1172,6 +1185,7 @@ input[type="range"] {
 
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-card-item:hover,
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry:hover,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry[data-selected="true"],
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile:hover,
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile[data-selected="true"],
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-surface-row:hover {

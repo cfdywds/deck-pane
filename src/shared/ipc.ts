@@ -200,6 +200,39 @@ export interface ClipboardEntry {
   pinned: boolean;
 }
 
+const CLIPBOARD_IMAGE_KEY_RE = /^[0-9a-f]{16,64}\.png$/;
+const SAFE_CLIPBOARD_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i;
+
+/**
+ * 解析剪贴板历史图片的可渲染 URL
+ *
+ * 托管图片文件名 `<hash>.png` 通过只读 `tdclip://` 自定义协议按需加载，避免把大体积 base64 塞进 IPC；
+ * 仅额外放行本地 `tdclip://` 与常见位图 base64 Data URL，拒绝远程 `http(s)://` 外联与 SVG Data URL。
+ */
+export function resolveClipboardImageSrc(
+  imagePath?: string | null,
+): string | undefined {
+  const trimmed = imagePath?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (
+    trimmed.startsWith("tdclip://") ||
+    SAFE_CLIPBOARD_DATA_IMAGE_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (CLIPBOARD_IMAGE_KEY_RE.test(trimmed)) {
+    try {
+      return convertFileSrc(trimmed, "tdclip");
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /** 系统实时资源统计 */
 export interface SystemStats {
   cpuPercent: number;
@@ -984,7 +1017,35 @@ export function insertClipboardEntry(params: {
   );
 }
 
-/** 按需同步一次系统剪贴板文本至历史库 */
+/** 删除单条剪贴板历史记录（同步清理不再被引用的本地图片文件） */
+export function deleteClipboardEntry(id: string): Promise<boolean> {
+  return safeInvoke("delete_clipboard_entry", { id }, () => false);
+}
+
+/** 批量删除多条剪贴板历史记录（同步清理不再被引用的本地图片文件） */
+export function deleteClipboardEntries(ids: string[]): Promise<number> {
+  if (!ids.length) {
+    return Promise.resolve(0);
+  }
+  return safeInvoke("delete_clipboard_entries", { ids }, () => 0);
+}
+
+/** 清空剪贴板历史记录（默认保留星标置顶条目，可按分类筛选） */
+export function clearClipboardHistory(params?: {
+  keepPinned?: boolean;
+  kindFilter?: string;
+}): Promise<number> {
+  return safeInvoke(
+    "clear_clipboard_history",
+    {
+      keepPinned: params?.keepPinned ?? true,
+      kindFilter: params?.kindFilter ?? "all",
+    },
+    () => 0,
+  );
+}
+
+/** 按需同步一次系统剪贴板（支持文本、链接与图片）至历史库 */
 export function syncSystemClipboard(): Promise<boolean> {
   return safeInvoke("sync_system_clipboard", undefined, () => false);
 }
@@ -992,6 +1053,11 @@ export function syncSystemClipboard(): Promise<boolean> {
 /** 将普通文本写回系统剪贴板 */
 export function writeSystemClipboard(text: string): Promise<void> {
   return safeInvoke("write_system_clipboard", { text }, () => undefined);
+}
+
+/** 将托管的剪贴板历史图片写回系统剪贴板（同时写入 CF_DIB 与 PNG 格式） */
+export function writeSystemClipboardImage(imagePath: string): Promise<void> {
+  return safeInvoke("write_system_clipboard_image", { imagePath }, () => undefined);
 }
 
 /** 按需采样系统 CPU 与内存实时状态 */

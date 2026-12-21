@@ -39,7 +39,7 @@ pub struct UrlMetadata {
 
 /// 将字符串转换为以 NUL 结尾的 UTF-16 宽字符序列
 #[cfg(windows)]
-pub(super) fn to_wide_null(text: &str) -> Vec<u16> {
+pub(crate) fn to_wide_null(text: &str) -> Vec<u16> {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
     wide
@@ -62,4 +62,8 @@ pub use icon_cache::*;
 pub use launch::*;
 pub use new_item::*;
 pub use system::*;
+#[cfg(windows)]
+pub(crate) use system::{
+    alloc_hglobal_bytes, is_clipboard_history_disabled_while_open, ClipboardSession,
+};
 pub use url_and_picker::*;

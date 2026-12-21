@@ -41,7 +41,11 @@ export interface CustomContextMenuAction {
     | "archive"
     | "refresh"
     | "folder-open"
-    | "sort";
+    | "sort"
+    | "eye"
+    | "star"
+    | "trash"
+    | "check-square";
   danger?: boolean;
   primary?: boolean;
   onSelect: () => void | Promise<void>;
@@ -74,7 +78,9 @@ export type DeckContextMenuRequest =
       title: string;
       subtitle?: string;
       badge?: string;
-      iconKind?: "url" | "vault" | "note" | "folder";
+      iconKind?: "url" | "vault" | "note" | "folder" | "image" | "clipboard";
+      /** 自定义菜单头部可选预览缩略图地址（如剪贴板图片） */
+      previewImageSrc?: string;
       x: number;
       y: number;
       actions: CustomContextMenuAction[];

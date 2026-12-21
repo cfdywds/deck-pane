@@ -2,7 +2,7 @@ use super::*;
 
 /// 分配可移动全局内存并写入字节内容（供 SetClipboardData 接管所有权）
 #[cfg(windows)]
-pub(super) unsafe fn alloc_hglobal_bytes(
+pub(crate) unsafe fn alloc_hglobal_bytes(
     bytes: &[u8],
 ) -> Result<windows::Win32::Foundation::HANDLE, String> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
@@ -39,14 +39,14 @@ pub(crate) fn lock_process_clipboard() -> std::sync::MutexGuard<'static, ()> {
 
 /// 持有进程级剪贴板互斥锁并自动调用 CloseClipboard 的 RAII 会话守卫
 #[cfg(windows)]
-pub(super) struct ClipboardSession {
+pub(crate) struct ClipboardSession {
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 #[cfg(windows)]
 impl ClipboardSession {
     /// 先获取进程级锁再带重试打开系统剪贴板，离开作用域时先 CloseClipboard 再释放进程锁
-    unsafe fn open_with_retry() -> Result<Self, String> {
+    pub(crate) unsafe fn open_with_retry() -> Result<Self, String> {
         let lock = lock_process_clipboard();
         open_clipboard_with_retry()?;
         Ok(Self { _lock: lock })
@@ -597,7 +597,7 @@ pub fn run_quick_command(
 
 /// 在已打开剪贴板的前提下，检测 CanIncludeInClipboardHistory 是否显式设为 0
 #[cfg(windows)]
-pub(super) unsafe fn is_clipboard_history_disabled_while_open(history_fmt: u32) -> bool {
+pub(crate) unsafe fn is_clipboard_history_disabled_while_open(history_fmt: u32) -> bool {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -667,7 +667,9 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
-        use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+        use windows::Win32::System::DataExchange::{
+            EmptyClipboard, GetClipboardSequenceNumber, SetClipboardData,
+        };
 
         let wide = to_wide_null(text);
         let text_bytes =
@@ -681,6 +683,10 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
                 let _ = GlobalFree(HGLOBAL(text_handle.0));
                 return Err(format!("写入 CF_UNICODETEXT 失败: {err}"));
             }
+            // 在关闭剪贴板派发 WM_CLIPBOARDUPDATE 之前登记本次回写序列号，避免监听器重复入库
+            crate::win32::clipboard_watcher::record_self_clipboard_write(
+                GetClipboardSequenceNumber(),
+            );
             Ok(())
         }
     }

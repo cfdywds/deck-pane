@@ -21,6 +21,8 @@ use crate::storage::notes::NotesStore;
 use crate::storage::paths::bootstrap_file_path;
 use crate::storage::paths::read_bootstrap_custom_dir;
 use crate::storage::paths::DataPaths;
+use crate::win32::clipboard_watcher::start_clipboard_watcher;
+use crate::win32::clipboard_watcher::ClipboardWatcherHandle;
 use crate::win32::desktop_layer::apply_click_through;
 use crate::win32::desktop_layer::configure_desktop_window;
 use crate::win32::desktop_layer::request_ensure_desktop_layer;
@@ -71,6 +73,7 @@ pub struct RuntimeHandles {
     pub hit_test_hook: Option<HitTestHookHandle>,
     pub foreground_watcher: Option<ForegroundWatcherHandle>,
     pub desktop_watcher: Option<DesktopWatcherHandle>,
+    pub clipboard_watcher: Option<ClipboardWatcherHandle>,
     pub hotkey_listener: Option<HotkeyListenerHandle>,
     pub hotkey_failures: Vec<String>,
     pub edge_handle: Option<EdgeHandleWindow>,
@@ -93,6 +96,9 @@ impl RuntimeHandles {
         }
         if let Some(mut desktop_watcher) = self.desktop_watcher.take() {
             desktop_watcher.stop();
+        }
+        if let Some(mut clipboard_watcher) = self.clipboard_watcher.take() {
+            clipboard_watcher.stop();
         }
         if let Some(mut hotkeys) = self.hotkey_listener.take() {
             hotkeys.stop();
@@ -605,6 +611,10 @@ pub fn run() {
         .register_uri_scheme_protocol("tdicon", |ctx, request| {
             commands::respond_icon_protocol(ctx.app_handle(), &request)
         })
+        // 剪贴板图片只读协议：只放行 clipboard-images 内的 `<hash>.png`
+        .register_uri_scheme_protocol("tdclip", |ctx, request| {
+            commands::respond_clipboard_image_protocol(ctx.app_handle(), &request)
+        })
         .setup(|app| {
             let (paths, bootstrap_file) = resolve_runtime_paths()?;
             let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
@@ -824,6 +834,52 @@ pub fn run() {
                     Err(err) => eprintln!("[desktop-watcher] 启动桌面目录监听失败: {err}"),
                 }
             }
+            // 启动 Windows 原生零轮询剪贴板监听（AddClipboardFormatListener + 防抖 + 防重入补扫）
+            {
+                let clip_app = app.handle().clone();
+                let in_flight = Arc::new(AtomicBool::new(false));
+                let pending = Arc::new(AtomicBool::new(false));
+                match start_clipboard_watcher(move || {
+                    pending.store(true, Ordering::SeqCst);
+                    if in_flight
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let app_clone = clip_app.clone();
+                    let in_flight_clone = Arc::clone(&in_flight);
+                    let pending_clone = Arc::clone(&pending);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        loop {
+                            pending_clone.store(false, Ordering::SeqCst);
+                            if let Err(err) = commands::sync_system_clipboard_blocking(&app_clone) {
+                                eprintln!("[clipboard-watcher] 自动同步剪贴板失败: {err}");
+                            }
+                            if !pending_clone.load(Ordering::SeqCst) {
+                                in_flight_clone.store(false, Ordering::SeqCst);
+                                // 释放锁后再二次检查 pending，消除极窄并发漏检窗口
+                                if pending_clone.load(Ordering::SeqCst)
+                                    && in_flight_clone
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            Ordering::SeqCst,
+                                            Ordering::SeqCst,
+                                        )
+                                        .is_ok()
+                                {
+                                    continue;
+                                }
+                                break;
+                            }
+                        }
+                    });
+                }) {
+                    Ok(clipboard_watcher) => handles.clipboard_watcher = Some(clipboard_watcher),
+                    Err(err) => eprintln!("[clipboard-watcher] 启动系统剪贴板监听失败: {err}"),
+                }
+            }
             match spawn_app_hotkey_listener(app.handle(), settings.hotkeys, settings.drawer_trigger)
             {
                 Ok((hk_handle, failed)) => {
@@ -959,8 +1015,12 @@ pub fn run() {
             commands::query_clipboard_history,
             commands::toggle_clipboard_pin,
             commands::insert_clipboard_entry,
+            commands::delete_clipboard_entry,
+            commands::delete_clipboard_entries,
+            commands::clear_clipboard_history,
             commands::sync_system_clipboard,
             commands::write_system_clipboard,
+            commands::write_system_clipboard_image,
             commands::get_system_stats,
             commands::list_desktop_shortcuts,
             commands::list_desktop_new_templates,
