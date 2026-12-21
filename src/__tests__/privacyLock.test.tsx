@@ -1,6 +1,6 @@
 // 私密卡片锁定态：遮罩渲染、解锁交互与锁定判定
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrivacyLockOverlay } from "../components/PrivacyLockOverlay";
 import { isDomainLocked, usePrivacyLock } from "../shared/usePrivacyLock";
@@ -107,6 +107,42 @@ describe("PrivacyLockOverlay", () => {
       <PrivacyLockOverlay title="邮箱" error="主密码错误" onUnlock={vi.fn()} />,
     );
     expect(screen.getByText("主密码错误")).toBeInTheDocument();
+  });
+
+  it("compact 形态渲染胶囊表面与横向解锁按钮", () => {
+    const onUnlock = vi.fn();
+    render(<PrivacyLockOverlay title="邮箱聚合" compact onUnlock={onUnlock} />);
+
+    expect(screen.getByTestId("privacy-lock-overlay")).toHaveAttribute(
+      "data-compact",
+      "true",
+    );
+    const pill = screen.getByTestId("privacy-lock-pill");
+    expect(pill.className).toContain("rounded-full");
+    expect(pill).toHaveTextContent("邮箱聚合已锁定");
+    fireEvent.click(screen.getByTestId("privacy-unlock-button"));
+    expect(onUnlock).toHaveBeenCalledTimes(1);
+  });
+
+  it("compact 形态需要主密码时在胶囊内提供输入与确认", async () => {
+    const onUnlockWithPassword = vi.fn(async () => true);
+    render(
+      <PrivacyLockOverlay
+        title="邮箱聚合"
+        compact
+        needPassword
+        onUnlock={vi.fn()}
+        onUnlockWithPassword={onUnlockWithPassword}
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId("privacy-password-input"), {
+      target: { value: "master-pass" },
+    });
+    fireEvent.click(screen.getByTestId("privacy-password-submit"));
+    await waitFor(() => {
+      expect(onUnlockWithPassword).toHaveBeenCalledWith("master-pass");
+    });
   });
 });
 

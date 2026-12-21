@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CardContent } from "../components/CardContent";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance, PrivacySnapshot } from "../shared/types";
+import {
+  BUILTIN_FALLBACK_THEMES,
+  applyThemeTokens,
+  resolveThemeAppearance,
+} from "../shared/themeEngine";
 
 const ipcMocks = vi.hoisted(() => ({
   privacyStatus: vi.fn(),
@@ -31,6 +36,7 @@ vi.mock("../shared/ipc", async (importOriginal) => {
 function snapshot(options: {
   vaultLocked?: boolean;
   secretLocked?: boolean;
+  mailLocked?: boolean;
 }): PrivacySnapshot {
   const state = (locked: boolean) => ({
     enabled: true,
@@ -40,7 +46,7 @@ function snapshot(options: {
   });
   return {
     "core:vault": state(options.vaultLocked ?? false),
-    "plugin:mail": state(false),
+    "plugin:mail": state(options.mailLocked ?? false),
     "plugin:demo-secret": state(options.secretLocked ?? true),
   };
 }
@@ -182,5 +188,86 @@ describe("CardContent 统一私密门控", () => {
       });
     });
     expect(await screen.findByTitle("插件卡片-绝密笔记")).toBeInTheDocument();
+  });
+
+  it("雪镜主题 compact+shaped 邮箱卡锁定时渲染自绘胶囊锁定形态，不溢出卡片", async () => {
+    ipcMocks.privacyStatus.mockResolvedValue(
+      snapshot({ vaultLocked: false, secretLocked: false, mailLocked: true }),
+    );
+    // 保持锁定，避免解锁后挂载 MailCard 产生额外依赖
+    ipcMocks.privacyUnlockWithHello.mockResolvedValue(
+      snapshot({ vaultLocked: false, secretLocked: false, mailLocked: true }),
+    );
+    const minimal = BUILTIN_FALLBACK_THEMES.find(
+      (theme) => theme.id === "minimal-frameless",
+    )!;
+    applyThemeTokens(document, minimal.tokens, minimal.css, {
+      appearance: resolveThemeAppearance(minimal),
+    });
+    const mailPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "builtin.mail",
+        name: "邮箱聚合",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "mail",
+              title: "邮箱聚合",
+              entry: "",
+              rendering: "native",
+              privacy: true,
+              defaultSize: { width: 368, height: 48 },
+              unique: true,
+            },
+          ],
+        },
+      },
+      pluginDir: "/plugins/builtin.mail",
+      themes: [],
+      source: "builtin",
+    };
+    try {
+      render(
+        <CardContent
+          card={buildCard({
+            id: "card-mail",
+            kind: "plugin",
+            pluginTypeId: "mail",
+            title: "邮箱聚合",
+            desktopLayout: { xPct: 0.2, yPct: 0.2, width: 368, height: 48 },
+          })}
+          plugins={[mailPlugin]}
+          enabledPluginIds={["builtin.mail"]}
+          dockEdge="right"
+          themeTokens={{}}
+          layoutLocked={false}
+          onUpdateCard={vi.fn()}
+          onUpdateLayout={vi.fn()}
+          onDeleteCard={vi.fn()}
+        />,
+      );
+
+      const overlay = await screen.findByTestId("privacy-lock-overlay");
+      expect(overlay).toHaveAttribute("data-compact", "true");
+      expect(overlay.className).not.toContain("min-h-[96px]");
+      const pill = screen.getByTestId("privacy-lock-pill");
+      expect(pill.className).toContain("rounded-full");
+      expect(pill).toHaveTextContent("邮箱聚合已锁定");
+      expect(pill).toHaveTextContent("解锁");
+      // 锁定态仍不挂载邮箱业务内容
+      expect(screen.queryByTestId("mail-compact-pill")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("privacy-unlock-button"));
+      await waitFor(() => {
+        expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("plugin:mail");
+      });
+    } finally {
+      applyThemeTokens(document, BUILTIN_FALLBACK_THEMES[0].tokens, "", {
+        appearance: resolveThemeAppearance(BUILTIN_FALLBACK_THEMES[0]),
+      });
+    }
   });
 });

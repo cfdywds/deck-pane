@@ -102,6 +102,10 @@ function PrivateCardGate({
     variant,
     cardType,
   );
+  // compact + shaped（如雪镜主题的邮箱胶囊）：shaped 外壳本身不绘制卡面，
+  // 锁定态需由锁定胶囊自绘胶囊表面，否则锁文案会浮在壁纸上并溢出 48px 胶囊。
+  const compactLock =
+    presentation.variant === "compact" && presentation.shell === "shaped";
 
   useEffect(() => {
     if (lock.locked) {
@@ -133,6 +137,7 @@ function PrivateCardGate({
         busy={lock.busy}
         error={lock.error}
         needPassword={lock.needPassword}
+        compact={compactLock}
         onUnlock={() => void lock.unlock()}
         onUnlockWithPassword={(password) => lock.unlock(password)}
       />
