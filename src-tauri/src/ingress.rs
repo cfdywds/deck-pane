@@ -600,6 +600,7 @@ fn route_reminder_topic(
 struct ParsedHttpRequest<'a> {
     method: &'a str,
     path: &'a str,
+    query_type_id: Option<&'a str>,
     origin_present: bool,
     auth_bearer: Option<&'a str>,
     body: &'a [u8],
@@ -622,7 +623,20 @@ fn parse_http_request(raw: &[u8]) -> Result<ParsedHttpRequest<'_>, IngressError>
     let full_target = parts
         .next()
         .ok_or_else(|| IngressError::bad_request("缺少请求路径"))?;
-    let path = full_target.split('?').next().unwrap_or(full_target);
+    let (path, query_type_id) = match full_target.split_once('?') {
+        Some((p, q)) => {
+            let tid = q.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                if k == "typeId" && !v.trim().is_empty() {
+                    Some(v.trim())
+                } else {
+                    None
+                }
+            });
+            (p, tid)
+        }
+        None => (full_target, None),
+    };
 
     let mut origin_present = false;
     let mut auth_bearer: Option<&str> = None;
@@ -659,6 +673,7 @@ fn parse_http_request(raw: &[u8]) -> Result<ParsedHttpRequest<'_>, IngressError>
     Ok(ParsedHttpRequest {
         method,
         path,
+        query_type_id,
         origin_present,
         auth_bearer,
         body,
@@ -776,8 +791,120 @@ async fn handle_connection(
         }
     }
 
-    let (status, body) = process_raw_request(&buf, &app, &expected_token, &limiter);
+    let (status, body) = process_raw_request_async(&buf, &app, &expected_token, &limiter).await;
     let _ = write_json_response(&mut stream, status, &body).await;
+}
+
+async fn process_raw_request_async(
+    raw: &[u8],
+    app: &AppHandle,
+    expected_token: &str,
+    limiter: &Mutex<SourceRateLimiter>,
+) -> (u16, serde_json::Value) {
+    let req = match parse_http_request(raw) {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                err.status_code,
+                serde_json::json!({ "ok": false, "error": err.message }),
+            )
+        }
+    };
+
+    if req.origin_present || req.method.eq_ignore_ascii_case("OPTIONS") {
+        return (
+            403,
+            serde_json::json!({ "ok": false, "error": "禁止浏览器跨域请求" }),
+        );
+    }
+
+    if req.method.eq_ignore_ascii_case("GET") && req.path == "/v1/health" {
+        return (
+            200,
+            serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
+        );
+    }
+
+    let provided = req.auth_bearer.unwrap_or("");
+    if !constant_time_str_eq(provided, expected_token) {
+        return (
+            401,
+            serde_json::json!({ "ok": false, "error": "无效的 Bearer Token" }),
+        );
+    }
+
+    if req.method.eq_ignore_ascii_case("GET") && req.path == "/v1/capabilities" {
+        let Some(state) = app.try_state::<AppState>() else {
+            return (
+                500,
+                serde_json::json!({ "ok": false, "error": "应用状态未就绪" }),
+            );
+        };
+        let Some(bus) = app.try_state::<crate::bus::BusRuntime>() else {
+            return (
+                500,
+                serde_json::json!({ "ok": false, "error": "总线运行时未就绪" }),
+            );
+        };
+        if let Some(type_id) = req.query_type_id {
+            return match bus.describe_card(&state, type_id) {
+                Ok(detail) => (
+                    200,
+                    serde_json::to_value(detail)
+                        .unwrap_or_else(|_| serde_json::json!({ "ok": false })),
+                ),
+                Err(msg) => (404, serde_json::json!({ "ok": false, "error": msg })),
+            };
+        }
+        let list = bus.list_capabilities(&state, true);
+        return (200, serde_json::json!({ "ok": true, "capabilities": list }));
+    }
+
+    if req.method.eq_ignore_ascii_case("POST") && req.path == "/v1/call" {
+        let call_req: crate::bus::BusCallRequest = match serde_json::from_slice(req.body) {
+            Ok(r) => r,
+            Err(err) => {
+                return (
+                    400,
+                    serde_json::json!({ "ok": false, "error": format!("JSON 解析失败: {err}") }),
+                )
+            }
+        };
+        let src_id = call_req
+            .source
+            .as_ref()
+            .map(|s| s.id.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "http-external".to_string());
+        let src_name = call_req.source.as_ref().and_then(|s| s.name.clone());
+        {
+            let Ok(mut guard) = limiter.lock() else {
+                return (
+                    500,
+                    serde_json::json!({ "ok": false, "error": "限流器锁已损坏" }),
+                );
+            };
+            if !guard.check_and_record(&src_id, Instant::now()) {
+                return (
+                    429,
+                    serde_json::json!({ "ok": false, "error": "当前来源调用频率过高，已触发限流保护" }),
+                );
+            }
+        }
+        let forced_source = crate::bus::BusSource {
+            kind: "external".to_string(),
+            id: src_id,
+            name: src_name,
+        };
+        let outcome = crate::bus::dispatch_bus_call(app, call_req, Some(forced_source)).await;
+        let status = if outcome.ok { 200 } else { 400 };
+        return (
+            status,
+            serde_json::to_value(outcome).unwrap_or_else(|_| serde_json::json!({ "ok": false })),
+        );
+    }
+
+    process_raw_request(raw, app, expected_token, limiter)
 }
 
 fn process_raw_request(

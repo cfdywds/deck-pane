@@ -1,4 +1,5 @@
 // 存储、插件、邮箱、提醒调度与 Win32 桌面双态引擎模块声明
+pub mod bus;
 pub mod commands;
 pub mod ingress;
 pub mod mail;
@@ -706,6 +707,7 @@ pub fn run() {
                 eprintln!("[ingress] 启动接入网关失败: {err}");
             }
             app.manage(ingress_runtime);
+            app.manage(bus::BusRuntime::new());
 
             // 启动整理 + 10 分钟周期整理：都投递到后台，setup 主线程只负责发车
             {
@@ -876,6 +878,14 @@ pub fn run() {
             commands::reminder_delete,
             commands::reminder_delete_by_source,
             commands::bus_query_events,
+            commands::bus_list_capabilities,
+            commands::bus_describe_card,
+            commands::bus_call,
+            commands::bus_publish,
+            commands::bus_reply,
+            commands::bus_register_instance,
+            commands::bus_unregister_instance,
+            commands::bus_list_trace,
             commands::get_ingress_status,
             commands::rotate_ingress_token,
             commands::copy_ingress_token,

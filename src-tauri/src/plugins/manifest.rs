@@ -233,6 +233,9 @@ pub struct CardTypeContribution {
     /// 唯一卡片：同一 typeId 只允许存在一张（如桌面整理、待办清单）
     #[serde(default)]
     pub unique: bool,
+    /// 可选：声明式消息总线能力契约（供 AI 发现、外部网关调用与快捷 API 面板展示）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_contract: Option<crate::bus::CardBusContract>,
 }
 
 /// 卡片默认尺寸规格
@@ -267,6 +270,8 @@ const ALLOWED_PERMISSIONS: &[&str] = &[
     "net.fetch",
     "system.stats",
     "desktop.icons",
+    "bus.subscribe",
+    "bus.publish",
 ];
 
 /// 校验 orb 资源路径：拒绝绝对路径、盘符与 `..` 段。
@@ -386,6 +391,9 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
                     card_type.type_id
                 ));
             }
+        }
+        if let Some(bus_contract) = &card_type.bus_contract {
+            crate::bus::validate_bus_contract(&card_type.type_id, bus_contract)?;
         }
     }
     for theme in &manifest.contributes.themes {

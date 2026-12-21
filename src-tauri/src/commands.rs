@@ -5559,6 +5559,81 @@ pub async fn bus_query_events(
     store.query_bus_events(query)
 }
 
+/// 一级能力发现：列出声明了消息总线契约的卡片摘要列表（省 Token）
+#[tauri::command]
+pub fn bus_list_capabilities(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_offline: Option<bool>,
+) -> Vec<crate::bus::CardCapabilitySummary> {
+    app.try_state::<crate::bus::BusRuntime>()
+        .map(|rt| rt.list_capabilities(&state, include_offline.unwrap_or(true)))
+        .unwrap_or_default()
+}
+
+/// 二级能力发现：获取指定卡片类型的完整总线契约与 JSON Schema
+#[tauri::command]
+pub fn bus_describe_card(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    type_id: String,
+) -> Result<crate::bus::CardCapabilityDetail, String> {
+    let rt = app
+        .try_state::<crate::bus::BusRuntime>()
+        .ok_or_else(|| "总线运行时未初始化".to_string())?;
+    rt.describe_card(&state, type_id.trim())
+}
+
+/// 统一 `command` / `query` 调用入口（供 AI 卡片、内部卡片与快捷 API 试调面板使用）
+#[tauri::command]
+pub async fn bus_call(
+    app: AppHandle,
+    request: crate::bus::BusCallRequest,
+) -> crate::bus::BusCallResult {
+    crate::bus::dispatch_bus_call(&app, request, None).await
+}
+
+/// 内部卡片或 AI 发布 `emit` 事件到统一总线
+#[tauri::command]
+pub fn bus_publish(
+    app: AppHandle,
+    event: crate::bus::BusPublishInput,
+) -> Result<crate::ingress::IngestOutcome, String> {
+    crate::bus::publish_bus_event(&app, event, None)
+}
+
+/// 前端卡片完成 `bus:call` 后回传执行结果
+#[tauri::command]
+pub fn bus_reply(app: AppHandle, reply: crate::bus::BusReplyInput) -> bool {
+    app.try_state::<crate::bus::BusRuntime>()
+        .map(|rt| rt.complete_pending(reply))
+        .unwrap_or(false)
+}
+
+/// 前端卡片挂载或标题变更时登记在线实例
+#[tauri::command]
+pub fn bus_register_instance(app: AppHandle, instance: crate::bus::OnlineCardInstance) {
+    if let Some(rt) = app.try_state::<crate::bus::BusRuntime>() {
+        rt.register_instance(instance);
+    }
+}
+
+/// 前端卡片卸载或挂起时注销在线实例
+#[tauri::command]
+pub fn bus_unregister_instance(app: AppHandle, card_id: String, window_label: String) {
+    if let Some(rt) = app.try_state::<crate::bus::BusRuntime>() {
+        rt.unregister_instance(&card_id, &window_label);
+    }
+}
+
+/// 读取最近调用追踪记录（上限 100 条）
+#[tauri::command]
+pub fn bus_list_trace(app: AppHandle, limit: Option<usize>) -> Vec<crate::bus::BusTraceEntry> {
+    app.try_state::<crate::bus::BusRuntime>()
+        .map(|rt| rt.list_traces(limit.unwrap_or(50)))
+        .unwrap_or_default()
+}
+
 /// 查询外部接入网关脱敏状态（不含 Token 明文）
 #[tauri::command]
 pub fn get_ingress_status(app: AppHandle) -> crate::ingress::IngressStatus {

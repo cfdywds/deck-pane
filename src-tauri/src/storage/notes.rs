@@ -147,6 +147,28 @@ impl NotesStore {
             .map_err(|e| format!("读取随笔文件失败 ({file_name}): {e}"))?;
         Ok(parse_note_markdown(id, &raw))
     }
+
+    /// 删除指定随笔文件与 FTS5 索引记录
+    pub fn delete_note(&self, id: &str) -> Result<bool, String> {
+        validate_note_id(id)?;
+        let file_name = format!("{id}.md");
+        let file_path = self.notes_dir.join(&file_name);
+        let existed_file = file_path.exists();
+        if existed_file {
+            fs::remove_file(&file_path).map_err(|e| format!("删除随笔文件失败: {e}"))?;
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let deleted_rows = tx
+            .execute("DELETE FROM notes_meta WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM notes_fts WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(existed_file || deleted_rows > 0)
+    }
 }
 
 /// 从独立 Markdown 文件内容中解析标题、标签与完整正文
