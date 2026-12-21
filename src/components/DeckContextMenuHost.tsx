@@ -4,10 +4,13 @@ import {
   AppWindow,
   ArrowDownUp,
   Check,
+  CheckSquare,
   ChevronRight,
+  ClipboardList,
   Copy,
   CopyPlus,
   ExternalLink,
+  Eye,
   FileArchive,
   FilePlus,
   FileText,
@@ -16,6 +19,7 @@ import {
   FolderPlus,
   FolderSearch,
   Globe,
+  Image as ImageIcon,
   Info,
   KeyRound,
   Link2,
@@ -24,6 +28,7 @@ import {
   RefreshCw,
   Scissors,
   Shield,
+  Star,
   StickyNote,
   Terminal,
   Trash2,
@@ -124,6 +129,14 @@ function renderCustomActionIcon(
       return <FolderOpen className="w-3.5 h-3.5" />;
     case "sort":
       return <ArrowDownUp className="w-3.5 h-3.5" />;
+    case "eye":
+      return <Eye className="w-3.5 h-3.5" />;
+    case "star":
+      return <Star className="w-3.5 h-3.5 text-amber-500" />;
+    case "trash":
+      return <Trash2 className="w-3.5 h-3.5" />;
+    case "check-square":
+      return <CheckSquare className="w-3.5 h-3.5" />;
     default:
       return <ChevronRight className="w-3.5 h-3.5" />;
   }
@@ -335,12 +348,26 @@ export function DeckContextMenuHost() {
       let iconNode: ReactNode = (
         <StickyNote className="w-4 h-4 text-[var(--td-accent)]" />
       );
-      if (request.iconKind === "url") {
+      if (request.previewImageSrc) {
+        iconNode = (
+          <img
+            src={request.previewImageSrc}
+            alt=""
+            className="w-5 h-5 object-cover rounded"
+          />
+        );
+      } else if (request.iconKind === "url") {
         iconNode = <Globe className="w-4 h-4 text-[var(--td-accent)]" />;
       } else if (request.iconKind === "vault") {
         iconNode = <KeyRound className="w-4 h-4 text-amber-500" />;
       } else if (request.iconKind === "folder") {
         iconNode = <FolderPlus className="w-4 h-4 text-amber-500" />;
+      } else if (request.iconKind === "image") {
+        iconNode = <ImageIcon className="w-4 h-4 text-[var(--td-accent)]" />;
+      } else if (request.iconKind === "clipboard") {
+        iconNode = (
+          <ClipboardList className="w-4 h-4 text-[var(--td-accent)]" />
+        );
       }
 
       const customItems: MenuCommandDescriptor[] = request.actions.map(
