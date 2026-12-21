@@ -115,7 +115,9 @@ vi.mock("../shared/ipc", () => ({
 }));
 
 import { useCardBusHandler } from "../shared/cardBus";
+import { CardPreviewProvider } from "../shared/cardPreview";
 import { CardApiModal } from "../components/CardApiModal";
+import { CardShell } from "../components/CardShell";
 import { BusCapabilityPanel } from "../components/BusCapabilityPanel";
 
 function TestBusCard() {
@@ -206,5 +208,37 @@ describe("卡片消息总线公共规范前端能力", () => {
     await screen.findByTestId("bus-capability-panel");
     await screen.findByText("密钥保险箱");
     expect(screen.getByText("已禁用")).toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "desktop 自由桌面", variant: "desktop" as const, preview: { embedded: false, interactive: false }, expectVisible: true },
+    { name: "drawer 边缘抽屉", variant: "drawer" as const, preview: { embedded: false, interactive: false }, expectVisible: true },
+    { name: "embedded + interactive 机械轮转放大卡", variant: "desktop" as const, preview: { embedded: true, interactive: true }, expectVisible: true },
+    { name: "embedded + readonly 机械轮转缩略层", variant: "desktop" as const, preview: { embedded: true, interactive: false }, expectVisible: false },
+  ])("CardShell 全形态矩阵：$name", async ({ variant, preview, expectVisible }) => {
+    render(
+      <CardPreviewProvider value={preview}>
+        <CardShell
+          card={sampleCard}
+          variant={variant}
+          layoutLocked={false}
+          onUpdateCard={() => undefined}
+          onUpdateLayout={() => undefined}
+          onDeleteCard={() => undefined}
+        >
+          <div>body</div>
+        </CardShell>
+      </CardPreviewProvider>,
+    );
+    if (!expectVisible) {
+      expect(screen.queryByTitle("卡片选项")).toBeNull();
+      expect(mocks.busDescribeCard).not.toHaveBeenCalled();
+      return;
+    }
+    fireEvent.click(screen.getByTitle("卡片选项"));
+    expect(await screen.findByTestId(`card-open-api-${sampleCard.id}`)).toHaveTextContent(
+      "API 接口说明",
+    );
+    expect(mocks.busDescribeCard).toHaveBeenCalledWith("todo-list");
   });
 });

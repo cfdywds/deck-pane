@@ -16,7 +16,23 @@ const CardPreviewContext = createContext<CardPreviewContextValue>(DEFAULT_PREVIE
 
 export const CardPreviewProvider = CardPreviewContext.Provider;
 
-/** 读取当前卡片是否处于只读预览场景 */
-export function useCardPreview(): CardPreviewContextValue {
-  return useContext(CardPreviewContext);
+export interface CardPreviewState extends CardPreviewContextValue {
+  /** 是否为不可交互的只读缩略层（embedded=true && !interactive）：唯一用于跳过查询/隐藏操作栏的门禁 */
+  isReadOnlyPreview: boolean;
+  /** 是否允许交互（菜单、按钮、弹窗、总线查询统一读它，避免按主题逐个漏判） */
+  canInteract: boolean;
+  /** 是否允许自由定位/拖拽/缩放（仅 !embedded 的自由桌面画布） */
+  canFreePosition: boolean;
+}
+
+/** 读取当前卡片的预览/交互语义状态（优先使用 isReadOnlyPreview / canInteract / canFreePosition） */
+export function useCardPreview(): CardPreviewState {
+  const ctx = useContext(CardPreviewContext);
+  const isReadOnlyPreview = ctx.embedded && !ctx.interactive;
+  return {
+    ...ctx,
+    isReadOnlyPreview,
+    canInteract: !isReadOnlyPreview,
+    canFreePosition: !ctx.embedded,
+  };
 }
