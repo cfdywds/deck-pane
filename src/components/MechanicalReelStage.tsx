@@ -131,27 +131,34 @@ const CARDSTACK_SLOT_GEOM = [
   { left: 170, top: 437, width: 288, height: 223 },
 ];
 const CARDSTACK_TITLE_MAX_WIDTH = [220, 226, 236];
-const CARDSTACK_TRAY_TILT_DEG = -7;
+  /** 卡栈主题槽位实际倾斜角：与 MechanicalReelStage.css
+   * `[data-mechanical-reel="cardstack"] .mr-free-slot { transform: rotate(3deg) }` 保持一致 */
+  const CARDSTACK_SLOT_TILT_DEG = 3;
 
-/**
- * 左托架卡叠裁切：当前槽位内容在下一张卡顶边处截止，避免上一层缩略内容透过下一张卡透明内容区显示。
- * 槽位自身旋转 -7°，这里把“下一张卡顶边中点”换算到当前槽位的局部坐标，得到底部裁切量。
- */
-function cardstackTrayClipBottom(slotIndex: number): number | null {
-  if (slotIndex >= CARDSTACK_SLOT_GEOM.length - 1) return null;
-  const current = CARDSTACK_SLOT_GEOM[slotIndex];
-  const next = CARDSTACK_SLOT_GEOM[slotIndex + 1];
-  const currentCenterX = current.left + current.width / 2;
-  const currentCenterY = current.top + current.height / 2;
-  const nextTopCenterX = next.left + next.width / 2;
-  const dx = nextTopCenterX - currentCenterX;
-  const dy = next.top - currentCenterY;
-  // 当前槽位旋转 CARDSTACK_TRAY_TILT_DEG（-7°），反向旋转 +7° 取局部 Y：localY = dx*sin(7°) + dy*cos(7°)
-  const theta = (-CARDSTACK_TRAY_TILT_DEG * Math.PI) / 180;
-  const localY = dx * Math.sin(theta) + dy * Math.cos(theta);
-  const lineFromTop = current.height / 2 + localY;
-  return Math.max(0, Math.min(current.height, current.height - lineFromTop));
-}
+  /**
+   * 左托架卡叠裁切：当前槽位内容在下一张卡顶边处截止，避免上一层缩略内容透过下一张卡透明内容区显示。
+   * 槽位自身旋转 +3°，这里把“下一张卡旋转后的顶边中点”换算到当前槽位的局部坐标，得到底部裁切量。
+   */
+  function cardstackTrayClipBottom(slotIndex: number): number | null {
+    if (slotIndex >= CARDSTACK_SLOT_GEOM.length - 1) return null;
+    const current = CARDSTACK_SLOT_GEOM[slotIndex];
+    const next = CARDSTACK_SLOT_GEOM[slotIndex + 1];
+    const currentCenterX = current.left + current.width / 2;
+    const currentCenterY = current.top + current.height / 2;
+    const nextCenterX = next.left + next.width / 2;
+    const nextCenterY = next.top + next.height / 2;
+    const theta = (CARDSTACK_SLOT_TILT_DEG * Math.PI) / 180;
+    // 下一张卡顶边中点 (0, -h/2) 经 CSS rotate(θ) 后的世界坐标相对当前槽位中心的偏移：
+    // x 分量 = nextCenterX + (h/2)*sinθ，y 分量 = nextCenterY - (h/2)*cosθ
+    const dx =
+      nextCenterX + (next.height / 2) * Math.sin(theta) - currentCenterX;
+    const dy =
+      nextCenterY - (next.height / 2) * Math.cos(theta) - currentCenterY;
+    // 反向旋转 -θ 换算到当前槽位局部 Y：localY = -dx*sinθ + dy*cosθ
+    const localY = -dx * Math.sin(theta) + dy * Math.cos(theta);
+    const lineFromTop = current.height / 2 + localY;
+    return Math.max(0, Math.min(current.height, current.height - lineFromTop));
+  }
 
 const WHEEL_ZONE_START = 690;
 const FOCUS_SCALE = 1.65;

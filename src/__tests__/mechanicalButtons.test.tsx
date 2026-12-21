@@ -448,8 +448,9 @@ describe("机械卡栈机械按钮", () => {
     const slot0 = container.querySelector<HTMLElement>('.mr-free-slot[data-slot="0"]')!;
     const slot1 = container.querySelector<HTMLElement>('.mr-free-slot[data-slot="1"]')!;
     const slot2 = container.querySelector<HTMLElement>('.mr-free-slot[data-slot="2"]')!;
-    expect(slot0.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 4[0-9.]+px 0(?:px)?\)$/);
-    expect(slot1.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 4[0-9.]+px 0(?:px)?\)$/);
+    // 卡栈槽位实际 rotate(3deg)：按旋转后的下一张卡顶边中点裁切，第二张卡需裁到第三张卡边框之内
+    expect(slot0.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 42\.6px 0(?:px)?\)$/);
+    expect(slot1.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 50\.9px 0(?:px)?\)$/);
     expect(slot2.style.clipPath).toBe("");
   });
 
