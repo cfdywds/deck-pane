@@ -1,7 +1,7 @@
 // 待办卡「日历」Tab：月网格 + 选中日明细 + 手柄拖拽改期
 // 规格：docs/superpowers/specs/2026-12-09-reminder-service-design.md §9.5 / §9.6
 // 手感依据：docs/design/previews/calendar-drag-demo.html（用 React 重写，去掉无关的演示开关）
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -41,10 +41,12 @@ const DOT_CLASS: Record<DotTone, string> = {
 };
 
 /**
- * 卡片宽度达到这个值才左右分栏：左栏最小 248 + 间隙 8 + 右栏最小 176 ≈ 432，
- * 所以 430 是能塞下「左月历 + 右明细」的最低宽度。
+ * 卡片内容宽度达到这个值就左右分栏（月历 + 当天明细）。
+ * 主题预设里 todo 卡常见宽度是 368（内容宽约 342），因此断点必须低于 342：
+ * 左栏弹性收缩（7 列月历约 25~28px/格）+ 右栏固定 132px 明细在当前宽度下可读；
+ * 更窄（如 304 宽卡，内容宽约 278）才回退为上下堆叠。
  */
-const WIDE_BREAKPOINT = 430;
+const WIDE_BREAKPOINT = 320;
 
 /** 图例项：颜色直接复用格子圆点的 DOT_CLASS，避免两处配色走散 */
 const LEGEND_ITEMS: Array<{ key: string; label: string; dot: string }> = [
@@ -438,14 +440,21 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
   // 卡片够宽才左右分栏，否则上下堆叠
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [wide, setWide] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = rootRef.current;
-    if (!el || typeof ResizeObserver === "undefined") {
-      return;
+    if (!el) {
+      return undefined;
+    }
+    const applyWidth = (width: number) => {
+      setWide(width >= WIDE_BREAKPOINT);
+    };
+    // 首帧同步量一次，避免已挂载的日历先按窄态绘制再跳成左右分栏
+    applyWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") {
+      return undefined;
     }
     const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? 0;
-      setWide(width >= WIDE_BREAKPOINT);
+      applyWidth(entries[0]?.contentRect.width ?? 0);
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -457,11 +466,19 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
   };
 
   return (
-    <div className="flex h-full flex-col gap-2" data-testid="todo-calendar" ref={rootRef}>
+    <div
+      className="flex h-full flex-col gap-2"
+      data-testid="todo-calendar"
+      data-layout={wide ? "wide" : "stacked"}
+      ref={rootRef}
+    >
       {/* 卡片够宽时左右分栏（月历 / 当天明细），窄时自动折成上下 */}
-      <div className={wide ? "flex flex-1 items-start gap-2" : "flex flex-1 flex-col gap-2"}>
-      <div className={wide ? "flex min-w-[248px] flex-[1.6_1_0] flex-col gap-2 overflow-hidden" : "flex flex-1 flex-col gap-2"}>
-      <div className="flex items-center justify-between">
+      <div
+        className={wide ? "flex flex-1 items-start gap-2" : "flex flex-1 flex-col gap-2"}
+        data-testid="calendar-layout-body"
+      >
+      <div className={wide ? "flex min-w-0 flex-[1.6_1_0] flex-col gap-2 overflow-hidden" : "flex flex-1 flex-col gap-2"}>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="text-[0.6875rem] font-semibold">
           {view.year} 年 {view.monthIndex + 1} 月
         </span>
@@ -556,9 +573,10 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
 
       {/* 当天明细：宽卡在右侧，窄卡折到下方 */}
       <div
+        data-testid="calendar-day-panel"
         className={
           wide
-            ? "flex min-w-[168px] flex-[1_1_0] flex-col gap-1 overflow-y-auto rounded-xl bg-[rgb(var(--td-scrim-rgb)/0.05)] p-1.5"
+            ? "flex w-[132px] shrink-0 flex-col gap-1 overflow-y-auto rounded-xl bg-[rgb(var(--td-scrim-rgb)/0.05)] p-1.5"
             : "mt-1 flex min-h-[88px] flex-col gap-1 rounded-xl bg-[rgb(var(--td-scrim-rgb)/0.05)] p-1.5"
         }
       >

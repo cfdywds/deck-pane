@@ -73,7 +73,6 @@ import {
 import type { CustomContextMenuAction } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import { resolveCardPresentation } from "../shared/themeEngine";
-import { useCardPreview } from "../shared/cardPreview";
 import {
   useThemeAppearance,
   useThemeFontScale,
@@ -1818,7 +1817,6 @@ function TodoListNativeCard({
   compactVariant?: boolean;
   initialTabOverride?: "once" | "recurring" | "calendar";
 }) {
-  const { embedded: isCardPreview } = useCardPreview();
   const cfg = card.pluginConfig ?? {};
   const todos: TodoEntry[] = Array.isArray(cfg.todos)
     ? (cfg.todos as TodoEntry[])
@@ -1829,7 +1827,7 @@ function TodoListNativeCard({
       ? (cfg.defaultPriority as TodoEntry["priority"])
       : "medium";
 
-  // 卡级设置：默认 Tab 与默认筛选只在挂载时生效（「默认值」语义，不跟随设置实时改）；
+  // 卡级设置：默认 Tab / 默认筛选取卡片配置，设置项变化时通过下方 effect 同步到当前卡片；
   const defaultTab: "once" | "recurring" | "calendar" =
     initialTabOverride ??
     (cfg.defaultTab === "recurring"
@@ -1837,9 +1835,9 @@ function TodoListNativeCard({
       : cfg.defaultTab === "calendar"
         ? "calendar"
         : "once");
-  // 卡栈缩略/hover 只读预览默认展示「全部」待办，避免用户的已完成条目在静态缩略里完全不可见
-  const defaultFilter: TodoFilter =
-    isCardPreview || cfg.defaultFilter === "all" ? "all" : "active";
+  // 新主题（卡栈缩略/hover 放大预览）同样遵循用户的「默认筛选」设置：
+  // 未设置为 active 时隐藏已完成条目，设置为 all 时才展示全部（不再强制预览显示全部）。
+  const defaultFilter: TodoFilter = cfg.defaultFilter === "all" ? "all" : "active";
 
   const [filter, setFilter] = useState<TodoFilter>(defaultFilter);
   const [tab, setTab] = useState<"once" | "recurring" | "calendar">(defaultTab);
@@ -1854,6 +1852,16 @@ function TodoListNativeCard({
   useEffect(() => {
     setDraftPriority(defaultPriority);
   }, [defaultPriority]);
+
+  // 默认 Tab / 默认筛选是“设置项即改即生效”的默认值：仅在配置里的默认值真的变化时同步到当前卡片，
+  // 用户手动切换 Tab / 筛选后，其他设置（或待办数据）变化不会把视图重置回默认值。
+  useEffect(() => {
+    setTab(defaultTab);
+  }, [defaultTab]);
+
+  useEffect(() => {
+    setFilter(defaultFilter);
+  }, [defaultFilter]);
 
   const updateTodos = (nextTodos: TodoEntry[]) => {
     onUpdateCard({
