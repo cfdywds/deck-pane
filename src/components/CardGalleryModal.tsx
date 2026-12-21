@@ -1,6 +1,8 @@
 // 新建卡片画廊弹窗：核心卡片与扩展卡片（内置扩展 + 插件扩展）选择
 import { useState } from "react";
 import { CORE_CARD_TEMPLATES, isDuplicateUniqueCard } from "../shared/cardTemplates";
+import { isActiveBusContract, isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
+import { BusBadge } from "./BusBadge";
 import type { BuiltinCardTemplate } from "../shared/cardTemplates";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
@@ -45,6 +47,7 @@ export function CardGalleryModal({
 }: Props) {
   const [customTitle, setCustomTitle] = useState("");
   const [creationError, setCreationError] = useState(false);
+  const busTypeIds = useBusTypeIds(open, plugins);
 
   if (!open) {
     return null;
@@ -141,7 +144,7 @@ export function CardGalleryModal({
             核心卡片
           </div>
           <div className="grid grid-cols-2 gap-2.5">
-            {CORE_CARD_TEMPLATES.map((tpl) => {
+            {CORE_CARD_TEMPLATES.filter((tpl) => !tpl.deprecated).map((tpl) => {
               const added = isAdded({ kind: tpl.kind, unique: tpl.unique });
               return (
                 <button
@@ -156,6 +159,7 @@ export function CardGalleryModal({
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
                     <span>{tpl.icon}</span>
                     <span>{tpl.title}</span>
+                    {busTypeIds.has(tpl.kind) && <BusBadge size="sm" />}
                     {added && (
                       <span className="ml-auto text-[0.5625rem] px-1 py-px rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                         已添加
@@ -214,8 +218,14 @@ export function CardGalleryModal({
                   className="td-surface-row relative text-left rounded-xl p-3 space-y-1 disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold">{cardType.title}</span>
-                    <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-semibold truncate">{cardType.title}</span>
+                      {(busTypeIds.has(cardType.typeId) ||
+                        isActiveBusContract(cardType.busContract)) && (
+                        <BusBadge size="sm" />
+                      )}
+                    </span>
+                    <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover shrink-0">
                       {added
                         ? "已添加"
                         : cardType.rendering === "native"
@@ -248,6 +258,7 @@ export function CardGalleryModal({
                     <span className="text-xs font-medium truncate">
                       {card.title}
                     </span>
+                    {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
                     <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                       {card.kind}
                     </span>

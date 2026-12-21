@@ -229,7 +229,8 @@ pub fn core_card_contracts() -> Vec<RegisteredCardCapability> {
             multi_instance: true,
             contract: CardBusContract {
                 version: "1".to_string(),
-                summary: "查看与修改绑定的本地目录，并可一键打开资源管理器或终端".to_string(),
+                summary: "[已废弃 · 将在后续版本完全移除] 查看与修改绑定的本地目录，并可一键打开资源管理器或终端"
+                    .to_string(),
                 multi_instance: Some(true),
                 disabled_by_policy: false,
                 disabled_reason: None,

@@ -1,6 +1,8 @@
+import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FolderMirrorCard } from "../components/FolderMirrorCard";
+import { CardGalleryModal } from "../components/CardGalleryModal";
 import type { CardInstance } from "../shared/types";
 import { NATIVE_FILE_DROP_EVENT } from "../shared/useNativeFileDrop";
 
@@ -300,5 +302,32 @@ describe("FolderMirrorCard", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("目标路径不存在: D:\\extra-missing");
+  });
+
+  it("既有实例展示废弃提示，且新增卡片画廊不再提供 folder_mirror 选项", () => {
+    render(
+      <FolderMirrorCard
+        card={createMirrorCard({ mirrorFolderPath: "D:\\legacy" })}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("folder-mirror-deprecated-banner")).toHaveTextContent(
+      "此卡片已废弃，将在后续版本完全移除",
+    );
+
+    render(
+      <CardGalleryModal
+        open
+        plugins={[]}
+        enabledPluginIds={[]}
+        onCreateCard={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("gallery-core-folder_mirror")).toBeNull();
+    expect(screen.getByTestId("gallery-core-container")).toBeInTheDocument();
   });
 });

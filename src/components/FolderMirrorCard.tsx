@@ -486,6 +486,13 @@ export function FolderMirrorCard({
         }
       >
         <div className="space-y-2.5">
+          <div
+            role="status"
+            data-testid="folder-mirror-deprecated-banner"
+            className="rounded-lg px-2.5 py-2 text-[0.6875rem] leading-snug border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+          >
+            此卡片已废弃，将在后续版本完全移除，请改用「通用容器」添加文件夹。
+          </div>
           {mirrorPaths.map((folderPath, index) => {
             if (editingIndex === index) {
               return <div key={`edit-${index}-${folderPath}`}>{renderPathEditor(index)}</div>;
