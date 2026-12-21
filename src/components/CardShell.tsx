@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useCardLayer } from "../shared/cardLayer";
+import { resolveCardBusTypeId } from "../shared/cardBus";
+import { busDescribeCard } from "../shared/ipc";
 import { useCardPreview } from "../shared/cardPreview";
+import { CardApiModal } from "./CardApiModal";
 import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import {
   computeGridFrame,
@@ -120,6 +123,8 @@ export function CardShell({
   } = useCardLayer(card.id);
   const inPagedSlot = !isDrawer && !isFixed && onMoveCardToPage !== undefined;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [hasBusApi, setHasBusApi] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(card.title);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -156,6 +161,32 @@ export function CardShell({
     containerRef: menuRef,
     onDismiss: closeCardMenu,
   });
+
+  useEffect(() => {
+    if (!menuOpen || isEmbedded) {
+      return;
+    }
+    let active = true;
+    const typeId = resolveCardBusTypeId(card);
+    try {
+      void busDescribeCard(typeId)
+        .then((detail) => {
+          if (active) {
+            setHasBusApi(Boolean(detail && !detail.disabledByPolicy && detail.apis.length > 0));
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setHasBusApi(false);
+          }
+        });
+    } catch {
+      setHasBusApi(false);
+    }
+    return () => {
+      active = false;
+    };
+  }, [menuOpen, isEmbedded, card]);
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (layoutLocked || isDrawer) {
@@ -774,6 +805,20 @@ export function CardShell({
 
               {extraMenuActions?.(closeCardMenu)}
 
+              {hasBusApi && (
+                <button
+                  type="button"
+                  data-testid={`card-open-api-${card.id}`}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setApiModalOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
+                >
+                  API 接口说明
+                </button>
+              )}
+
               {onMoveCardToPage && (
                 <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
                   <div className="text-[0.625rem] text-[var(--td-text-muted)]">
@@ -1017,6 +1062,10 @@ export function CardShell({
         >
           ↘
         </div>
+      )}
+
+      {apiModalOpen && (
+        <CardApiModal card={card} onClose={() => setApiModalOpen(false)} />
       )}
     </section>
   );
