@@ -425,7 +425,12 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 - 宿主注入的 `mode` 为 `desktop | drawer`，插件应据此调整密度，而不是假设只有一种形态；
 - `themeTokens` 是当前主题的 `--td-*` 变量快照，切换主题会重新推送；
-- 卡片尺寸变化通过 `onResize` 推送，插件应做成响应式而不是固定像素。
+- 卡片尺寸变化通过 `onResize` 推送，插件应做成响应式而不是固定像素；
+- 宿主已开放的通用免权限浮层能力（`CARD_SCOPED_METHODS`）：
+  - `ui.contextMenu`：将 iframe 局部坐标换算为宿主视口坐标，在顶层弹出主题化右键菜单，返回 `{ actionId }`（取消返回 `null`）；
+  - `ui.previewImage`：通过宿主 `ModalPortal`（含 `data-hit-region="modal"`）弹出全屏图片灯箱，支持 `open` / `update` / `close`，灯箱操作通过 `td-host-event`（`previewImage.action` / `previewImage.closed`）回传；
+- 最小权限链接打开能力：`url.open`（仅允许 `http://` / `https://` URL）；
+- 宿主实时事件通道 `{ type: "td-host-event", event, payload }`：向沙箱推送 `drawer.shown`、`window.focus`，以及对声明 `clipboard.read` 权限的插件推送 `clipboard.updated`。
 
 ## 6.1 插件提交提醒（reminders）
 
@@ -477,10 +482,11 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 ## 9. 本地开发与调试
 
-1. 将插件目录放到 `<exeDir>/plugins/<id>/`（程序目录下的 `plugins`，与市场安装同一个位置），`manifest.json` 的 `id` 与目录名一致；
-2. 启动 `npm run tauri dev`，宿主会扫描并加载；修改 `entry` 内容后重新打开卡片即可看到变化（主题/清单改动需要重启宿主）；
-3. 宿主会把校验错误写入控制台与设置窗的插件列表，先修清单再排查渲染；
-4. 新增卡片在桌面态与抽屉态都要自测一遍。
+1. **方式一（推荐，双仓独立调试）**：在独立插件仓库（如 `D:\navy_code\deck-pane-plugins\plugins`）直接开发；宿主 `npm run tauri dev` 会优先读取环境变量 `DECK_PANE_DEV_PLUGINS_DIR`（支持 `;` / `,` 分隔多目录，设 `none` 可关闭），未设置时在 debug 构建下会自动探测同级 `../deck-pane-plugins/plugins` 目录，以最高优先级只读挂载（标记为 `source: "dev"`，在插件管理页显示「本地调试」且禁止误卸载）；
+2. **方式二（手动放置）**：将插件目录放到 `<exeDir>/plugins/<id>/`（程序目录下的 `plugins`，与市场安装同一个位置），`manifest.json` 的 `id` 与目录名一致；
+3. 启动 `npm run tauri dev`，宿主会扫描并加载；修改 `entry` 内容后重新打开卡片或点「热重载插件」即可看到变化（清单/主题结构改动点热重载或重启宿主生效）；
+4. 宿主会把校验错误写入控制台与设置窗的插件列表，先修清单再排查渲染；
+5. 新增卡片在桌面态与抽屉态都要自测一遍。
 
 ## 10. 发布前检查清单
 
