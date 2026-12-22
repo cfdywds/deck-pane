@@ -134,6 +134,7 @@ const BUILTIN_NATIVE_TYPES = new Set<string>([
   "quick-commands",
   "system-monitor",
   "pomodoro-timer",
+  "ai-assistant",
 ]);
 
 /**

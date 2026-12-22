@@ -4,13 +4,16 @@ import type { KeyboardEvent } from "react";
 import {
   ArrowUp,
   GitBranchPlus,
+  Maximize2,
   Minimize2,
   Plus,
   Settings,
+  Shrink,
   Sparkles,
   Square,
   Trash2,
 } from "lucide-react";
+import { ModalPortal } from "./ModalPortal";
 import {
   DEFAULT_AI_IDLE_NEW_SESSION_MINUTES,
   aiCancelStream,
@@ -174,7 +177,23 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
   const [inputText, setInputText] = useState("");
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
   const [notice, setNotice] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isExpanded) {
+      return;
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isExpanded]);
 
   const activeSessionIdRef = useRef<string | null>(null);
   const streamingRef = useRef<StreamingState | null>(null);
@@ -221,12 +240,8 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
     }
   }, []);
 
-  /** 初始化加载配置、服务商与会话列表 */
+  /** 初始化加载配置、服务商与会话列表（只读预览态同样展示真实内容，但不消费待打开会话标记） */
   useEffect(() => {
-    if (isReadOnlyPreview) {
-      setLoading(false);
-      return;
-    }
     let cancelled = false;
     (async () => {
       try {
@@ -242,7 +257,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
         setProviders(loadedProviders);
         setSessions(loadedSessions);
 
-        const pendingId = consumePendingAiSessionId();
+        const pendingId = isReadOnlyPreview ? null : consumePendingAiSessionId();
         const latest = loadedSessions[0];
         if (pendingId) {
           activeSessionIdRef.current = pendingId;
@@ -666,7 +681,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
   const hasProviders = providers.length > 0;
   const showPresets = hasProviders && displayEntries.length === 0 && !isStreaming;
 
-  return (
+  const cardBody = (
     <div className="flex h-full min-h-0 flex-col gap-2 text-[var(--td-text-primary)]">
       {/* 顶部极简栏 */}
       <div className="td-border-subtle flex shrink-0 flex-wrap items-center gap-1.5 border-b pb-2">
@@ -745,6 +760,21 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           >
             <Minimize2 className="h-3 w-3" />
             <span>压缩</span>
+          </button>
+          <button
+            type="button"
+            data-testid="ai-toggle-expand-btn"
+            title={isExpanded ? "退出全屏（Esc）" : "全屏展开"}
+            aria-label={isExpanded ? "退出全屏" : "全屏展开"}
+            disabled={isReadOnlyPreview}
+            onClick={() => canInteract && setIsExpanded((prev) => !prev)}
+            className="td-surface-item td-border-subtle hover:td-surface-hover inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border text-[var(--td-text-muted)] transition-colors hover:text-[var(--td-text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isExpanded ? (
+              <Shrink className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
       </div>
@@ -905,4 +935,35 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
       </div>
     </div>
   );
+
+  if (isExpanded) {
+    return (
+      <>
+        <div
+          data-testid="ai-expanded-placeholder"
+          className="h-full"
+        />
+        <ModalPortal>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="AI 助手（全屏）"
+            data-hit-region="modal"
+            data-testid="ai-expanded-modal"
+            onClick={() => setIsExpanded(false)}
+            className="fixed inset-0 z-[9998] flex items-center justify-center td-backdrop p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-[min(860px,90vh)] w-[min(1080px,92vw)] flex-col overflow-hidden rounded-2xl border td-border-soft td-modal-surface p-4 shadow-2xl"
+            >
+              {cardBody}
+            </div>
+          </div>
+        </ModalPortal>
+      </>
+    );
+  }
+
+  return cardBody;
 }

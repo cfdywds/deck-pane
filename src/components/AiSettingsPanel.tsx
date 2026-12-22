@@ -1,9 +1,10 @@
 // 设置中心「AI」页签：服务商档案与密钥管理、上下文/执行策略、敏感数据授权与历史清理
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Check, KeyRound, Loader2, Pencil, Plus, RefreshCw, Search, ShieldAlert, ShieldBan, Star, Trash2, X } from "lucide-react";
-import { aiClearAllSessions, aiClearEphemeralSessions, aiDeleteProvider, aiFetchProviderModels, aiGetSettings, aiListProviders, aiSaveSettings, aiTestProvider, aiUpsertProvider, defaultAiSettings } from "../shared/aiIpc";
+import { Bot, Check, KeyRound, Loader2, Pencil, Plus, RefreshCw, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
+import { aiDeleteProvider, aiFetchProviderModels, aiGetSettings, aiListProviders, aiSaveSettings, aiTestProvider, aiUpsertProvider, defaultAiSettings } from "../shared/aiIpc";
 import type { AiModelInfo, AiProviderKind, AiProviderProbeInput, AiProviderSummary, AiSettings, SensitiveAccessPolicy } from "../shared/aiIpc";
 import { busListCapabilities } from "../shared/ipc";
+import { AiHistorySection } from "./AiHistorySection";
 
 const SECTION_CLS = "rounded-2xl td-surface p-5 border td-border-soft space-y-4";
 const ROW_CLS = "rounded-xl td-surface-item border td-border-soft px-3.5 py-2.5";
@@ -27,10 +28,13 @@ const COMPACT_THRESHOLD_OPTIONS: ReadonlyArray<{ value: number; label: string }>
 ];
 
 const DEFAULT_CONTEXT_WINDOW = 128000;
-const FIXED_SENSITIVE_CARDS: ReadonlyArray<{ typeId: string; title: string }> = [
-  { typeId: "mail", title: "邮箱聚合" },
-  { typeId: "clipboard-history", title: "剪贴板历史" },
-];
+/** 与后端 ai::tools::is_sensitive_card 保持一致：仅在卡片实际已注册时动态纳入列表 */
+function isSensitiveCapability(cap: { typeId: string; privacy?: boolean; disabledByPolicy?: boolean }): boolean {
+  if (cap.disabledByPolicy || isVaultTypeId(cap.typeId)) {
+    return false;
+  }
+  return Boolean(cap.privacy) || cap.typeId === "mail" || cap.typeId === "clipboard-history";
+}
 
 interface SensitiveCardEntry {
   typeId: string;
@@ -98,7 +102,7 @@ function errMsg(prefix: string, err: unknown): string {
 export function AiSettingsPanel() {
   const [settings, setSettings] = useState<AiSettings>(defaultAiSettings);
   const [providers, setProviders] = useState<AiProviderSummary[]>([]);
-  const [sensitiveCards, setSensitiveCards] = useState<SensitiveCardEntry[]>(() => [...FIXED_SENSITIVE_CARDS]);
+  const [sensitiveCards, setSensitiveCards] = useState<SensitiveCardEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
@@ -114,9 +118,6 @@ export function AiSettingsPanel() {
   const [probeFeedback, setProbeFeedback] = useState<ProbeFeedback | null>(null);
   const [idleMinutesDraft, setIdleMinutesDraft] = useState("120");
   const [savingSettings, setSavingSettings] = useState(false);
-  const [clearingEphemeral, setClearingEphemeral] = useState(false);
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const [clearingAll, setClearingAll] = useState(false);
   const lastAutoFetchSigRef = useRef("");
 
   const patchForm = (patch: Partial<ProviderFormState>) => {
@@ -136,12 +137,9 @@ export function AiSettingsPanel() {
       setIdleMinutesDraft(String(loadedSettings.idleNewSessionMinutes));
       setProviders(loadedProviders);
       const merged = new Map<string, SensitiveCardEntry>();
-      for (const fixed of FIXED_SENSITIVE_CARDS) {
-        merged.set(fixed.typeId, fixed);
-      }
       if (Array.isArray(capabilities)) {
         for (const cap of capabilities) {
-          if (cap.privacy && !isVaultTypeId(cap.typeId) && !merged.has(cap.typeId)) {
+          if (isSensitiveCapability(cap) && !merged.has(cap.typeId)) {
             merged.set(cap.typeId, { typeId: cap.typeId, title: cap.title || cap.typeId });
           }
         }
@@ -300,27 +298,6 @@ export function AiSettingsPanel() {
       nextPolicies[typeId] = rawValue as SensitiveAccessPolicy;
     }
     void persistSettings({ ...settings, sensitiveAccessPolicies: nextPolicies });
-  };
-
-  const runClearAction = async (kind: "ephemeral" | "all") => {
-    const setBusy = kind === "all" ? setClearingAll : setClearingEphemeral;
-    setBusy(true);
-    setErrorNotice(null);
-    setStatusNotice(null);
-    try {
-      if (kind === "all") {
-        const removed = await aiClearAllSessions();
-        setConfirmClearAll(false);
-        setStatusNotice(`已清空全部 ${removed} 个 AI 会话（已保留服务商与密钥）`);
-      } else {
-        const removed = await aiClearEphemeralSessions();
-        setStatusNotice(`已清理 ${removed} 个临时会话`);
-      }
-    } catch (err) {
-      setErrorNotice(errMsg(kind === "all" ? "清空历史失败" : "清理临时会话失败", err));
-    } finally {
-      setBusy(false);
-    }
   };
 
   const { visibleModels, nonChatCount } = useMemo(() => {
@@ -546,52 +523,45 @@ export function AiSettingsPanel() {
           </div>
         </div>
         <div className="space-y-2">
-          {/* 系统级永久锁定行：绝无开关或下拉框 */}
-          <div data-testid="ai-policy-vault-row" className={`${ROW_CLS} flex items-center gap-2 text-xs text-[var(--td-text-primary)]`}>
-            <ShieldBan className="w-3.5 h-3.5 text-[var(--td-danger)] shrink-0" />
-            <span>vault（密钥保险箱）：系统级永久禁止，不可开启</span>
-          </div>
-          {sensitiveCards.map((card) => (
-            <div key={card.typeId} data-testid={`ai-policy-row-${card.typeId}`} className={`${ROW_CLS} flex flex-wrap items-center justify-between gap-3`}>
-              <div className="text-xs text-[var(--td-text-primary)]">
-                <span className="font-medium">{card.title}</span>
-                <span className={`ml-1.5 ${LABEL_CLS}`}>（{card.typeId}）</span>
-              </div>
-              <select aria-label={`${card.title} AI 授权策略`} data-testid={`ai-policy-select-${card.typeId}`} value={settings.sensitiveAccessPolicies[card.typeId] ?? ""} onChange={(e) => handlePolicyChange(card.typeId, e.target.value)} className="rounded-lg px-2.5 py-1 text-xs td-input-surface border td-border-soft text-[var(--td-text-primary)] outline-none">
-                <option value="">默认（按模型）</option>
-                <option value="deny">禁止 AI 访问</option>
-                <option value="confirm">每次确认</option>
-                <option value="allow">自动允许</option>
-              </select>
+          {sensitiveCards.length === 0 ? (
+            <div data-testid="ai-policy-empty" className={`${ROW_CLS} text-xs text-[var(--td-text-muted)]`}>
+              当前已启用卡片中暂无敏感数据源
             </div>
-          ))}
+          ) : (
+            sensitiveCards.map((card) => (
+              <div key={card.typeId} data-testid={`ai-policy-row-${card.typeId}`} className={`${ROW_CLS} flex flex-wrap items-center justify-between gap-3`}>
+                <div className="text-xs text-[var(--td-text-primary)]">
+                  <span className="font-medium">{card.title}</span>
+                  <span className={`ml-1.5 ${LABEL_CLS}`}>（{card.typeId}）</span>
+                </div>
+                <select aria-label={`${card.title} AI 授权策略`} data-testid={`ai-policy-select-${card.typeId}`} value={settings.sensitiveAccessPolicies[card.typeId] ?? ""} onChange={(e) => handlePolicyChange(card.typeId, e.target.value)} className="rounded-lg px-2.5 py-1 text-xs td-input-surface border td-border-soft text-[var(--td-text-primary)] outline-none">
+                  <option value="">默认（按模型）</option>
+                  <option value="deny">禁止 AI 访问</option>
+                  <option value="confirm">每次确认</option>
+                  <option value="allow">自动允许</option>
+                </select>
+              </div>
+            ))
+          )}
         </div>
         <p className={`${LABEL_CLS} leading-relaxed`}>
           未单独设置时：云端模型默认 <code className="font-mono">每次确认</code>，本地 Ollama 默认{" "}
           <code className="font-mono">自动允许</code>；删除/清空/<code className="font-mono">commands.run</code>/
-          <code className="font-mono">mail.send</code> 即使本地 Ollama 也始终强制确认
+          <code className="font-mono">mail.send</code> 即使本地 Ollama 也始终强制确认（密钥保险箱默认由系统硬隔离，不可开启）
         </p>
       </section>
 
-      {/* 4. AI 历史清理 */}
-      <section className={SECTION_CLS}>
-        <div>
-          <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">AI 历史清理</h2>
-          <p className={`${LABEL_CLS} mt-0.5`}>清理历史对话不会影响已配置的模型服务商与加密密钥</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button type="button" data-testid="ai-clear-ephemeral-btn" onClick={() => void runClearAction("ephemeral")} disabled={clearingEphemeral || clearingAll} className={BTN_CLS}>{clearingEphemeral ? "清理中…" : "清理临时会话"}</button>
-          {!confirmClearAll ? (
-            <button type="button" data-testid="ai-clear-all-btn" onClick={() => setConfirmClearAll(true)} disabled={clearingEphemeral || clearingAll} className={BTN_DANGER_CLS}>清空全部 AI 历史</button>
-          ) : (
-            <div data-testid="ai-clear-all-confirm" className="flex flex-wrap items-center gap-2 rounded-lg td-surface-item border td-border-soft px-3 py-1.5">
-              <span className="text-[0.6875rem] text-[var(--td-text-primary)]">确定清空全部会话与消息？（保留 Provider 与 Key）</span>
-              <button type="button" data-testid="ai-clear-all-confirm-btn" onClick={() => void runClearAction("all")} disabled={clearingAll} className={`${BTN_DANGER_CLS} py-1 text-[0.6875rem] font-medium`}>{clearingAll ? "清空中…" : "确认清空"}</button>
-              <button type="button" onClick={() => setConfirmClearAll(false)} disabled={clearingAll} className={`${BTN_CLS} py-1 text-[0.6875rem]`}>取消</button>
-            </div>
-          )}
-        </div>
-      </section>
+      {/* 4. AI 历史列表与清理 */}
+      <AiHistorySection
+        onStatus={(msg) => {
+          setErrorNotice(null);
+          setStatusNotice(msg);
+        }}
+        onError={(msg) => {
+          setStatusNotice(null);
+          setErrorNotice(msg);
+        }}
+      />
     </div>
   );
 }

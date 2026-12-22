@@ -1,5 +1,6 @@
 //! AI Agent Loop 编排器：多轮工具调用、风险确认挂起、总线安全分发与上下文压缩
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -357,6 +358,90 @@ pub fn filter_allowed_online_instances(
     allowed
 }
 
+/// 组装工作台全部已授权卡片实例清单（合并 `cards.json` 持久化卡片与在线总线状态，屏蔽禁用/`Deny` 卡）
+///
+/// 背景：仅部分前端托管卡片会登记 `BusRuntime.online`；后端托管卡片（如通用容器、随笔、邮箱、
+/// 桌面整理）同样可被总线调用，因此须同时向模型透出工作台真实卡片列表与 `cardId`。
+pub fn format_workspace_cards_prompt(
+    cards_json: Option<&serde_json::Value>,
+    caps: &[CardCapabilityDetail],
+    online_instances: &[OnlineCardInstance],
+    provider_kind: AiProviderKind,
+    settings: &AiSettings,
+) -> String {
+    let Some(items) = cards_json.and_then(|v| v.as_array()) else {
+        return tools::format_online_instances_prompt(online_instances);
+    };
+    let online_ids: HashSet<&str> = online_instances
+        .iter()
+        .map(|i| i.card_id.as_str())
+        .collect();
+    let cap_map: std::collections::HashMap<&str, &CardCapabilityDetail> =
+        caps.iter().map(|c| (c.type_id.as_str(), c)).collect();
+
+    let mut lines = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let card_id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let kind = obj
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let plugin_type_id = obj
+            .get("pluginTypeId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let type_id = if kind == "plugin" && !plugin_type_id.is_empty() {
+            plugin_type_id
+        } else {
+            kind
+        };
+        if card_id.is_empty() || type_id.is_empty() {
+            continue;
+        }
+        let cap = cap_map.get(type_id).copied();
+        let disabled_by_policy = cap.is_some_and(|c| c.disabled_by_policy);
+        if tools::is_blocked_card(type_id, disabled_by_policy) {
+            continue;
+        }
+        let privacy = cap.is_some_and(|c| c.privacy);
+        let policy = tools::effective_sensitive_policy(type_id, privacy, provider_kind, settings);
+        if policy == SensitiveAccessPolicy::Deny {
+            continue;
+        }
+        let title = obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(type_id)
+            .trim();
+        let hidden = obj.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_online = online_ids.contains(card_id);
+        let visibility = if hidden { "隐藏" } else { "可见" };
+        let runtime_tag = if is_online {
+            "·在线"
+        } else if cap.is_some() {
+            "·后端就绪"
+        } else {
+            "·无总线API"
+        };
+        lines.push(format!(
+            "- [typeId={type_id}] 标题=\"{title}\" cardId=\"{card_id}\" 状态={visibility}{runtime_tag}"
+        ));
+    }
+
+    if lines.is_empty() {
+        return tools::format_online_instances_prompt(online_instances);
+    }
+    format!(
+        "当前工作台卡片实例清单（含后端托管与前端在线卡片；已自动排除策略禁用或无权限卡片）：\n{}",
+        lines.join("\n")
+    )
+}
+
 /// 用 `lookup_tool` 反查的唯一真值回填工具调用记录中的 `type_id` 与 `action`（未匹配填 `"unknown"`）
 pub fn resolve_tool_calls_truth(
     calls: &[AiToolCallRecord],
@@ -634,7 +719,22 @@ pub async fn run_chat_turn(
             params.provider.kind,
             &params.settings,
         );
-        (built, tools::format_online_instances_prompt(&instances))
+        let cards_path = state.paths.config_dir.join("cards.json");
+        let cards_json = if cards_path.exists() {
+            std::fs::read_to_string(&cards_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        } else {
+            None
+        };
+        let prompt = format_workspace_cards_prompt(
+            cards_json.as_ref(),
+            &caps,
+            &instances,
+            params.provider.kind,
+            &params.settings,
+        );
+        (built, prompt)
     };
 
     let mut system_prompt = build_system_prompt(
@@ -1104,5 +1204,77 @@ mod tests {
         assert_eq!(resolved[0].action, "todo.create");
         assert_eq!(resolved[1].type_id, "unknown");
         assert_eq!(resolved[1].action, "unknown");
+    }
+
+    #[test]
+    fn format_workspace_cards_prompt_lists_backend_cards_and_hides_blocked_or_denied() {
+        let sample_cap =
+            |type_id: &str,
+             privacy: bool,
+             disabled: bool,
+             online_instances: Vec<OnlineCardInstance>| CardCapabilityDetail {
+                type_id: type_id.to_string(),
+                title: format!("标题-{type_id}"),
+                origin: "builtin".to_string(),
+                version: "1".to_string(),
+                summary: String::new(),
+                multi_instance: true,
+                privacy,
+                privacy_locked: false,
+                disabled_by_policy: disabled,
+                disabled_reason: None,
+                apis: Vec::new(),
+                online_instances,
+            };
+        let cards_json = json!([
+            { "id": "c-org", "kind": "plugin", "pluginTypeId": "desktop-organizer", "title": "桌面整理" },
+            { "id": "c-todo", "kind": "plugin", "pluginTypeId": "todo-list", "title": "Todo 待办" },
+            { "id": "c-notes", "kind": "notes", "title": "开发随笔" },
+            { "id": "c-box-1", "kind": "container", "title": "开发工具" },
+            { "id": "c-box-2", "kind": "container", "title": "常用站点" },
+            { "id": "c-mail", "kind": "plugin", "pluginTypeId": "mail", "title": "邮箱聚合" },
+            { "id": "c-vault", "kind": "vault", "title": "密钥保险箱" },
+            { "id": "c-mirror", "kind": "folder_mirror", "title": "旧镜像" },
+            { "id": "c-ai", "kind": "plugin", "pluginTypeId": "ai-assistant", "title": "AI 助手" }
+        ]);
+        let caps = vec![
+            sample_cap("desktop-organizer", false, false, vec![]),
+            sample_cap(
+                "todo-list",
+                false,
+                false,
+                vec![OnlineCardInstance {
+                    card_id: "c-todo".to_string(),
+                    type_id: "todo-list".to_string(),
+                    title: "Todo 待办".to_string(),
+                    window_label: "desktop".to_string(),
+                }],
+            ),
+            sample_cap("notes", false, false, vec![]),
+            sample_cap("container", false, false, vec![]),
+            sample_cap("mail", true, false, vec![]),
+            sample_cap("vault", true, true, vec![]),
+        ];
+        let mut settings = AiSettings::default();
+        settings
+            .sensitive_access_policies
+            .insert("mail".to_string(), SensitiveAccessPolicy::Deny);
+
+        let prompt = format_workspace_cards_prompt(
+            Some(&cards_json),
+            &caps,
+            &caps[1].online_instances,
+            AiProviderKind::OpenAiCompatible,
+            &settings,
+        );
+        assert!(prompt.contains("桌面整理"));
+        assert!(prompt.contains("c-todo") && prompt.contains("·在线"));
+        assert!(prompt.contains("开发随笔") && prompt.contains("·后端就绪"));
+        assert!(prompt.contains("开发工具") && prompt.contains("常用站点"));
+        assert!(prompt.contains("AI 助手") && prompt.contains("·无总线API"));
+        assert!(!prompt.contains("密钥保险箱"));
+        assert!(!prompt.contains("c-vault"));
+        assert!(!prompt.contains("旧镜像"));
+        assert!(!prompt.contains("邮箱聚合"));
     }
 }

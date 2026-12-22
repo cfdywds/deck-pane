@@ -22,6 +22,8 @@ const {
   mockAiFetchProviderModels,
   mockAiClearEphemeralSessions,
   mockAiClearAllSessions,
+  mockAiListSessions,
+  mockAiDeleteSession,
   mockBusListCapabilities,
 } = vi.hoisted(() => ({
   mockAiGetSettings: vi.fn(),
@@ -33,6 +35,8 @@ const {
   mockAiFetchProviderModels: vi.fn(),
   mockAiClearEphemeralSessions: vi.fn(),
   mockAiClearAllSessions: vi.fn(),
+  mockAiListSessions: vi.fn(),
+  mockAiDeleteSession: vi.fn(),
   mockBusListCapabilities: vi.fn(),
 }));
 
@@ -49,6 +53,8 @@ vi.mock("../shared/aiIpc", async (importOriginal) => {
     aiFetchProviderModels: mockAiFetchProviderModels,
     aiClearEphemeralSessions: mockAiClearEphemeralSessions,
     aiClearAllSessions: mockAiClearAllSessions,
+    aiListSessions: mockAiListSessions,
+    aiDeleteSession: mockAiDeleteSession,
   };
 });
 
@@ -103,6 +109,27 @@ describe("AiSettingsPanel", () => {
     });
     mockAiClearEphemeralSessions.mockResolvedValue(2);
     mockAiClearAllSessions.mockResolvedValue(5);
+    mockAiDeleteSession.mockResolvedValue(undefined);
+    mockAiListSessions.mockResolvedValue([
+      {
+        id: "s-1",
+        title: "整理今日待办",
+        summary: "已完成",
+        summaryUptoSeq: 6,
+        ephemeral: false,
+        createdAt: 1700000000000,
+        updatedAt: 1700000001000,
+      },
+      {
+        id: "s-2",
+        title: "临时查系统状态",
+        summary: null,
+        summaryUptoSeq: 0,
+        ephemeral: true,
+        createdAt: 1700000002000,
+        updatedAt: 1700000003000,
+      },
+    ]);
     mockBusListCapabilities.mockResolvedValue([
       {
         typeId: "vault",
@@ -117,6 +144,36 @@ describe("AiSettingsPanel", () => {
         commandCount: 0,
         queryCount: 0,
         emitCount: 0,
+        onlineInstances: [],
+      },
+      {
+        typeId: "mail",
+        title: "邮箱聚合",
+        origin: "builtin",
+        summary: "",
+        version: "1",
+        multiInstance: false,
+        privacy: true,
+        privacyLocked: false,
+        disabledByPolicy: false,
+        commandCount: 4,
+        queryCount: 4,
+        emitCount: 2,
+        onlineInstances: [],
+      },
+      {
+        typeId: "clipboard-history",
+        title: "剪贴板历史",
+        origin: "plugin",
+        summary: "",
+        version: "2",
+        multiInstance: false,
+        privacy: false,
+        privacyLocked: false,
+        disabledByPolicy: false,
+        commandCount: 4,
+        queryCount: 2,
+        emitCount: 1,
         onlineInstances: [],
       },
       {
@@ -231,16 +288,11 @@ describe("AiSettingsPanel", () => {
     ).toBe("my-proxy/custom-model-v9");
   });
 
-  it("vault 行只读且不含任何开关或下拉框，并动态展示其他 privacy 卡片", async () => {
+  it("动态展示敏感卡片授权列表且不展示 vault 或未注册的硬编码卡片", async () => {
     render(<AiSettingsPanel />);
-    const vaultRow = await screen.findByTestId("ai-policy-vault-row");
-    expect(vaultRow).toHaveTextContent(
-      "vault（密钥保险箱）：系统级永久禁止，不可开启",
-    );
-    expect(vaultRow.querySelector("select")).toBeNull();
-    expect(vaultRow.querySelector("input")).toBeNull();
-    expect(vaultRow.querySelector("button")).toBeNull();
+    await screen.findByTestId("ai-policy-row-mail");
 
+    expect(screen.queryByTestId("ai-policy-vault-row")).toBeNull();
     expect(screen.getByTestId("ai-policy-row-mail")).toBeInTheDocument();
     expect(
       screen.getByTestId("ai-policy-row-clipboard-history"),
@@ -248,6 +300,14 @@ describe("AiSettingsPanel", () => {
     expect(
       screen.getByTestId("ai-policy-row-custom-secret"),
     ).toBeInTheDocument();
+
+    // 当能力列表不包含 mail / clipboard-history 时，也不应写死渲染
+    cleanup();
+    mockBusListCapabilities.mockResolvedValueOnce([]);
+    render(<AiSettingsPanel />);
+    expect(await screen.findByTestId("ai-policy-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("ai-policy-row-mail")).toBeNull();
+    expect(screen.queryByTestId("ai-policy-row-clipboard-history")).toBeNull();
   });
 
   it("切换 mail 授权为 deny 后调用 aiSaveSettings 并写入 sensitiveAccessPolicies.mail", async () => {
@@ -267,9 +327,17 @@ describe("AiSettingsPanel", () => {
     });
   });
 
-  it("清空全部 AI 历史需页内二次确认", async () => {
+  it("展示正式与临时历史会话列表，支持单条删除与二次确认清空全部", async () => {
     render(<AiSettingsPanel />);
-    await screen.findByTestId("ai-settings-panel");
+    const historyList = await screen.findByTestId("ai-history-list");
+    expect(historyList).toHaveTextContent("整理今日待办");
+    expect(historyList).toHaveTextContent("临时查系统状态");
+    expect(historyList).toHaveTextContent("已压缩");
+
+    fireEvent.click(screen.getByTestId("ai-history-delete-s-2"));
+    await waitFor(() => {
+      expect(mockAiDeleteSession).toHaveBeenCalledWith("s-2");
+    });
 
     fireEvent.click(screen.getByTestId("ai-clear-all-btn"));
     expect(mockAiClearAllSessions).not.toHaveBeenCalled();
