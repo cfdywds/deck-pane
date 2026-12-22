@@ -32,6 +32,7 @@ import { isTauriRuntime } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
 import { listDesktopShortcuts } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
+import { openHttpUrl } from "../shared/ipc";
 import { queryClipboardHistory } from "../shared/ipc";
 import { readPluginEntry } from "../shared/ipc";
 import { runQuickCommand } from "../shared/ipc";
@@ -108,6 +109,8 @@ function PluginSandboxFrame({
 
   const { bringToFront, onShapedHitChange } = useCardLayer(card.id);
   const { isReadOnlyPreview } = useCardPreview();
+  const isReadOnlyPreviewRef = useRef(isReadOnlyPreview);
+  isReadOnlyPreviewRef.current = isReadOnlyPreview;
   const bringToFrontRef = useRef(bringToFront);
   bringToFrontRef.current = bringToFront;
   const onShapedHitChangeRef = useRef(onShapedHitChange);
@@ -215,11 +218,14 @@ function PluginSandboxFrame({
           return { ok: true };
         },
         urlOpen: async (params) => {
+          if (isReadOnlyPreviewRef.current) {
+            throw new Error("预览态不支持执行此操作");
+          }
           const url = typeof params.url === "string" ? params.url.trim() : "";
           if (!isSafeHttpUrl(url)) {
             throw new Error("仅允许打开 http:// 或 https:// 链接");
           }
-          await launchTool({ path: url });
+          await openHttpUrl(url);
           return { ok: true };
         },
         clipboardRead: async (params) => {
@@ -239,6 +245,9 @@ function PluginSandboxFrame({
             : [];
         },
         clipboardWrite: async (params) => {
+          if (isReadOnlyPreviewRef.current) {
+            throw new Error("预览态不支持执行此操作");
+          }
           const action = typeof params.action === "string" ? params.action : "";
           if (action) {
             switch (action) {
@@ -468,6 +477,9 @@ function PluginSandboxFrame({
           return { moved: true };
         },
         uiContextMenu: async (params) => {
+          if (isReadOnlyPreviewRef.current) {
+            return { actionId: null };
+          }
           return new Promise<{ actionId: string | null }>((resolve) => {
             let settled = false;
             const finish = (actionId: string | null) => {
@@ -486,6 +498,9 @@ function PluginSandboxFrame({
           });
         },
         uiPreviewImage: async (params) => {
+          if (isReadOnlyPreviewRef.current) {
+            return { open: false };
+          }
           const next = resolvePluginPreviewImageUpdate(params, previewModalRef.current);
           setPreviewModal(next);
           return { open: Boolean(next) };

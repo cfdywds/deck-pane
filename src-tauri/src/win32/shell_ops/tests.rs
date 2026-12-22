@@ -111,14 +111,27 @@ fn extracts_html_title_and_decodes_entities() {
 
 #[test]
 fn validates_http_and_https_urls_only() {
+    assert!(validate_http_url("https://example.com").is_ok());
+    assert!(validate_http_url("https://example.com/docs").is_ok());
+    assert!(validate_http_url("https://example.com/a.ps1").is_ok());
     assert!(validate_http_url("https://example.com/path?a=1").is_ok());
     assert!(validate_http_url("http://localhost:1420").is_ok());
     assert!(validate_http_url("HTTP://127.0.0.1:8080").is_ok());
     assert!(validate_http_url("javascript:alert(1)").is_err());
+    assert!(validate_http_url("file:///C:/a.exe").is_err());
     assert!(validate_http_url("file:///C:/Windows/win.ini").is_err());
     assert!(validate_http_url("ftp://example.com").is_err());
     assert!(validate_http_url("").is_err());
     assert!(validate_http_url("https://").is_err());
+}
+
+#[test]
+fn open_http_url_rejects_disallowed_schemes_before_shell_open() {
+    assert!(open_http_url("javascript:alert(1)").is_err());
+    assert!(open_http_url("file:///C:/a.exe").is_err());
+    assert!(open_http_url("ftp://example.com/file").is_err());
+    assert!(open_http_url("").is_err());
+    assert!(open_http_url("https://").is_err());
 }
 
 #[test]

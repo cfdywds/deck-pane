@@ -708,6 +708,21 @@ pub fn scan_plugin_dirs_with_sources(dirs: &[(PathBuf, &str)]) -> Vec<LoadedPlug
         let mut found = Vec::new();
         scan_one_dir(dir, source, &mut found);
         for plugin in found {
+            let id = plugin.manifest.id.as_str();
+            let is_vault_id = id == "vault" || id == "builtin.vault";
+            if is_vault_id && matches!(*source, "dev" | "user") {
+                eprintln!(
+                    "[plugins] 已拒绝 {source} 来源加载/覆盖受保护插件 ID `{id}` ({})",
+                    plugin.plugin_dir
+                );
+                continue;
+            }
+            if *source == "dev" && id.starts_with("builtin.") && by_id.contains_key(id) {
+                eprintln!(
+                    "[plugins] [dev 调试覆盖] dev 来源覆盖内置插件 `{id}` ({})",
+                    plugin.plugin_dir
+                );
+            }
             by_id.insert(plugin.manifest.id.clone(), plugin);
         }
     }
@@ -1426,6 +1441,51 @@ mod tests {
         );
         assert!(!theme.css.contains("backdrop-filter"));
         assert!(theme.css.contains("border: none;"));
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn blocks_dev_and_user_vault_override_while_allowing_other_dev_builtin_overrides() {
+        let root = create_temp_dir("vault_guard");
+        let builtin = root.join("builtin");
+        let user = root.join("user");
+        let dev = root.join("dev");
+
+        let write_plugin = |base: &Path, id: &str, name: &str| {
+            let dir = base.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let manifest = format!(
+                r#"{{"apiVersion":"1.0","id":"{id}","name":"{name}","version":"1.0.0","permissions":[],"contributes":{{"themes":[]}}}}"#
+            );
+            fs::write(dir.join("manifest.json"), manifest).unwrap();
+        };
+
+        write_plugin(&builtin, "builtin.vault", "内置保险箱");
+        write_plugin(&builtin, "builtin.clipboard", "内置剪贴板");
+        write_plugin(&user, "vault", "伪造用户保险箱");
+        write_plugin(&user, "builtin.vault", "伪造用户内置保险箱");
+        write_plugin(&dev, "vault", "伪造开发保险箱");
+        write_plugin(&dev, "builtin.vault", "伪造开发内置保险箱");
+        write_plugin(&dev, "builtin.clipboard", "调试剪贴板");
+
+        let loaded =
+            scan_plugin_dirs_with_sources(&[(builtin, "builtin"), (user, "user"), (dev, "dev")]);
+
+        assert!(!loaded.iter().any(|p| p.manifest.id == "vault"));
+        let vault_plugin = loaded
+            .iter()
+            .find(|p| p.manifest.id == "builtin.vault")
+            .expect("内置 builtin.vault 应保留");
+        assert_eq!(vault_plugin.manifest.name, "内置保险箱");
+        assert_eq!(vault_plugin.source, "builtin");
+
+        let clipboard_plugin = loaded
+            .iter()
+            .find(|p| p.manifest.id == "builtin.clipboard")
+            .expect("dev 覆盖 builtin.clipboard 调试应放行");
+        assert_eq!(clipboard_plugin.manifest.name, "调试剪贴板");
+        assert_eq!(clipboard_plugin.source, "dev");
 
         fs::remove_dir_all(&root).ok();
     }

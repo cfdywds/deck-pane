@@ -1,5 +1,5 @@
 // 沙箱插件通用全屏图片预览灯箱弹窗（经宿主 ModalPortal 渲染，突破卡片容器并接管桌面命中区）
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { Copy, ExternalLink, Star, Trash2, X } from "lucide-react";
 import { ModalPortal } from "./ModalPortal";
@@ -51,25 +51,33 @@ interface Props {
  * 宿主统一承载沙箱插件请求的图片灯箱弹窗（严格使用主题令牌并声明 data-hit-region="modal"）
  */
 export function PluginImagePreviewModal({ preview, onAction, onClose }: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
+    // 弹窗打开时主动接管键盘焦点，避免焦点仍留在沙箱 iframe 内导致按 Esc 无响应
+    dialogRef.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [onClose]);
 
   return (
     <ModalPortal>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={preview.title || "图片预览"}
         data-hit-region="modal"
         onClick={onClose}
-        className="fixed inset-0 z-[9999] flex items-center justify-center td-backdrop p-4"
+        className="fixed inset-0 z-[9999] flex items-center justify-center td-backdrop p-4 outline-none"
       >
         <div
           onClick={(e) => e.stopPropagation()}

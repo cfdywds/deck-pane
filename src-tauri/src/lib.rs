@@ -1085,6 +1085,7 @@ pub fn run() {
             commands::copy_vault_secret,
             commands::copy_vault_secret_and_schedule_clear,
             commands::launch_tool,
+            commands::open_http_url,
             commands::open_folder_or_terminal,
             commands::pick_directory,
             commands::show_native_context_menu,

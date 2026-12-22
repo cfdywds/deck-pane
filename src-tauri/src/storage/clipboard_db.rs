@@ -21,6 +21,10 @@ const DEFAULT_MAX_IMAGE_ENTRIES: i64 = 30;
 const MIN_IMAGE_ENTRIES: i64 = 5;
 const MAX_IMAGE_ENTRIES_CAP: i64 = 300;
 
+/// 剪贴板元数据表配额持久化键名
+const META_KEY_MAX_TEXT_ENTRIES: &str = "max_text_entries";
+const META_KEY_MAX_IMAGE_ENTRIES: &str = "max_image_entries";
+
 /// 单调递增序列，确保同一毫秒/纳秒内连续写入时排序稳定
 static MONOTONIC_SEQ: AtomicI64 = AtomicI64::new(0);
 
@@ -64,43 +68,100 @@ impl ClipboardDb {
             CREATE INDEX IF NOT EXISTS idx_clipboard_kind_created
             ON clipboard_history (kind, pinned DESC, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_clipboard_image_path
-            ON clipboard_history (image_path) WHERE image_path IS NOT NULL;",
+            ON clipboard_history (image_path) WHERE image_path IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS clipboard_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );",
         )
         .map_err(|e| e.to_string())?;
+        let max_text_entries = Self::read_meta_limit(
+            &conn,
+            META_KEY_MAX_TEXT_ENTRIES,
+            DEFAULT_MAX_TEXT_ENTRIES,
+            MIN_TEXT_ENTRIES,
+            MAX_TEXT_ENTRIES_CAP,
+        );
+        let max_image_entries = Self::read_meta_limit(
+            &conn,
+            META_KEY_MAX_IMAGE_ENTRIES,
+            DEFAULT_MAX_IMAGE_ENTRIES,
+            MIN_IMAGE_ENTRIES,
+            MAX_IMAGE_ENTRIES_CAP,
+        );
         Ok(Self {
             conn,
-            max_text_entries: DEFAULT_MAX_TEXT_ENTRIES,
-            max_image_entries: DEFAULT_MAX_IMAGE_ENTRIES,
+            max_text_entries,
+            max_image_entries,
         })
     }
 
-    /// 更新文本与图片保留上限并立即按新配额裁剪未星标条目（返回实际删除行数与孤儿图片列表）
+    /// 从元数据表读取整数配额并钳位到合法范围，缺失或异常时回退默认值
+    fn read_meta_limit(
+        conn: &Connection,
+        key: &str,
+        default_val: i64,
+        min_val: i64,
+        max_val: i64,
+    ) -> i64 {
+        conn.query_row(
+            "SELECT value FROM clipboard_meta WHERE key = ?1",
+            params![key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .map(|val| val.clamp(min_val, max_val))
+        .unwrap_or(default_val)
+    }
+
+    /// 读取当前内存生效的 `(文本上限, 图片上限)` 配额（仅供单元测试验证持久化）
+    #[cfg(test)]
+    pub fn limits(&self) -> (i64, i64) {
+        (self.max_text_entries, self.max_image_entries)
+    }
+
+    /// 更新文本与图片保留上限并持久化到元数据表，立即按新配额裁剪未星标条目（返回实际删除行数与孤儿图片列表）
     pub fn set_limits(
         &mut self,
         max_text: Option<i64>,
         max_images: Option<i64>,
     ) -> Result<(usize, Vec<String>), String> {
-        if let Some(limit) = max_text {
-            self.max_text_entries = limit.clamp(MIN_TEXT_ENTRIES, MAX_TEXT_ENTRIES_CAP);
-        }
-        if let Some(limit) = max_images {
-            self.max_image_entries = limit.clamp(MIN_IMAGE_ENTRIES, MAX_IMAGE_ENTRIES_CAP);
-        }
+        let next_text = max_text
+            .map(|limit| limit.clamp(MIN_TEXT_ENTRIES, MAX_TEXT_ENTRIES_CAP))
+            .unwrap_or(self.max_text_entries);
+        let next_images = max_images
+            .map(|limit| limit.clamp(MIN_IMAGE_ENTRIES, MAX_IMAGE_ENTRIES_CAP))
+            .unwrap_or(self.max_image_entries);
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
+        if max_text.is_some() {
+            tx.execute(
+                "INSERT OR REPLACE INTO clipboard_meta (key, value) VALUES (?1, ?2)",
+                params![META_KEY_MAX_TEXT_ENTRIES, next_text.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if max_images.is_some() {
+            tx.execute(
+                "INSERT OR REPLACE INTO clipboard_meta (key, value) VALUES (?1, ?2)",
+                params![META_KEY_MAX_IMAGE_ENTRIES, next_images.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         let mut candidate_images = Vec::new();
-        let img_deleted = Self::evict_overflow_in_tx(
-            &tx,
-            "image",
-            self.max_image_entries,
-            &mut candidate_images,
-        )?;
+        let img_deleted =
+            Self::evict_overflow_in_tx(&tx, "image", next_images, &mut candidate_images)?;
         let text_deleted =
-            Self::evict_overflow_in_tx(&tx, "text", self.max_text_entries, &mut candidate_images)?;
+            Self::evict_overflow_in_tx(&tx, "text", next_text, &mut candidate_images)?;
         let orphans = Self::collect_unreferenced_images(&tx, candidate_images)?;
         tx.commit().map_err(|e| e.to_string())?;
+        self.max_text_entries = next_text;
+        self.max_image_entries = next_images;
         Ok((img_deleted + text_deleted, orphans))
     }
 
@@ -840,6 +901,46 @@ mod tests {
         assert_eq!(db.query("image", "").unwrap().len(), 5);
         assert_eq!(db.query("text", "").unwrap().len(), 10);
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn persists_limits_across_reopen_without_truncating_history_to_defaults() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "deckpane_clip_persist_limits_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("clip.db");
+
+        {
+            let mut db = ClipboardDb::open(&db_path).unwrap();
+            assert_eq!(
+                db.limits(),
+                (DEFAULT_MAX_TEXT_ENTRIES, DEFAULT_MAX_IMAGE_ENTRIES)
+            );
+            db.set_limits(Some(500), Some(80)).unwrap();
+            assert_eq!(db.limits(), (500, 80));
+        }
+
+        let reopened = ClipboardDb::open(&db_path).unwrap();
+        assert_eq!(reopened.limits(), (500, 80));
+
+        // 连续写入 220 条非置顶文本，重启后必须保留全部 220 条而不按默认 200 条误删
+        for i in 0..220 {
+            reopened
+                .insert_entry(&format!("p-{i}"), "text", &format!("内容-{i}"), None, false)
+                .unwrap();
+        }
+        assert_eq!(reopened.query("text", "").unwrap().len(), 220);
+
+        drop(reopened);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

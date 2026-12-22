@@ -347,4 +347,34 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
       entry: "dist/index.html",
     });
   });
+
+  it("resolveClipboardImageSrc 兼容 tdclip:// 与 WebView2 http(s)://tdclip.localhost/ 并拦截伪造与 SVG", () => {
+    const validHash = "0123456789abcdef0123456789abcdef.png";
+    expect(resolveClipboardImageSrc(`tdclip://${validHash}`)).toBe(
+      `tdclip://${validHash}`,
+    );
+    expect(resolveClipboardImageSrc(`tdclip://localhost/${validHash}`)).toBe(
+      `tdclip://localhost/${validHash}`,
+    );
+    expect(
+      resolveClipboardImageSrc(`http://tdclip.localhost/${validHash}`),
+    ).toBe(`http://tdclip.localhost/${validHash}`);
+    expect(
+      resolveClipboardImageSrc(`https://tdclip.localhost/${validHash}`),
+    ).toBe(`https://tdclip.localhost/${validHash}`);
+    expect(
+      resolveClipboardImageSrc(
+        `http://tdclip.localhost.evil.com/${validHash}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc("http://tdclip.localhost/../secrets.png"),
+    ).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc(`https://example.com/${validHash}`),
+    ).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc("data:image/svg+xml;base64,PHN2Zz4="),
+    ).toBeUndefined();
+  });
 });

@@ -19,6 +19,20 @@ pub fn validate_http_url(url: &str) -> Result<reqwest::Url, String> {
     }
 }
 
+/// 使用系统默认浏览器打开已校验的 http/https 链接（直接走 ShellExecuteW，绝不经过 should_use_shell_open / Command::new / PowerShell）
+pub fn open_http_url(url: &str) -> Result<(), String> {
+    let parsed = validate_http_url(url)?;
+    #[cfg(windows)]
+    {
+        shell_open_target(parsed.as_str(), None)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = parsed;
+        Err("当前平台暂不支持打开系统浏览器".to_string())
+    }
+}
+
 /// 解码常见 HTML 字符实体并折叠多余空白
 pub(super) fn decode_basic_html_entities(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");

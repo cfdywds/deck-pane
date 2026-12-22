@@ -732,6 +732,7 @@ pub(super) fn shell_open_target(path: &str, working_dir: Option<&str>) -> Result
         .as_ref()
         .map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr()));
 
+    // SAFETY: `operation`、`file` 与非空时的 `dir_wide` 均以 NUL 结尾且在本次同步调用期间保持存活。
     let result = unsafe {
         ShellExecuteW(
             HWND::default(),

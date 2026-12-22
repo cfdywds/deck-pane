@@ -201,6 +201,9 @@ export interface ClipboardEntry {
 }
 
 const CLIPBOARD_IMAGE_KEY_RE = /^[0-9a-f]{16,64}\.png$/;
+// 兼容桌面端 tdclip://[localhost/]<hash>.png 与 Windows WebView2 Tauri v2 的 http(s)://tdclip.localhost/<hash>.png
+const CLIPBOARD_IMAGE_PROTOCOL_RE =
+  /^(?:tdclip:\/\/(?:localhost\/)?|https?:\/\/tdclip\.localhost\/)[0-9a-f]{16,64}\.png$/;
 const SAFE_CLIPBOARD_DATA_IMAGE_RE =
   /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i;
 
@@ -208,7 +211,7 @@ const SAFE_CLIPBOARD_DATA_IMAGE_RE =
  * 解析剪贴板历史图片的可渲染 URL
  *
  * 托管图片文件名 `<hash>.png` 通过只读 `tdclip://` 自定义协议按需加载，避免把大体积 base64 塞进 IPC；
- * 仅额外放行本地 `tdclip://` 与常见位图 base64 Data URL，拒绝远程 `http(s)://` 外联与 SVG Data URL。
+ * 仅额外放行本地 `tdclip://[localhost/]<16~64位小写hex>.png`、`http(s)://tdclip.localhost/<16~64位小写hex>.png` 与常见位图 base64 Data URL，拒绝远程 `http(s)://` 外联与 SVG Data URL。
  */
 export function resolveClipboardImageSrc(
   imagePath?: string | null,
@@ -218,7 +221,7 @@ export function resolveClipboardImageSrc(
     return undefined;
   }
   if (
-    trimmed.startsWith("tdclip://") ||
+    CLIPBOARD_IMAGE_PROTOCOL_RE.test(trimmed) ||
     SAFE_CLIPBOARD_DATA_IMAGE_RE.test(trimmed)
   ) {
     return trimmed;
@@ -865,6 +868,11 @@ export async function launchTool(params: LaunchToolParams): Promise<void> {
   );
   // 只通知本窗口，避免从桌面启动时误收起抽屉。
   window.dispatchEvent(new Event("deck:launch-succeeded"));
+}
+
+/** 安全使用系统默认浏览器打开外部 http/https 链接（后端强制校验协议与主机名并直走 ShellExecuteW，不经过 launch_tool） */
+export async function openHttpUrl(url: string): Promise<void> {
+  await safeInvoke("open_http_url", { url }, () => undefined);
 }
 
 /** 把配置备份 JSON 写入数据目录下的 backups/，返回完整路径 */

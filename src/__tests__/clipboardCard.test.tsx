@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { CardContent } from "../components/CardContent";
 import { isBuiltinOfficialCard } from "../components/BuiltinPluginCards";
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
+import { CardPreviewProvider } from "../shared/cardPreview";
 import type { ClipboardEntry, LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
 
@@ -23,6 +24,7 @@ const mockSetClipboardLimits = vi.fn<
   (params: { maxText?: number; maxImages?: number }) => Promise<void>
 >();
 const mockLaunchTool = vi.fn<(params: { path: string }) => Promise<void>>();
+const mockOpenHttpUrl = vi.fn<(url: string) => Promise<void>>();
 
 const eventCallbacks = new Map<string, () => void>();
 
@@ -47,6 +49,7 @@ vi.mock("../shared/ipc", async (importOriginal) => {
     setClipboardLimits: (params: { maxText?: number; maxImages?: number }) =>
       mockSetClipboardLimits(params),
     launchTool: (params: { path: string }) => mockLaunchTool(params),
+    openHttpUrl: (url: string) => mockOpenHttpUrl(url),
     resolveClipboardImageSrc: (imagePath?: string | null) =>
       imagePath && /^[0-9a-f]{16,64}\.png$/.test(imagePath)
         ? `tdclip://localhost/${imagePath}`
@@ -170,6 +173,7 @@ describe("剪贴板插件沙箱宿主链路", () => {
     mockClearClipboardHistory.mockResolvedValue(3);
     mockSetClipboardLimits.mockResolvedValue(undefined);
     mockLaunchTool.mockResolvedValue(undefined);
+    mockOpenHttpUrl.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -243,7 +247,8 @@ describe("剪贴板插件沙箱宿主链路", () => {
       url: "https://tauri.app",
     });
     expect(openOk.error).toBeUndefined();
-    expect(mockLaunchTool).toHaveBeenCalledWith({ path: "https://tauri.app" });
+    expect(mockOpenHttpUrl).toHaveBeenCalledWith("https://tauri.app");
+    expect(mockLaunchTool).not.toHaveBeenCalled();
 
     const openBlocked = await sendRpcFromIframe(iframe, "r4", "url.open", {
       url: "file:///C:/Windows/win.ini",
@@ -408,5 +413,57 @@ describe("剪贴板插件沙箱宿主链路", () => {
         (m) => m.type === "td-host-event" && m.event === "clipboard.updated",
       ),
     ).toBe(true);
+  });
+
+  it("只读预览态拒绝 url.open / clipboard.write 并静默拦截 ui.contextMenu / ui.previewImage", async () => {
+    render(
+      <CardPreviewProvider value={{ embedded: true, interactive: false }}>
+        <CardContent
+          card={CLIPBOARD_CARD}
+          plugins={[CLIPBOARD_PLUGIN]}
+          enabledPluginIds={["builtin.clipboard"]}
+          dockEdge="right"
+          themeTokens={{}}
+          layoutLocked={false}
+          onUpdateCard={vi.fn()}
+          onUpdateLayout={vi.fn()}
+          onDeleteCard={vi.fn()}
+        />
+        <DeckContextMenuHost />
+      </CardPreviewProvider>,
+    );
+
+    const iframe = screen.getByTitle("插件卡片-剪贴板历史") as HTMLIFrameElement;
+
+    const urlResp = await sendRpcFromIframe(iframe, "ro-url", "url.open", {
+      url: "https://tauri.app",
+    });
+    expect(urlResp.error).toContain("预览态");
+    expect(mockOpenHttpUrl).not.toHaveBeenCalled();
+
+    const writeResp = await sendRpcFromIframe(iframe, "ro-write", "clipboard.write", {
+      text: "should-not-write",
+    });
+    expect(writeResp.error).toContain("预览态");
+    expect(mockWriteSystemClipboard).not.toHaveBeenCalled();
+
+    const menuResp = await sendRpcFromIframe(iframe, "ro-menu", "ui.contextMenu", {
+      x: 10,
+      y: 10,
+      title: "只读测试",
+      actions: [{ id: "delete", label: "删除" }],
+    });
+    expect(menuResp.error).toBeUndefined();
+    expect(menuResp.result).toEqual({ actionId: null });
+    expect(screen.queryByText("删除")).toBeNull();
+
+    const previewResp = await sendRpcFromIframe(iframe, "ro-preview", "ui.previewImage", {
+      action: "open",
+      imagePath: "0123456789abcdef0123456789abcdef.png",
+      title: "只读大图",
+    });
+    expect(previewResp.error).toBeUndefined();
+    expect(previewResp.result).toEqual({ open: false });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

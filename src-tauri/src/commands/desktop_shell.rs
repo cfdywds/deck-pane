@@ -17,6 +17,16 @@ pub async fn launch_tool(
     .map_err(|e| format!("启动工具线程异常: {e}"))?
 }
 
+/// 使用系统默认浏览器打开外部 http/https 链接（强制校验协议与主机名，直接走 ShellExecuteW，绝不经过 launch_program）
+#[tauri::command]
+pub async fn open_http_url(url: String) -> Result<(), String> {
+    let parsed = shell_ops::validate_http_url(&url)?;
+    let normalized = parsed.to_string();
+    tokio::task::spawn_blocking(move || shell_ops::open_http_url(&normalized))
+        .await
+        .map_err(|e| format!("打开外部链接线程异常: {e}"))?
+}
+
 /// 打开指定路径所在的系统文件夹或终端（异步直连常驻预热 Shell STA 通道，零新建 explorer 进程开销）
 #[tauri::command]
 pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
@@ -668,7 +678,6 @@ pub fn respond_clipboard_image_protocol<R: tauri::Runtime>(
         .status(StatusCode::OK)
         .header("Content-Type", "image/png")
         .header("Cache-Control", "public, max-age=86400")
-        .header("Access-Control-Allow-Origin", "*")
         .header("Cross-Origin-Resource-Policy", "cross-origin")
         .body(bytes)
         .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"clipboard image not found"))
