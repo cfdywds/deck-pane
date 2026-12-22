@@ -315,17 +315,16 @@ fn drawer_trigger_migrates_only_legacy_keys() {
 fn loads_defaults_and_roundtrips_cards_and_settings_atomically() {
     let (root, paths) = temp_paths("json");
 
-    // 首次启动无 cards.json 时应生成 5 张引导示例卡片并落盘
+    // 首次启动无 cards.json 时应生成 4 张随包可用的引导示例卡片并落盘（市场可选插件不预置灰卡）
     let default_cards = load_cards_from_paths(&paths).unwrap();
     assert_eq!(default_cards, default_starter_cards());
     let starter_arr = default_cards.as_array().unwrap();
-    assert_eq!(starter_arr.len(), 5);
+    assert_eq!(starter_arr.len(), 4);
     assert_eq!(starter_arr[0]["title"], "桌面快捷整理");
     assert_eq!(starter_arr[0]["hiddenInDrawer"], true);
     assert_eq!(starter_arr[1]["title"], "开发工具 & 入口");
     assert_eq!(starter_arr[2]["title"], "Todo 待办");
     assert_eq!(starter_arr[3]["title"], "随笔速记");
-    assert_eq!(starter_arr[4]["title"], "剪贴板历史");
     assert!(paths.config_dir.join("cards.json").exists());
 
     // 用户清空所有卡片后保存空数组，后续重新加载应保持 [] 而不会再次重生示例卡片

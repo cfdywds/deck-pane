@@ -84,6 +84,8 @@ export type DeckContextMenuRequest =
       x: number;
       y: number;
       actions: CustomContextMenuAction[];
+      /** 菜单被关闭或被新菜单替换时触发（用于沙箱右键菜单 RPC 清理） */
+      onDismiss?: () => void;
     };
 
 type ContextMenuHostListener = (req: DeckContextMenuRequest | null) => void;

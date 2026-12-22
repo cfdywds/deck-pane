@@ -21,7 +21,7 @@ use crate::mail::smtp_client::SmtpCredential;
 use crate::mail::smtp_client::SmtpTarget;
 use crate::mail::MailCredentials;
 use crate::plugins::loader::read_plugin_entry_from_plugins;
-use crate::plugins::loader::scan_plugin_dirs;
+use crate::plugins::loader::scan_plugin_dirs_with_sources;
 use crate::plugins::loader::LoadedPlugin;
 use crate::storage::atomic_json::atomic_write_with_snapshots;
 use crate::storage::clipboard_db::ClipboardDb;

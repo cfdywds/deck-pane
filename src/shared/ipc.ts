@@ -104,8 +104,8 @@ export interface LoadedPlugin {
   manifest: PluginManifest;
   pluginDir: string;
   themes: LoadedTheme[];
-  /** 来源：builtin=随应用安装目录分发（不可卸载）；user=市场装进数据目录（可卸载） */
-  source?: "builtin" | "user";
+  /** 来源：builtin=随应用安装目录分发（不可卸载）；user=市场装进数据目录（可卸载）；dev=本地调试目录只读挂载（不可卸载） */
+  source?: "builtin" | "user" | "dev";
   /** 悬浮球皮肤：模板 HTML + 清洗后的 CSS + 令牌（插件未贡献时为 undefined） */
   orb?: OrbSkinAssets;
 }
@@ -1042,6 +1042,21 @@ export function clearClipboardHistory(params?: {
       kindFilter: params?.kindFilter ?? "all",
     },
     () => 0,
+  );
+}
+
+/** 更新剪贴板历史文本与图片保留上限，立即裁剪超出配额的未星标记录 */
+export function setClipboardLimits(params: {
+  maxText?: number;
+  maxImages?: number;
+}): Promise<void> {
+  return safeInvoke(
+    "set_clipboard_limits",
+    {
+      maxText: params.maxText ?? null,
+      maxImages: params.maxImages ?? null,
+    },
+    () => undefined,
   );
 }
 

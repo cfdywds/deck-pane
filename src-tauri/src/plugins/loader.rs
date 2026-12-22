@@ -701,15 +701,10 @@ pub fn scan_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
     plugins
 }
 
-/// 按优先级扫描多个插件目录：**靠后的目录覆盖靠前的同名插件 id**。
-///
-/// 典型用法是 `[内置目录（程序目录，只读）, 用户目录（数据目录，可写）]`，
-/// 这样市场安装/更新的插件放在用户目录，既不会被覆盖安装抹掉，也能顶替同 id 的内置插件。
-pub fn scan_plugin_dirs(dirs: &[PathBuf]) -> Vec<LoadedPlugin> {
+/// 按显式来源与优先级扫描多个插件目录：**靠后的目录覆盖靠前的同名插件 id**。
+pub fn scan_plugin_dirs_with_sources(dirs: &[(PathBuf, &str)]) -> Vec<LoadedPlugin> {
     let mut by_id: HashMap<String, LoadedPlugin> = HashMap::new();
-    for (index, dir) in dirs.iter().enumerate() {
-        // 约定：第一个目录是随应用分发的 builtin，之后的是用户目录（市场安装于此）
-        let source = if index == 0 { "builtin" } else { "user" };
+    for (dir, source) in dirs {
         let mut found = Vec::new();
         scan_one_dir(dir, source, &mut found);
         for plugin in found {
@@ -720,6 +715,23 @@ pub fn scan_plugin_dirs(dirs: &[PathBuf]) -> Vec<LoadedPlugin> {
     let mut plugins: Vec<LoadedPlugin> = by_id.into_values().collect();
     plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     plugins
+}
+
+/// 按优先级扫描多个插件目录：**靠后的目录覆盖靠前的同名插件 id**。
+///
+/// 典型用法是 `[内置目录（程序目录，只读）, 用户目录（数据目录，可写）]`，
+/// 这样市场安装/更新的插件放在用户目录，既不会被覆盖安装抹掉，也能顶替同 id 的内置插件。
+pub fn scan_plugin_dirs(dirs: &[PathBuf]) -> Vec<LoadedPlugin> {
+    let pairs: Vec<(PathBuf, &str)> = dirs
+        .iter()
+        .enumerate()
+        .map(|(index, dir)| {
+            // 约定：第一个目录是随应用分发的 builtin，之后的是用户目录（市场安装于此）
+            let source = if index == 0 { "builtin" } else { "user" };
+            (dir.clone(), source)
+        })
+        .collect();
+    scan_plugin_dirs_with_sources(&pairs)
 }
 
 #[cfg(test)]

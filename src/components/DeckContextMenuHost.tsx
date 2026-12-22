@@ -168,6 +168,7 @@ export function DeckContextMenuHost() {
   const toastTimerRef = useRef<number | null>(null);
   // 每次打开新菜单或关闭菜单时递增，隔离异步重命名 IPC 与后续菜单会话
   const requestTokenRef = useRef(0);
+  const requestRef = useRef<DeckContextMenuRequest | null>(null);
 
   const showToast = useCallback((message: string, isError = false) => {
     if (toastTimerRef.current !== null) {
@@ -180,24 +181,39 @@ export function DeckContextMenuHost() {
     }, 1600);
   }, []);
 
-  const closeMenu = useCallback(() => {
+  const closeMenu = useCallback((notifyDismiss = true) => {
     requestTokenRef.current += 1;
+    const prev = requestRef.current;
+    requestRef.current = null;
     setRequest(null);
     setActiveIndex(-1);
     setRenameMode(null);
     setDeckContextMenuOpenState(false);
+    if (notifyDismiss && prev?.kind === "custom") {
+      prev.onDismiss?.();
+    }
   }, []);
 
   useEffect(() => {
     const unregister = registerContextMenuHost((nextReq) => {
       requestTokenRef.current += 1;
+      const prev = requestRef.current;
+      requestRef.current = nextReq;
       setRequest(nextReq);
       setActiveIndex(-1);
       setRenameMode(null);
       setDeckContextMenuOpenState(Boolean(nextReq));
+      if (prev?.kind === "custom" && prev !== nextReq) {
+        prev.onDismiss?.();
+      }
     });
     return () => {
       unregister();
+      const prev = requestRef.current;
+      requestRef.current = null;
+      if (prev?.kind === "custom") {
+        prev.onDismiss?.();
+      }
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -380,7 +396,8 @@ export function DeckContextMenuHost() {
           kind: "item",
           icon: renderCustomActionIcon(action.icon),
           onTrigger: async () => {
-            closeMenu();
+            // 选中菜单项关闭时不触发 onDismiss，避免与 action.onSelect 产生结算竞态
+            closeMenu(false);
             try {
               await action.onSelect();
               if (action.feedbackText) {
