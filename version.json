@@ -1,29 +1,13 @@
 {
   "name": "Deck Pane",
-  "version": "2.1.0",
-  "tag": "v2.1.0",
+  "version": "2.2.0",
+  "tag": "v2.2.0",
   "notes": [
-    "卡片消息总线公共规范与能力发现：新增 busContract 契约、卡片快捷 API 说明弹窗、总线能力目录与调用追踪；本地 HTTP 网关默认启用（支持 /v1/capabilities 与 /v1/call）；内置与市场卡片列表新增专属总线徽章并支持索引 hasBusContract 标识",
-    "设置中心关于页签与废弃清理：新增「关于」页签并迁入在线更新与版本/环境信息复制；标记「文件夹镜像」卡片为废弃并从新建画廊移除；内置插件 builtin.desktop-organizer、builtin.mail、builtin.todo 同步升级至 1.1.0",
-    "剪贴板图片历史与原生监听（PR #16）：新增 Win32 零轮询剪贴板监听、DIB/PNG 编解码、tdclip 只读图片协议、图片预览回写与孤儿文件回收，支持多选批量删除与右键菜单",
-    "桌面整理增强（PR #15）：支持双向原生拖放复制（外部拖入复制与 OLE 拖出复制）、常驻预热 Shell STA 通道极速打开、修改时间与大小展示、InfoTip 提示及按修改日期排序",
-    "机械轮转舞台修复：修复 API 说明弹窗在悬停离开时被误关的问题，以及第 2 张卡片底边压盖第 3 张卡片金色边框的裁切问题；收口预览态交互语义",
-    "工程规范与代码治理：新增 AGENTS.md 仓库规范，拆分 commands.rs 与 shell_ops.rs 为领域子模块并补齐 unsafe SAFETY 注释；清理 docs/designs 过程稿并修复 clipboard_image 8 处 clippy 警告"
+    "AI 助手一期（架构与对话卡片）：新增 builtin.ai 内置对话卡片（默认开启，含老用户一次性自动迁移）、DPAPI 加密密钥存储、OpenAI 兼容 / Anthropic / Gemini / Ollama 四协议流式代理与模型列表自动拉取、风险确认闸门、动态敏感数据 AI 授权矩阵（vault 永久硬隔离）及全局悬浮 Command Bar（Ctrl+Alt+Space）",
+    "AI 助手二期与多模态：新增长期偏好记忆（ai_memories）、自定义与内置快捷指令模板（ai_presets）、会话关键词搜索与行内重命名、@卡片 主动引用上下文、事件驱动自动化规则（动态 emit 事件选择器与防自激冷却），以及位图图片附件上传/粘贴/拖拽多模态对话",
+    "AI 助手三期：新增桌面主题与布局级自然语言控制工具（deck_list_themes / deck_set_theme / deck_set_appearance / deck_set_card_visibility）、基于既有回环网关的内置轻量 MCP Server（/v1/mcp，支持一键直写剪贴板复制完整配置）、剪贴板图片（tdclip）多模态识图转待办、全局划词唤起 AI（Ctrl+Alt+A）及浏览器原生语音输入",
+    "设置中心「网关与总线」与「存储与缓存」：将本地回环网关与卡片总线能力目录从「提醒」拆出为独立一级页签，补全 /v1/health、/v1/capabilities、/v1/call、/v1/events、/v1/mcp 全量路由说明并统一占位符；新增存储用量扫描、缓存分类清理、SQLite VACUUM 整理与启动后台轻量维护",
+    "插件生态与开发体验（PR #17 合并与修复）：移除内置原生剪贴板卡片并支持开发态本地插件调试目录只读挂载；新增专用 open_http_url 安全跳转命令、tdclip.localhost 缩略图协议放行、大图灯箱 Esc 关闭、剪贴板动态配额持久化，以及 AI 卡片原生渲染、无损全屏展开与机械轮转舞台通用模态驻留保护"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v2.1.0-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "a32a87eb8466cc0d049ffd5789df1d63e76250d5d62bce1bd6c0b30cb34ceed8",
-      "size": 14200087,
-      "sizeText": "13.54 MiB"
-    },
-    {
-      "name": "DeckPane-v2.1.0-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "e4ac69e3180c6afcc4252a8219d4c67d1275142da636c7f1f03c04e1fb2ad1db",
-      "size": 12586440,
-      "sizeText": "12.00 MiB"
-    }
-  ]
+  "artifacts": []
 }
