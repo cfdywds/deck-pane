@@ -11,11 +11,15 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-/// 文本/链接类剪贴板历史保留上限
-const MAX_TEXT_ENTRIES: i64 = 200;
+/// 文本/链接类剪贴板历史默认保留上限
+const DEFAULT_MAX_TEXT_ENTRIES: i64 = 200;
+const MIN_TEXT_ENTRIES: i64 = 10;
+const MAX_TEXT_ENTRIES_CAP: i64 = 2000;
 
-/// 图片类剪贴板历史保留上限
-const MAX_IMAGE_ENTRIES: i64 = 30;
+/// 图片类剪贴板历史默认保留上限
+const DEFAULT_MAX_IMAGE_ENTRIES: i64 = 30;
+const MIN_IMAGE_ENTRIES: i64 = 5;
+const MAX_IMAGE_ENTRIES_CAP: i64 = 300;
 
 /// 单调递增序列，确保同一毫秒/纳秒内连续写入时排序稳定
 static MONOTONIC_SEQ: AtomicI64 = AtomicI64::new(0);
@@ -34,6 +38,8 @@ pub struct ClipboardEntry {
 /// 剪贴板历史 SQLite 管理器
 pub struct ClipboardDb {
     conn: Connection,
+    max_text_entries: i64,
+    max_image_entries: i64,
 }
 
 impl ClipboardDb {
@@ -61,7 +67,122 @@ impl ClipboardDb {
             ON clipboard_history (image_path) WHERE image_path IS NOT NULL;",
         )
         .map_err(|e| e.to_string())?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            max_text_entries: DEFAULT_MAX_TEXT_ENTRIES,
+            max_image_entries: DEFAULT_MAX_IMAGE_ENTRIES,
+        })
+    }
+
+    /// 更新文本与图片保留上限并立即按新配额裁剪未星标条目（返回实际删除行数与孤儿图片列表）
+    pub fn set_limits(
+        &mut self,
+        max_text: Option<i64>,
+        max_images: Option<i64>,
+    ) -> Result<(usize, Vec<String>), String> {
+        if let Some(limit) = max_text {
+            self.max_text_entries = limit.clamp(MIN_TEXT_ENTRIES, MAX_TEXT_ENTRIES_CAP);
+        }
+        if let Some(limit) = max_images {
+            self.max_image_entries = limit.clamp(MIN_IMAGE_ENTRIES, MAX_IMAGE_ENTRIES_CAP);
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let mut candidate_images = Vec::new();
+        let img_deleted = Self::evict_overflow_in_tx(
+            &tx,
+            "image",
+            self.max_image_entries,
+            &mut candidate_images,
+        )?;
+        let text_deleted =
+            Self::evict_overflow_in_tx(&tx, "text", self.max_text_entries, &mut candidate_images)?;
+        let orphans = Self::collect_unreferenced_images(&tx, candidate_images)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((img_deleted + text_deleted, orphans))
+    }
+
+    /// 在已有事务内按类型执行未星标条目配额淘汰，返回删除行数并收集被淘汰条目的图片路径
+    fn evict_overflow_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        kind: &str,
+        limit: i64,
+        candidate_images: &mut Vec<String>,
+    ) -> Result<usize, String> {
+        let deleted = if kind == "image" {
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT image_path FROM clipboard_history
+                         WHERE kind = 'image' AND pinned = 0 AND image_path IS NOT NULL
+                           AND id NOT IN (
+                             SELECT id FROM clipboard_history
+                             WHERE kind = 'image' AND pinned = 0
+                             ORDER BY created_at DESC, rowid DESC
+                             LIMIT ?1
+                           )",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let evicted = stmt
+                    .query_map(params![limit], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                for path in evicted {
+                    let path = path.map_err(|e| e.to_string())?;
+                    if !path.trim().is_empty() {
+                        candidate_images.push(path);
+                    }
+                }
+            }
+            tx.execute(
+                "DELETE FROM clipboard_history
+                 WHERE kind = 'image' AND pinned = 0 AND id NOT IN (
+                   SELECT id FROM clipboard_history
+                   WHERE kind = 'image' AND pinned = 0
+                   ORDER BY created_at DESC, rowid DESC
+                   LIMIT ?1
+                 )",
+                params![limit],
+            )
+            .map_err(|e| e.to_string())?
+        } else {
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT image_path FROM clipboard_history
+                         WHERE kind != 'image' AND pinned = 0 AND image_path IS NOT NULL
+                           AND id NOT IN (
+                             SELECT id FROM clipboard_history
+                             WHERE kind != 'image' AND pinned = 0
+                             ORDER BY created_at DESC, rowid DESC
+                             LIMIT ?1
+                           )",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let evicted = stmt
+                    .query_map(params![limit], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                for path in evicted {
+                    let path = path.map_err(|e| e.to_string())?;
+                    if !path.trim().is_empty() {
+                        candidate_images.push(path);
+                    }
+                }
+            }
+            tx.execute(
+                "DELETE FROM clipboard_history
+                 WHERE kind != 'image' AND pinned = 0 AND id NOT IN (
+                   SELECT id FROM clipboard_history
+                   WHERE kind != 'image' AND pinned = 0
+                   ORDER BY created_at DESC, rowid DESC
+                   LIMIT ?1
+                 )",
+                params![limit],
+            )
+            .map_err(|e| e.to_string())?
+        };
+        Ok(deleted)
     }
 
     /// 写入剪贴板历史并强制执行配额淘汰（文本上限 200 / 图片上限 30，星标条目豁免）
@@ -112,75 +233,14 @@ impl ClipboardDb {
         }
 
         if kind == "image" {
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT image_path FROM clipboard_history
-                         WHERE kind = 'image' AND pinned = 0 AND image_path IS NOT NULL
-                           AND id NOT IN (
-                             SELECT id FROM clipboard_history
-                             WHERE kind = 'image' AND pinned = 0
-                             ORDER BY created_at DESC, rowid DESC
-                             LIMIT ?1
-                           )",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let evicted = stmt
-                    .query_map(params![MAX_IMAGE_ENTRIES], |r| r.get::<_, String>(0))
-                    .map_err(|e| e.to_string())?;
-                for path in evicted {
-                    let path = path.map_err(|e| e.to_string())?;
-                    if !path.trim().is_empty() {
-                        candidate_images.push(path);
-                    }
-                }
-            }
-            tx.execute(
-                "DELETE FROM clipboard_history
-                 WHERE kind = 'image' AND pinned = 0 AND id NOT IN (
-                   SELECT id FROM clipboard_history
-                   WHERE kind = 'image' AND pinned = 0
-                   ORDER BY created_at DESC, rowid DESC
-                   LIMIT ?1
-                 )",
-                params![MAX_IMAGE_ENTRIES],
-            )
-            .map_err(|e| e.to_string())?;
+            Self::evict_overflow_in_tx(
+                &tx,
+                "image",
+                self.max_image_entries,
+                &mut candidate_images,
+            )?;
         } else {
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT image_path FROM clipboard_history
-                         WHERE kind != 'image' AND pinned = 0 AND image_path IS NOT NULL
-                           AND id NOT IN (
-                             SELECT id FROM clipboard_history
-                             WHERE kind != 'image' AND pinned = 0
-                             ORDER BY created_at DESC, rowid DESC
-                             LIMIT ?1
-                           )",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let evicted = stmt
-                    .query_map(params![MAX_TEXT_ENTRIES], |r| r.get::<_, String>(0))
-                    .map_err(|e| e.to_string())?;
-                for path in evicted {
-                    let path = path.map_err(|e| e.to_string())?;
-                    if !path.trim().is_empty() {
-                        candidate_images.push(path);
-                    }
-                }
-            }
-            tx.execute(
-                "DELETE FROM clipboard_history
-                 WHERE kind != 'image' AND pinned = 0 AND id NOT IN (
-                   SELECT id FROM clipboard_history
-                   WHERE kind != 'image' AND pinned = 0
-                   ORDER BY created_at DESC, rowid DESC
-                   LIMIT ?1
-                 )",
-                params![MAX_TEXT_ENTRIES],
-            )
-            .map_err(|e| e.to_string())?;
+            Self::evict_overflow_in_tx(&tx, "text", self.max_text_entries, &mut candidate_images)?;
         }
 
         let orphan_images = Self::collect_unreferenced_images(&tx, candidate_images)?;
@@ -736,6 +796,49 @@ mod tests {
                 Some("img-30.png".to_string()),
             ))
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_limits_trims_overflow_and_returns_orphan_images() {
+        let dir = std::env::temp_dir().join("deckpane_clip_set_limits_test");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = ClipboardDb::open(&dir.join("clip.db")).unwrap();
+
+        for i in 0..8 {
+            db.insert_entry(
+                &format!("img-{i}"),
+                "image",
+                "图片 100×100",
+                Some(&format!("img-{i}.png")),
+                false,
+            )
+            .unwrap();
+        }
+
+        for i in 0..14 {
+            db.insert_entry(
+                &format!("txt-{i}"),
+                "text",
+                &format!("文本 {i}"),
+                None,
+                false,
+            )
+            .unwrap();
+        }
+
+        // 将图片配额下调至 5、文本配额下调至 10，应淘汰 3 张图片 + 4 条文本
+        let (deleted, orphans) = db.set_limits(Some(10), Some(5)).unwrap();
+        assert_eq!(deleted, 7);
+        assert_eq!(orphans.len(), 3);
+        assert!(orphans.contains(&"img-0.png".to_string()));
+        assert!(orphans.contains(&"img-1.png".to_string()));
+        assert!(orphans.contains(&"img-2.png".to_string()));
+
+        assert_eq!(db.query("image", "").unwrap().len(), 5);
+        assert_eq!(db.query("text", "").unwrap().len(), 10);
 
         std::fs::remove_dir_all(&dir).ok();
     }

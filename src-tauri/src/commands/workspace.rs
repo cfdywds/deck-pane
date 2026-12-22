@@ -328,6 +328,7 @@ pub fn reload_plugins_state(
     let _ = app.emit("state:plugins-updated", &scanned);
     drop(guard);
     sync_privacy_domains(app, state, false);
+    crate::sync_clipboard_watcher(app);
     Ok(scanned)
 }
 
@@ -545,6 +546,10 @@ pub fn save_settings(
         .unwrap_or(false);
     if privacy_timeout_changed {
         broadcast_privacy(&app, &state);
+    }
+
+    if prev_settings.enabled_plugins != settings.enabled_plugins {
+        crate::sync_clipboard_watcher(&app);
     }
 
     let _ = app.emit("state:settings-updated", &settings);

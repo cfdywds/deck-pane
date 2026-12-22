@@ -1045,6 +1045,21 @@ export function clearClipboardHistory(params?: {
   );
 }
 
+/** 更新剪贴板历史文本与图片保留上限，立即裁剪超出配额的未星标记录 */
+export function setClipboardLimits(params: {
+  maxText?: number;
+  maxImages?: number;
+}): Promise<void> {
+  return safeInvoke(
+    "set_clipboard_limits",
+    {
+      maxText: params.maxText ?? null,
+      maxImages: params.maxImages ?? null,
+    },
+    () => undefined,
+  );
+}
+
 /** 按需同步一次系统剪贴板（支持文本、链接与图片）至历史库 */
 export function syncSystemClipboard(): Promise<boolean> {
   return safeInvoke("sync_system_clipboard", undefined, () => false);

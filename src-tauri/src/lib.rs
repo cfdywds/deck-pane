@@ -15,6 +15,7 @@ use crate::commands::DockSettingsData;
 use crate::commands::DrawerTrigger;
 use crate::commands::VaultSession;
 use crate::plugins::loader::scan_plugin_dirs_with_sources;
+use crate::plugins::loader::LoadedPlugin;
 use crate::storage::clipboard_db::ClipboardDb;
 use crate::storage::mail_db::MailDb;
 use crate::storage::notes::NotesStore;
@@ -107,6 +108,82 @@ impl RuntimeHandles {
         }
         self.edge_handle.take();
         self.autostart_menu_item.take();
+    }
+}
+
+/// 判断当前是否需要运行后台剪贴板监听：仅当存在已启用且声明 `clipboard.read` 权限的插件时才启用
+pub fn should_run_clipboard_watcher(plugins: &[LoadedPlugin], enabled_plugins: &[String]) -> bool {
+    plugins.iter().any(|plugin| {
+        enabled_plugins.contains(&plugin.manifest.id)
+            && plugin
+                .manifest
+                .permissions
+                .iter()
+                .any(|perm| perm == "clipboard.read")
+    })
+}
+
+/// 启动 Windows 原生零轮询剪贴板监听（AddClipboardFormatListener + 防抖 + 防重入补扫）
+fn spawn_clipboard_watcher_handle(app: &AppHandle) -> Result<ClipboardWatcherHandle, String> {
+    let clip_app = app.clone();
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(AtomicBool::new(false));
+    start_clipboard_watcher(move || {
+        pending.store(true, Ordering::SeqCst);
+        if in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let app_clone = clip_app.clone();
+        let in_flight_clone = Arc::clone(&in_flight);
+        let pending_clone = Arc::clone(&pending);
+        tauri::async_runtime::spawn_blocking(move || loop {
+            pending_clone.store(false, Ordering::SeqCst);
+            if let Err(err) = commands::sync_system_clipboard_blocking(&app_clone) {
+                eprintln!("[clipboard-watcher] 自动同步剪贴板失败: {err}");
+            }
+            if !pending_clone.load(Ordering::SeqCst) {
+                in_flight_clone.store(false, Ordering::SeqCst);
+                // 释放锁后再二次检查 pending，消除极窄并发漏检窗口
+                if pending_clone.load(Ordering::SeqCst)
+                    && in_flight_clone
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        });
+    })
+}
+
+/// 根据当前已加载与已启用插件权限，按需动态启停系统剪贴板监听线程
+pub fn sync_clipboard_watcher(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let Some(handles_state) = app.try_state::<Mutex<RuntimeHandles>>() else {
+        return;
+    };
+    let plugins_snapshot = state.plugins.lock().map(|g| g.clone()).unwrap_or_default();
+    let settings = commands::load_settings_from_paths(&state.paths).unwrap_or_default();
+    let needed = should_run_clipboard_watcher(&plugins_snapshot, &settings.enabled_plugins);
+
+    let Ok(mut handles) = handles_state.lock() else {
+        return;
+    };
+    if needed && handles.clipboard_watcher.is_none() {
+        match spawn_clipboard_watcher_handle(app) {
+            Ok(watcher) => handles.clipboard_watcher = Some(watcher),
+            Err(err) => eprintln!("[clipboard-watcher] 动态启动剪贴板监听失败: {err}"),
+        }
+    } else if !needed {
+        if let Some(mut watcher) = handles.clipboard_watcher.take() {
+            watcher.stop();
+        }
     }
 }
 
@@ -855,50 +932,21 @@ pub fn run() {
                     Err(err) => eprintln!("[desktop-watcher] 启动桌面目录监听失败: {err}"),
                 }
             }
-            // 启动 Windows 原生零轮询剪贴板监听（AddClipboardFormatListener + 防抖 + 防重入补扫）
+            // 按需启动 Windows 原生零轮询剪贴板监听：仅当存在已启用且声明了 clipboard.read 的插件时才运行
             {
-                let clip_app = app.handle().clone();
-                let in_flight = Arc::new(AtomicBool::new(false));
-                let pending = Arc::new(AtomicBool::new(false));
-                match start_clipboard_watcher(move || {
-                    pending.store(true, Ordering::SeqCst);
-                    if in_flight
-                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_err()
-                    {
-                        return;
-                    }
-                    let app_clone = clip_app.clone();
-                    let in_flight_clone = Arc::clone(&in_flight);
-                    let pending_clone = Arc::clone(&pending);
-                    tauri::async_runtime::spawn_blocking(move || {
-                        loop {
-                            pending_clone.store(false, Ordering::SeqCst);
-                            if let Err(err) = commands::sync_system_clipboard_blocking(&app_clone) {
-                                eprintln!("[clipboard-watcher] 自动同步剪贴板失败: {err}");
-                            }
-                            if !pending_clone.load(Ordering::SeqCst) {
-                                in_flight_clone.store(false, Ordering::SeqCst);
-                                // 释放锁后再二次检查 pending，消除极窄并发漏检窗口
-                                if pending_clone.load(Ordering::SeqCst)
-                                    && in_flight_clone
-                                        .compare_exchange(
-                                            false,
-                                            true,
-                                            Ordering::SeqCst,
-                                            Ordering::SeqCst,
-                                        )
-                                        .is_ok()
-                                {
-                                    continue;
-                                }
-                                break;
-                            }
+                let plugins_snapshot = app
+                    .state::<AppState>()
+                    .plugins
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                if should_run_clipboard_watcher(&plugins_snapshot, &settings.enabled_plugins) {
+                    match spawn_clipboard_watcher_handle(app.handle()) {
+                        Ok(clipboard_watcher) => {
+                            handles.clipboard_watcher = Some(clipboard_watcher)
                         }
-                    });
-                }) {
-                    Ok(clipboard_watcher) => handles.clipboard_watcher = Some(clipboard_watcher),
-                    Err(err) => eprintln!("[clipboard-watcher] 启动系统剪贴板监听失败: {err}"),
+                        Err(err) => eprintln!("[clipboard-watcher] 启动系统剪贴板监听失败: {err}"),
+                    }
                 }
             }
             match spawn_app_hotkey_listener(app.handle(), settings.hotkeys, settings.drawer_trigger)
@@ -1039,6 +1087,7 @@ pub fn run() {
             commands::delete_clipboard_entry,
             commands::delete_clipboard_entries,
             commands::clear_clipboard_history,
+            commands::set_clipboard_limits,
             commands::sync_system_clipboard,
             commands::write_system_clipboard,
             commands::write_system_clipboard_image,
