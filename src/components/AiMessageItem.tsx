@@ -1,7 +1,40 @@
 // AI 对话单条消息渲染与工具步骤归并工具：用户气泡、助手 Markdown（含流式光标）与可折叠工具胶囊
 import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { AiMessage, AiToolCallRecord } from "../shared/aiIpc";
+import type { AiImageAttachment, AiMessage, AiToolCallRecord } from "../shared/aiIpc";
+
+const SAFE_ATTACHMENT_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+function parseUserImages(attachmentsJson?: string | null): AiImageAttachment[] {
+  if (!attachmentsJson) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(attachmentsJson) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((item): item is AiImageAttachment => {
+      if (!item || typeof item !== "object") {
+        return false;
+      }
+      const img = item as Partial<AiImageAttachment>;
+      return (
+        typeof img.mimeType === "string" &&
+        SAFE_ATTACHMENT_MIMES.has(img.mimeType.toLowerCase()) &&
+        typeof img.dataBase64 === "string" &&
+        img.dataBase64.length > 0
+      );
+    });
+  } catch {
+    return [];
+  }
+}
 import { AiMarkdown } from "./AiMarkdown";
 
 /** 单个工具调用步骤展示模型 */
@@ -196,10 +229,23 @@ export function AiMessageItem({
   toolSteps,
 }: AiMessageItemProps) {
   if (message.role === "user") {
+    const images = parseUserImages(message.attachmentsJson);
     return (
       <div className="flex justify-end">
-        <div className="td-surface-item td-border-soft max-w-[85%] rounded-2xl rounded-tr-sm border px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[var(--td-text-primary)]">
-          {message.content}
+        <div className="td-surface-item td-border-soft max-w-[85%] rounded-2xl rounded-tr-sm border px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[var(--td-text-primary)] space-y-2">
+          {images.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {images.map((img, idx) => (
+                <img
+                  key={`${message.id}-img-${idx}`}
+                  src={`data:${img.mimeType};base64,${img.dataBase64}`}
+                  alt={img.name || `附件图片 ${idx + 1}`}
+                  className="max-h-36 max-w-[220px] rounded-lg border td-border-subtle object-cover"
+                />
+              ))}
+            </div>
+          )}
+          {message.content && <div>{message.content}</div>}
         </div>
       </div>
     );

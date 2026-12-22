@@ -289,6 +289,7 @@ mod tests {
             role: role.to_string(),
             content: content.to_string(),
             tool_calls_json: tool_calls_json.map(|s| s.to_string()),
+            attachments_json: None,
             tool_call_id: if role == "tool" {
                 Some(format!("call-{seq}"))
             } else {

@@ -1,12 +1,13 @@
 // AI 设置页的历史会话管理子组件：展示全部正式与临时会话列表，支持单条删除与批量清理
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Loader2, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
 import {
   aiClearAllSessions,
   aiClearEphemeralSessions,
   aiDeleteSession,
   aiListSessions,
 } from "../shared/aiIpc";
+import { aiRenameSession, aiSearchSessions } from "../shared/aiExtrasIpc";
 import type { AiSession } from "../shared/aiIpc";
 
 const SECTION_CLS = "rounded-2xl td-surface p-5 border td-border-soft space-y-4";
@@ -46,6 +47,9 @@ export function AiHistorySection({ onStatus, onError }: AiHistorySectionProps) {
   const [sessions, setSessions] = useState<AiSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
   const [clearingEphemeral, setClearingEphemeral] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
@@ -55,10 +59,13 @@ export function AiHistorySection({ onStatus, onError }: AiHistorySectionProps) {
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
-  const loadSessions = useCallback(async () => {
+  const loadSessions = useCallback(async (keyword?: string) => {
     setLoading(true);
     try {
-      const list = await aiListSessions(true);
+      const trimmed = (keyword ?? "").trim();
+      const list = trimmed
+        ? await aiSearchSessions(trimmed, true)
+        : await aiListSessions(true);
       setSessions(Array.isArray(list) ? list : []);
     } catch (err) {
       onErrorRef.current?.(errorText("加载 AI 历史列表失败", err));
@@ -66,6 +73,24 @@ export function AiHistorySection({ onStatus, onError }: AiHistorySectionProps) {
       setLoading(false);
     }
   }, []);
+
+  const handleRenameSubmit = async (session: AiSession) => {
+    const nextTitle = editingTitle.trim();
+    if (!nextTitle) {
+      setEditingId(null);
+      return;
+    }
+    try {
+      const updated = await aiRenameSession(session.id, nextTitle);
+      setSessions((prev) =>
+        prev.map((item) => (item.id === session.id ? updated : item)),
+      );
+      setEditingId(null);
+      onStatusRef.current?.(`已重命名为「${updated.title}」`);
+    } catch (err) {
+      onErrorRef.current?.(errorText("重命名会话失败", err));
+    }
+  };
 
   useEffect(() => {
     void loadSessions();
@@ -124,13 +149,42 @@ export function AiHistorySection({ onStatus, onError }: AiHistorySectionProps) {
         <button
           type="button"
           data-testid="ai-history-refresh-btn"
-          onClick={() => void loadSessions()}
+          onClick={() => void loadSessions(searchQuery)}
           disabled={loading || actionBusy}
           className={`${BTN_CLS} py-1 text-[0.6875rem]`}
         >
           <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
         </button>
+      </div>
+
+      <div className="flex items-center gap-2 rounded-lg td-input-surface border td-border-soft px-2.5 py-1.5">
+        <Search className="w-3.5 h-3.5 shrink-0 text-[var(--td-text-muted)]" />
+        <input
+          type="text"
+          data-testid="ai-history-search-input"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              void loadSessions(searchQuery);
+            }
+          }}
+          placeholder="搜索历史标题或消息正文（回车搜索）"
+          className="w-full bg-transparent text-xs text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              void loadSessions("");
+            }}
+            className="text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {loading && sessions.length === 0 ? (
@@ -157,29 +211,78 @@ export function AiHistorySection({ onStatus, onError }: AiHistorySectionProps) {
               className={`${ROW_CLS} flex items-center justify-between gap-2`}
             >
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-[var(--td-text-primary)] truncate">
-                    {session.title || "未命名会话"}
-                  </span>
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] border td-border-subtle ${
-                      session.ephemeral
-                        ? "text-[var(--td-text-muted)]"
-                        : "text-[var(--td-accent)]"
-                    }`}
-                  >
-                    {session.ephemeral ? "临时" : "对话"}
-                  </span>
-                  {session.summary && (
-                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] border td-border-subtle text-[var(--td-text-muted)]">
-                      已压缩
+                {editingId === session.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={editingTitle}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          void handleRenameSubmit(session);
+                        } else if (e.key === "Escape") {
+                          setEditingId(null);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded px-1.5 py-0.5 text-xs td-input-surface border td-border-soft text-[var(--td-text-primary)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      aria-label="保存标题"
+                      onClick={() => void handleRenameSubmit(session)}
+                      className="p-1 text-[var(--td-accent)] cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="取消重命名"
+                      onClick={() => setEditingId(null)}
+                      className="p-1 text-[var(--td-text-muted)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-[var(--td-text-primary)] truncate">
+                      {session.title || "未命名会话"}
                     </span>
-                  )}
-                </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] border td-border-subtle ${
+                        session.ephemeral
+                          ? "text-[var(--td-text-muted)]"
+                          : "text-[var(--td-accent)]"
+                      }`}
+                    >
+                      {session.ephemeral ? "临时" : "对话"}
+                    </span>
+                    {session.summary && (
+                      <span className="shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] border td-border-subtle text-[var(--td-text-muted)]">
+                        已压缩
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div className={`${LABEL_CLS} mt-0.5`}>
                   更新于 {formatSessionTime(session.updatedAt)}
                 </div>
               </div>
+              {editingId !== session.id && (
+                <button
+                  type="button"
+                  aria-label={`重命名会话 ${session.title || session.id}`}
+                  data-testid={`ai-history-rename-${session.id}`}
+                  onClick={() => {
+                    setEditingId(session.id);
+                    setEditingTitle(session.title || "");
+                  }}
+                  disabled={actionBusy}
+                  className="shrink-0 rounded-lg p-1.5 text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] td-surface-hover cursor-pointer disabled:opacity-50"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`删除会话 ${session.title || session.id}`}

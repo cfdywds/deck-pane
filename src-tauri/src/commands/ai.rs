@@ -22,6 +22,8 @@ use crate::ai::orchestrator::ChatTurnParams;
 use crate::ai::providers;
 use crate::ai::secrets::AiSecretsStore;
 use crate::ai::store::AiStore;
+use crate::ai::types::validate_image_attachments;
+use crate::ai::types::AiImageAttachment;
 use crate::ai::types::AiMessage;
 use crate::ai::types::AiModelInfo;
 use crate::ai::types::AiProviderConfig;
@@ -85,6 +87,8 @@ pub struct AiChatStreamInput {
     pub session_id: String,
     pub user_text: String,
     pub provider_id: Option<String>,
+    #[serde(default)]
+    pub images: Vec<AiImageAttachment>,
 }
 
 /// Command Bar 快速执行指令的入参（对齐 `AiQuickRunInput`）
@@ -94,6 +98,8 @@ pub struct AiQuickRunInput {
     pub request_id: String,
     pub user_text: String,
     pub provider_id: Option<String>,
+    #[serde(default)]
+    pub images: Vec<AiImageAttachment>,
 }
 
 /// Command Bar 快速执行的返回载荷
@@ -258,7 +264,24 @@ fn emit_stream_error(app: &AppHandle, request_id: &str, session_id: &str, messag
     let _ = app.emit(orchestrator::STREAM_EVENT_NAME, &event);
 }
 
+/// 校验图片附件并在无文字有图片时自动补全默认提示词
+fn normalize_user_input(
+    user_text: String,
+    images: &[AiImageAttachment],
+    empty_err: &str,
+) -> Result<String, String> {
+    validate_image_attachments(images)?;
+    if user_text.trim().is_empty() {
+        if images.is_empty() {
+            return Err(empty_err.to_string());
+        }
+        return Ok(orchestrator::DEFAULT_IMAGE_USER_PROMPT.to_string());
+    }
+    Ok(user_text)
+}
+
 /// 构造参数并异步启动单轮对话编排；失败时向前端补发 `AiStreamEvent::Error`
+#[allow(clippy::too_many_arguments)]
 fn dispatch_chat_turn(
     app: &AppHandle,
     state: &AppState,
@@ -266,6 +289,7 @@ fn dispatch_chat_turn(
     request_id: String,
     session_id: String,
     user_text: String,
+    images: Vec<AiImageAttachment>,
     requested_provider_id: Option<String>,
 ) -> Result<(), String> {
     let built = (|| -> Result<ChatTurnParams, String> {
@@ -292,6 +316,7 @@ fn dispatch_chat_turn(
             request_id: request_id.clone(),
             session_id: session_id.clone(),
             user_text,
+            images,
             provider,
             api_key,
             summary_provider,
@@ -581,16 +606,15 @@ pub fn ai_chat_stream(
     state: State<'_, AppState>,
     runtime: State<'_, Arc<AiRuntime>>,
 ) -> Result<(), String> {
-    if input.user_text.trim().is_empty() {
-        return Err("发送内容不能为空".to_string());
-    }
+    let user_text = normalize_user_input(input.user_text, &input.images, "发送内容不能为空")?;
     dispatch_chat_turn(
         &app,
         &state,
         runtime.inner(),
         input.request_id,
         input.session_id,
-        input.user_text,
+        user_text,
+        input.images,
         input.provider_id,
     )
 }
@@ -622,14 +646,12 @@ pub fn ai_quick_run(
     state: State<'_, AppState>,
     runtime: State<'_, Arc<AiRuntime>>,
 ) -> Result<AiQuickRunOutput, String> {
-    if input.user_text.trim().is_empty() {
-        return Err("指令内容不能为空".to_string());
-    }
+    let user_text = normalize_user_input(input.user_text, &input.images, "指令内容不能为空")?;
     let store = ai_store(&state);
     let _ = store.clear_ephemeral_sessions(QUICK_RUN_EPHEMERAL_KEEP_LIMIT);
     let session = store.create_session(
         &orchestrator::new_ai_id("sess"),
-        &orchestrator::make_session_title(&input.user_text),
+        &orchestrator::make_session_title(&user_text),
         true,
         now_millis(),
     )?;
@@ -639,7 +661,8 @@ pub fn ai_quick_run(
         runtime.inner(),
         input.request_id,
         session.id.clone(),
-        input.user_text,
+        user_text,
+        input.images,
         input.provider_id,
     )?;
     Ok(AiQuickRunOutput {
@@ -764,5 +787,25 @@ mod tests {
             .auto_compact_threshold_pct,
             0
         );
+    }
+
+    #[test]
+    fn normalize_user_input_handles_image_only_and_validation() {
+        let img = AiImageAttachment {
+            mime_type: "image/png".to_string(),
+            data_base64: "AAAA".to_string(),
+            name: None,
+        };
+        assert!(normalize_user_input("   ".to_string(), &[], "空").is_err());
+        assert_eq!(
+            normalize_user_input("  ".to_string(), &[img], "空").unwrap(),
+            orchestrator::DEFAULT_IMAGE_USER_PROMPT
+        );
+        let svg = AiImageAttachment {
+            mime_type: "image/svg+xml".to_string(),
+            data_base64: "PHN2Zz4=".to_string(),
+            name: None,
+        };
+        assert!(normalize_user_input("分析".to_string(), &[svg], "空").is_err());
     }
 }

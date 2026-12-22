@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS ai_messages (
     tool_calls_json TEXT,
     tool_call_id TEXT,
     token_est INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    attachments_json TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_messages_session_seq
@@ -92,10 +93,11 @@ impl AiStore {
         Ok(conn)
     }
 
-    /// 初始化 `ai_providers`、`ai_sessions`、`ai_messages` 表与索引
+    /// 初始化 `ai_providers`、`ai_sessions`、`ai_messages` 表与索引，并兼容老库缺失列迁移
     pub fn init_schema(conn: &Connection) -> Result<(), String> {
         conn.execute_batch(INIT_SCHEMA_SQL)
-            .map_err(|e| format!("初始化 AI 数据库表结构失败：{e}"))
+            .map_err(|e| format!("初始化 AI 数据库表结构失败：{e}"))?;
+        ensure_message_attachments_column(conn)
     }
 
     /// 查询全部服务商配置（按创建时间升序）
@@ -348,7 +350,7 @@ impl AiStore {
         Ok(changed)
     }
 
-    /// 在事务内为指定会话追加一条消息（自动分配 `MAX(seq) + 1` 并同步刷新会话 `updated_at`）
+    /// 在事务内为指定会话追加一条消息（默认无图片附件，兼容既有调用）
     #[allow(clippy::too_many_arguments)]
     pub fn append_message(
         &self,
@@ -358,6 +360,33 @@ impl AiStore {
         content: &str,
         tool_calls_json: Option<&str>,
         tool_call_id: Option<&str>,
+        token_est: usize,
+        created_at: i64,
+    ) -> Result<AiMessage, String> {
+        self.append_message_with_attachments(
+            id,
+            session_id,
+            role,
+            content,
+            tool_calls_json,
+            tool_call_id,
+            None,
+            token_est,
+            created_at,
+        )
+    }
+
+    /// 在事务内为指定会话追加一条可携带图片附件 JSON 的消息（自动分配 `MAX(seq) + 1` 并刷新会话 `updated_at`）
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_message_with_attachments(
+        &self,
+        id: &str,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        tool_calls_json: Option<&str>,
+        tool_call_id: Option<&str>,
+        attachments_json: Option<&str>,
         token_est: usize,
         created_at: i64,
     ) -> Result<AiMessage, String> {
@@ -378,8 +407,8 @@ impl AiStore {
         tx.execute(
             "INSERT INTO ai_messages (
                 id, session_id, seq, role, content, tool_calls_json,
-                tool_call_id, token_est, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                tool_call_id, token_est, created_at, attachments_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 session_id,
@@ -390,6 +419,7 @@ impl AiStore {
                 tool_call_id,
                 token_est_i64,
                 created_at,
+                attachments_json,
             ],
         )
         .map_err(|e| format!("写入会话消息失败：{e}"))?;
@@ -410,6 +440,7 @@ impl AiStore {
             tool_call_id: tool_call_id.map(str::to_string),
             token_est,
             created_at,
+            attachments_json: attachments_json.map(str::to_string),
         })
     }
 
@@ -419,7 +450,7 @@ impl AiStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, session_id, seq, role, content, tool_calls_json,
-                        tool_call_id, token_est, created_at
+                        tool_call_id, token_est, created_at, attachments_json
                  FROM ai_messages
                  WHERE session_id = ?1
                  ORDER BY seq ASC",
@@ -431,6 +462,27 @@ impl AiStore {
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| format!("读取会话消息记录失败：{e}"))
     }
+}
+
+/// 兼容老库：检查 `ai_messages` 表是否包含 `attachments_json` 列，缺失则自动补齐
+fn ensure_message_attachments_column(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(ai_messages)")
+        .map_err(|e| format!("检查 ai_messages 表结构失败：{e}"))?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(1))
+        .map_err(|e| format!("读取 ai_messages 列信息失败：{e}"))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| format!("解析 ai_messages 列信息失败：{e}"))?;
+    drop(stmt);
+    if !columns
+        .iter()
+        .any(|col| col.eq_ignore_ascii_case("attachments_json"))
+    {
+        conn.execute_batch("ALTER TABLE ai_messages ADD COLUMN attachments_json TEXT")
+            .map_err(|e| format!("迁移 ai_messages.attachments_json 列失败：{e}"))?;
+    }
+    Ok(())
 }
 
 /// 服务商协议枚举转数据库字符串
@@ -516,6 +568,7 @@ fn map_message_row(row: &Row<'_>) -> rusqlite::Result<AiMessage> {
         tool_call_id: row.get(6)?,
         token_est,
         created_at: row.get(8)?,
+        attachments_json: row.get(9)?,
     })
 }
 
@@ -746,5 +799,64 @@ mod tests {
         assert!(store.list_messages("s1").unwrap().is_empty());
         assert!(store.list_messages("s2").unwrap().is_empty());
         assert_eq!(store.list_providers().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_messages_table_migrates_attachments_json_column() {
+        let temp = TempDbDir::new("legacy-attachments");
+        let db_path = temp.path.join("ai.db");
+        // 模拟不包含 attachments_json 列的老表结构与既有数据
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE ai_sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    summary TEXT,
+                    summary_upto_seq INTEGER NOT NULL DEFAULT 0,
+                    ephemeral INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE ai_messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    tool_calls_json TEXT,
+                    tool_call_id TEXT,
+                    token_est INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO ai_sessions VALUES ('s1', '旧会话', NULL, 0, 0, 100, 100);
+                INSERT INTO ai_messages VALUES ('m1', 's1', 1, 'user', '旧消息', NULL, NULL, 3, 110);",
+            )
+            .unwrap();
+        }
+
+        let store = AiStore::new(db_path);
+        let att_json = r#"[{"mimeType":"image/png","dataBase64":"AAAA","name":"a.png"}]"#;
+        let saved = store
+            .append_message_with_attachments(
+                "m2",
+                "s1",
+                "user",
+                "带图消息",
+                None,
+                None,
+                Some(att_json),
+                1005,
+                120,
+            )
+            .unwrap();
+        assert_eq!(saved.seq, 2);
+        assert_eq!(saved.attachments_json.as_deref(), Some(att_json));
+
+        let messages = store.list_messages("s1").unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "旧消息");
+        assert_eq!(messages[0].attachments_json, None);
+        assert_eq!(messages[1].attachments_json.as_deref(), Some(att_json));
     }
 }

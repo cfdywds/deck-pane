@@ -1,5 +1,6 @@
 //! AI Provider 适配器：模型拉取、连通性探测与 4 类协议流式对话代理
 
+use crate::ai::types::AiImageAttachment;
 use crate::ai::types::AiModelInfo;
 use crate::ai::types::AiProviderConfig;
 use crate::ai::types::AiProviderKind;
@@ -34,6 +35,8 @@ pub struct ProviderChatMessage {
     pub content: String,
     pub tool_calls: Vec<AiToolCallRecord>,
     pub tool_call_id: Option<String>,
+    /// 随用户消息发送的多模态位图图片附件
+    pub images: Vec<AiImageAttachment>,
 }
 
 /// 单轮流式对话聚合结果
@@ -73,6 +76,18 @@ fn make_call(id: String, name: &str, args: String) -> AiToolCallRecord {
 /// 解析工具参数 JSON 字符串，失败时回退为空对象
 fn parse_args(raw: &str) -> Value {
     serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({}))
+}
+
+/// 去除可能误带的 `data:...;base64,` 前缀，返回纯 base64 字符串
+fn raw_image_base64(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("data:") {
+        trimmed
+            .split_once(";base64,")
+            .map_or(trimmed, |(_, data)| data.trim())
+    } else {
+        trimmed
+    }
 }
 
 /// 根据模型 ID 启发式推断上下文窗口大小（token）
@@ -363,6 +378,29 @@ fn build_openai_body(
                 }
             }).collect();
             out.push(json!({"role": "assistant", "content": m.content, "tool_calls": calls}));
+        } else if m.role == "user" && !m.images.is_empty() {
+            if ollama {
+                let images: Vec<&str> = m
+                    .images
+                    .iter()
+                    .map(|img| raw_image_base64(&img.data_base64))
+                    .collect();
+                out.push(json!({"role": m.role, "content": m.content, "images": images}));
+            } else {
+                let mut parts = Vec::new();
+                if !m.content.is_empty() {
+                    parts.push(json!({"type": "text", "text": m.content}));
+                }
+                for img in &m.images {
+                    let mime = img.mime_type.trim().to_ascii_lowercase();
+                    let b64 = raw_image_base64(&img.data_base64);
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime};base64,{b64}") }
+                    }));
+                }
+                out.push(json!({"role": m.role, "content": parts}));
+            }
         } else {
             out.push(json!({"role": m.role, "content": m.content}));
         }
@@ -405,6 +443,24 @@ fn build_anthropic_body(
                 bs.push(json!({"type": "tool_use", "id": tc.call_id, "name": tc.tool_name, "input": inp}));
             }
             out.push(json!({"role": "assistant", "content": bs}));
+        } else if m.role == "user" && !m.images.is_empty() {
+            let mut blocks = Vec::new();
+            if !m.content.is_empty() {
+                blocks.push(json!({"type": "text", "text": m.content}));
+            }
+            for img in &m.images {
+                let mime = img.mime_type.trim().to_ascii_lowercase();
+                let b64 = raw_image_base64(&img.data_base64);
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime,
+                        "data": b64
+                    }
+                }));
+            }
+            out.push(json!({"role": m.role, "content": blocks}));
         } else {
             out.push(json!({"role": m.role, "content": m.content}));
         }
@@ -449,7 +505,21 @@ fn build_gemini_body(
             }
             contents.push(json!({"role": "model", "parts": parts}));
         } else {
-            contents.push(json!({"role": "user", "parts": [{"text": m.content}]}));
+            let mut parts = Vec::new();
+            if !m.content.is_empty() || m.images.is_empty() {
+                parts.push(json!({"text": m.content}));
+            }
+            for img in &m.images {
+                let mime = img.mime_type.trim().to_ascii_lowercase();
+                let b64 = raw_image_base64(&img.data_base64);
+                parts.push(json!({
+                    "inlineData": {
+                        "mimeType": mime,
+                        "data": b64
+                    }
+                }));
+            }
+            contents.push(json!({"role": "user", "parts": parts}));
         }
     }
     let mut body = json!({"contents": contents});
@@ -883,5 +953,95 @@ mod tests {
         assert!(a.starts_with("gemini_call_"));
         assert!(b.starts_with("gemini_call_"));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn provider_bodies_serialize_user_images_and_keep_openai_text_plain() {
+        let img = AiImageAttachment {
+            mime_type: "image/png".to_string(),
+            data_base64: "iVBORw0KGgo=".to_string(),
+            name: Some("shot.png".to_string()),
+        };
+        let with_img = ProviderChatMessage {
+            role: "user".to_string(),
+            content: "看图".to_string(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            images: vec![img],
+        };
+        let plain = ProviderChatMessage {
+            role: "user".to_string(),
+            content: "纯文本".to_string(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            images: Vec::new(),
+        };
+
+        // OpenAI：无图保持纯字符串，有图变为 content 数组
+        let openai =
+            build_openai_body("gpt-4o", "", &[plain.clone(), with_img.clone()], &[], false);
+        assert_eq!(openai["messages"][0]["content"], json!("纯文本"));
+        assert_eq!(openai["messages"][1]["content"][0]["type"], json!("text"));
+        assert_eq!(
+            openai["messages"][1]["content"][1]["image_url"]["url"],
+            json!("data:image/png;base64,iVBORw0KGgo=")
+        );
+
+        // Ollama：images 字段仅存纯 base64，无 data URL 前缀
+        let ollama = build_openai_body(
+            "llava",
+            "",
+            &[
+                plain,
+                ProviderChatMessage {
+                    images: vec![AiImageAttachment {
+                        mime_type: "image/png".to_string(),
+                        data_base64: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                        name: None,
+                    }],
+                    ..with_img.clone()
+                },
+            ],
+            &[],
+            true,
+        );
+        assert!(ollama["messages"][0].get("images").is_none());
+        assert_eq!(ollama["messages"][1]["images"], json!(["iVBORw0KGgo="]));
+
+        // Anthropic：content 数组包含 image/source base64 块
+        let anthropic = build_anthropic_body(
+            "claude-3-5-sonnet",
+            "",
+            std::slice::from_ref(&with_img),
+            &[],
+        );
+        assert_eq!(
+            anthropic["messages"][0]["content"][0]["text"],
+            json!("看图")
+        );
+        assert_eq!(
+            anthropic["messages"][0]["content"][1],
+            json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": "iVBORw0KGgo="
+                }
+            })
+        );
+
+        // Gemini：parts 数组包含 inlineData
+        let gemini = build_gemini_body("", &[with_img], &[]);
+        assert_eq!(gemini["contents"][0]["parts"][0]["text"], json!("看图"));
+        assert_eq!(
+            gemini["contents"][0]["parts"][1],
+            json!({
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": "iVBORw0KGgo="
+                }
+            })
+        );
     }
 }

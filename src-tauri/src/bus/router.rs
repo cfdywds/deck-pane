@@ -322,6 +322,7 @@ pub fn publish_bus_event(
         Some(raw) if !raw.trim().is_empty() => Some(validate_open_target(raw)?),
         _ => None,
     };
+    let source_kind = source.kind.clone();
     let state = app.state::<AppState>();
     let record = {
         let mut store = state
@@ -339,6 +340,7 @@ pub fn publish_bus_event(
         })?
     };
     let _ = app.emit("bus:event", &record);
+    crate::ai::extras::dispatch_matching_automations(app, topic, &record.payload, &source_kind);
     Ok(IngestOutcome {
         ok: true,
         seq: record.seq,
