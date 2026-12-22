@@ -266,6 +266,14 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
     settings.privacy.protection = normalize_protection_map(&settings.privacy.protection)
         .into_iter()
         .collect();
+    // 一次性为升级的老用户开启 builtin.ai，写入标记后不再覆盖用户后续手动禁用
+    if !settings.ai_builtin_migrated {
+        if !settings.enabled_plugins.iter().any(|id| id == "builtin.ai") {
+            settings.enabled_plugins.push("builtin.ai".to_string());
+        }
+        settings.ai_builtin_migrated = true;
+        let _ = save_settings_to_paths(paths, &settings);
+    }
     Ok(settings)
 }
 

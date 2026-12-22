@@ -1201,3 +1201,43 @@ fn build_local_sent_input_resolves_contact_display_names() {
     );
     assert_eq!(input.snippet, "准备上线");
 }
+
+#[test]
+fn load_settings_enables_builtin_ai_once_and_respects_manual_disable() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "deck_pane_ai_builtin_migrated_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let exe_dir = dir.join("exe");
+    let data_dir = dir.join("data");
+    fs::create_dir_all(&exe_dir).unwrap();
+    let paths = DataPaths::resolve(Some(&data_dir), &exe_dir);
+    paths.ensure_dirs().unwrap();
+
+    // 模拟旧版 settings.json：不含 builtin.ai 与 aiBuiltinMigrated 标记
+    fs::write(
+        paths.config_dir.join("settings.json"),
+        r#"{"enabledPlugins":["builtin.todo"]}"#,
+    )
+    .unwrap();
+
+    let migrated = load_settings_from_paths(&paths).unwrap();
+    assert!(migrated.ai_builtin_migrated);
+    assert!(migrated.enabled_plugins.iter().any(|id| id == "builtin.ai"));
+
+    // 用户后续手动禁用 builtin.ai（标记保持 true），再次加载不得强行恢复
+    let mut disabled = migrated.clone();
+    disabled.enabled_plugins.retain(|id| id != "builtin.ai");
+    save_settings_to_paths(&paths, &disabled).unwrap();
+
+    let reloaded = load_settings_from_paths(&paths).unwrap();
+    assert!(reloaded.ai_builtin_migrated);
+    assert!(!reloaded.enabled_plugins.iter().any(|id| id == "builtin.ai"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

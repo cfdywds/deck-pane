@@ -2,6 +2,7 @@
 pub mod atomic_json;
 pub mod clipboard_db;
 pub mod mail_db;
+pub mod maintenance;
 pub mod notes;
 pub mod paths;
 pub mod privacy;
