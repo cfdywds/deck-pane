@@ -23,6 +23,7 @@ export interface RpcResponse {
 /** 宿主注入到插件的能力处理器集合 */
 export interface BridgeHandlers {
   shellLaunch?: (params: Record<string, unknown>) => Promise<unknown>;
+  urlOpen?: (params: Record<string, unknown>) => Promise<unknown>;
   netFetch?: (params: Record<string, unknown>) => Promise<unknown>;
   clipboardRead?: (params: Record<string, unknown>) => Promise<unknown>;
   clipboardWrite?: (params: Record<string, unknown>) => Promise<unknown>;
@@ -33,20 +34,38 @@ export interface BridgeHandlers {
   storageSet?: (params: Record<string, unknown>) => Promise<unknown>;
   hitRegionSetShapes?: (params: Record<string, unknown>) => Promise<unknown>;
   cardRequestDrag?: (params: Record<string, unknown>) => Promise<unknown>;
+  uiContextMenu?: (params: Record<string, unknown>) => Promise<unknown>;
+  uiPreviewImage?: (params: Record<string, unknown>) => Promise<unknown>;
   busQuery?: (params: Record<string, unknown>) => Promise<unknown>;
   busPublish?: (params: Record<string, unknown>) => Promise<unknown>;
   busSubscribe?: (params: Record<string, unknown>) => Promise<unknown>;
   busReply?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
-/** 卡片实例本地配置与安全命中/拖拽能力（无需在 manifest 中额外声明系统权限） */
+/** 卡片实例本地配置与安全命中/拖拽/宿主浮层能力（无需在 manifest 中额外声明系统权限） */
 const CARD_SCOPED_METHODS = new Set([
   "storage.get",
   "storage.set",
   "hitRegion.setShapes",
   "card.requestDrag",
+  "ui.contextMenu",
+  "ui.previewImage",
   "bus.reply",
 ]);
+
+/** 仅允许通过默认浏览器打开 http:// 与 https:// 链接 */
+export function isSafeHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 /** 插件卡片容器当前像素尺寸 */
 export interface PluginContextSize {
@@ -258,6 +277,9 @@ export class PluginBridgeHost {
     if (method === "shell.launch" && this.handlers.shellLaunch) {
       return this.handlers.shellLaunch(params);
     }
+    if (method === "url.open" && this.handlers.urlOpen) {
+      return this.handlers.urlOpen(params);
+    }
     if (method === "net.fetch" && this.handlers.netFetch) {
       return this.handlers.netFetch(params);
     }
@@ -287,6 +309,12 @@ export class PluginBridgeHost {
     }
     if (method === "card.requestDrag" && this.handlers.cardRequestDrag) {
       return this.handlers.cardRequestDrag(params);
+    }
+    if (method === "ui.contextMenu" && this.handlers.uiContextMenu) {
+      return this.handlers.uiContextMenu(params);
+    }
+    if (method === "ui.previewImage" && this.handlers.uiPreviewImage) {
+      return this.handlers.uiPreviewImage(params);
     }
     if (method === "bus.query" && this.handlers.busQuery) {
       return this.handlers.busQuery(params);
