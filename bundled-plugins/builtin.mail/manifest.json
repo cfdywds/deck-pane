@@ -62,7 +62,7 @@
               "title": "列出邮件头",
               "description": "按文件夹与账号查询最近邮件列表",
               "handler": "backend",
-              "risk": "read",
+              "risk": "sensitive",
               "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -79,7 +79,7 @@
               "title": "读取邮件正文",
               "description": "按账号 ID 与 UID 读取本地缓存的邮件详情",
               "handler": "backend",
-              "risk": "read",
+              "risk": "sensitive",
               "inputSchema": {
                 "type": "object",
                 "required": ["accountId", "uid"],
@@ -97,7 +97,7 @@
               "title": "列出草稿箱",
               "description": "查询本地保存的邮件草稿",
               "handler": "backend",
-              "risk": "read",
+              "risk": "sensitive",
               "inputSchema": {
                 "type": "object",
                 "properties": {

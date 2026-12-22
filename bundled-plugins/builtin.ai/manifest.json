@@ -1,0 +1,21 @@
+{
+  "apiVersion": "1.0",
+  "id": "builtin.ai",
+  "name": "AI 桌面助手",
+  "version": "1.0.0",
+  "author": "Deck Pane",
+  "permissions": [],
+  "contributes": {
+    "cardTypes": [
+      {
+        "typeId": "ai-assistant",
+        "title": "AI 助手",
+        "description": "通过卡片消息总线自然语言查询与操控已授权的桌面卡片（严禁访问密码保险箱）",
+        "entry": "",
+        "rendering": "native",
+        "unique": true,
+        "defaultSize": { "width": 384, "height": 480 }
+      }
+    ]
+  }
+}

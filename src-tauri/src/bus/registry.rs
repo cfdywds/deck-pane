@@ -572,8 +572,9 @@ mod tests {
             let manifest = parse_and_validate_manifest(&raw)
                 .unwrap_or_else(|e| panic!("{manifest_path:?} 校验失败: {e}"));
             for ct in &manifest.contributes.card_types {
-                // 纯展示声明式卡片（如 desktop-clock）按「不强制实现」原则可不声明 busContract
-                if ct.type_id == "desktop-clock" {
+                // 纯展示声明式卡片（desktop-clock）以及作为总线调用方的 AI 助手（ai-assistant，避免递归自调）
+                // 按「不强制实现」原则可不声明 busContract
+                if matches!(ct.type_id.as_str(), "desktop-clock" | "ai-assistant") {
                     continue;
                 }
                 assert!(
@@ -585,5 +586,36 @@ mod tests {
             }
         }
         assert_eq!(contract_card_types, 4);
+    }
+
+    #[test]
+    fn mail_read_body_and_lists_require_sensitive_risk() {
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("bundled-plugins")
+            .join("builtin.mail")
+            .join("manifest.json");
+        let raw = std::fs::read_to_string(&manifest_path).expect("read builtin.mail manifest");
+        let manifest = parse_and_validate_manifest(&raw).expect("builtin.mail manifest 应通过校验");
+        let mail_contract = manifest
+            .contributes
+            .card_types
+            .iter()
+            .find(|ct| ct.type_id == "mail")
+            .and_then(|ct| ct.bus_contract.as_ref())
+            .expect("mail 卡片必须声明 busContract");
+
+        for action in ["mail.list_messages", "mail.get_message", "mail.list_drafts"] {
+            let api = mail_contract
+                .apis
+                .iter()
+                .find(|api| api.id == action)
+                .unwrap_or_else(|| panic!("缺少契约接口 {action}"));
+            assert_eq!(
+                api.risk.as_deref(),
+                Some("sensitive"),
+                "{action} 的 risk 必须为 sensitive"
+            );
+        }
     }
 }

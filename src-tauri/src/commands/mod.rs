@@ -299,6 +299,9 @@ pub struct DockSettingsData {
     /// 可选固定监听端口（>=1024；留空由系统分配空闲端口并写入 discovery 文件）
     #[serde(default)]
     pub ingress_port: Option<u16>,
+    /// AI 助手全局配置
+    #[serde(default)]
+    pub ai: crate::ai::types::AiSettings,
 }
 
 impl Default for DockSettingsData {
@@ -328,6 +331,7 @@ impl Default for DockSettingsData {
                 "builtin.monitor-pomodoro".to_string(),
                 "builtin.desktop-organizer".to_string(),
                 "builtin.mail".to_string(),
+                "builtin.ai".to_string(),
             ],
             ignored_plugin_versions: Default::default(),
             font_family: String::new(),
@@ -338,6 +342,7 @@ impl Default for DockSettingsData {
             ignored_app_version: None,
             ingress_enabled: true,
             ingress_port: None,
+            ai: crate::ai::types::AiSettings::default(),
         }
     }
 }
@@ -660,6 +665,7 @@ impl AppState {
     }
 }
 
+mod ai;
 mod bus_reminder;
 mod desktop_shell;
 mod mail_accounts;
@@ -674,6 +680,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+pub use ai::*;
 pub use bus_reminder::*;
 pub use desktop_shell::*;
 pub use mail_accounts::*;

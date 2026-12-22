@@ -131,6 +131,7 @@ import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
 import type { CardInstance, DesktopRect, SchemaField, TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { AiChatCard } from "./AiChatCard";
 import type { Recurrence } from "../shared/reminderTypes";
 import {
   formatRemindLabel,
@@ -4767,6 +4768,12 @@ export function BuiltinPluginCard({
       case "pomodoro-timer":
         return (
           <PomodoroTimerNativeCard card={card} onUpdateCard={onUpdateCard} />
+        );
+      case "ai-assistant":
+        return (
+          <AiChatCard
+            onOpenSettings={() => void openSettingsWindow("ai")}
+          />
         );
       default:
         return null;

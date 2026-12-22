@@ -259,8 +259,8 @@ pub async fn install_plugin(
             settings.enabled_plugins.push(outcome.plugin_id.clone());
             dirty = true;
         }
-        if dirty {
-            let _ = save_settings_to_paths(&state.paths, &settings);
+        if dirty && save_settings_to_paths(&state.paths, &settings).is_ok() {
+            let _ = app.emit("state:settings-updated", &settings);
         }
     }
     let _ = app.emit(

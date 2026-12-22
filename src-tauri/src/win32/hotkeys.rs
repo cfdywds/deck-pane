@@ -16,6 +16,7 @@ pub struct HotkeyConfig {
     pub new_card: String,
     pub quick_note: String,
     pub global_search: String,
+    pub toggle_command_bar: String,
 }
 
 impl Default for HotkeyConfig {
@@ -25,6 +26,7 @@ impl Default for HotkeyConfig {
             new_card: "Ctrl+Alt+N".to_string(),
             quick_note: "Ctrl+Alt+Q".to_string(),
             global_search: "Ctrl+Alt+F".to_string(),
+            toggle_command_bar: "Ctrl+Alt+Space".to_string(),
         }
     }
 }
@@ -36,6 +38,7 @@ pub enum HotkeyAction {
     NewCard,
     QuickNote,
     GlobalSearch,
+    ToggleCommandBar,
 }
 
 impl HotkeyAction {
@@ -46,6 +49,7 @@ impl HotkeyAction {
             Self::NewCard => 2,
             Self::QuickNote => 3,
             Self::GlobalSearch => 4,
+            Self::ToggleCommandBar => 5,
         }
     }
 
@@ -56,6 +60,7 @@ impl HotkeyAction {
             2 => Some(Self::NewCard),
             3 => Some(Self::QuickNote),
             4 => Some(Self::GlobalSearch),
+            5 => Some(Self::ToggleCommandBar),
             _ => None,
         }
     }
@@ -67,6 +72,7 @@ impl HotkeyAction {
             Self::NewCard => "newCard",
             Self::QuickNote => "quickNote",
             Self::GlobalSearch => "globalSearch",
+            Self::ToggleCommandBar => "toggleCommandBar",
         }
     }
 }
@@ -197,6 +203,7 @@ impl HotkeyConfig {
             (HotkeyAction::NewCard, self.new_card),
             (HotkeyAction::QuickNote, self.quick_note),
             (HotkeyAction::GlobalSearch, self.global_search),
+            (HotkeyAction::ToggleCommandBar, self.toggle_command_bar),
         ];
         if drawer_enabled {
             bindings.push((HotkeyAction::ToggleDrawer, self.toggle_drawer));
@@ -354,16 +361,24 @@ mod tests {
         assert_eq!(mods, MOD_CONTROL_BIT | MOD_ALT_BIT | MOD_NOREPEAT_BIT);
         assert_eq!(vk, u32::from(b'F'));
 
+        let (mods, vk) =
+            parse_hotkey(&defaults.toggle_command_bar).expect("Ctrl+Alt+Space 应解析成功");
+        assert_eq!(mods, MOD_CONTROL_BIT | MOD_ALT_BIT | MOD_NOREPEAT_BIT);
+        assert_eq!(vk, 0x20);
+
         assert!(defaults
             .clone()
             .bindings(true)
             .iter()
             .any(|(action, _)| *action == HotkeyAction::ToggleDrawer));
         let off = defaults.bindings(false);
-        assert_eq!(off.len(), 3);
+        assert_eq!(off.len(), 4);
         assert!(off
             .iter()
             .all(|(action, _)| *action != HotkeyAction::ToggleDrawer));
+        assert!(off
+            .iter()
+            .any(|(action, _)| *action == HotkeyAction::ToggleCommandBar));
 
         assert!(parse_hotkey("").is_err());
         assert!(parse_hotkey("Ctrl+Alt").is_err());
@@ -380,5 +395,6 @@ mod tests {
         assert_eq!(partial.new_card, "Ctrl+Alt+N");
         assert_eq!(partial.quick_note, "Ctrl+Alt+Q");
         assert_eq!(partial.global_search, "Ctrl+Alt+F");
+        assert_eq!(partial.toggle_command_bar, "Ctrl+Alt+Space");
     }
 }

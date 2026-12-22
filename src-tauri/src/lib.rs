@@ -1,4 +1,5 @@
 // 存储、插件、邮箱、提醒调度与 Win32 桌面双态引擎模块声明
+pub mod ai;
 pub mod bus;
 pub mod commands;
 pub mod ingress;
@@ -352,6 +353,14 @@ fn spawn_app_hotkey_listener(
                 std::thread::spawn(move || {
                     let _ = commands::show_drawer_window(&app);
                     let _ = app.emit("hotkey:global-search", ());
+                });
+            }
+            HotkeyAction::ToggleCommandBar => {
+                let app = hk_app.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = commands::command_bar_show_inner(&app) {
+                        eprintln!("唤起 Command Bar 失败：{err}");
+                    }
                 });
             }
         },
@@ -718,6 +727,7 @@ pub fn run() {
             }
             app.manage(ingress_runtime);
             app.manage(bus::BusRuntime::new());
+            app.manage(Arc::new(ai::AiRuntime::new()));
 
             // 启动整理 + 10 分钟周期整理：都投递到后台，setup 主线程只负责发车
             {
@@ -947,6 +957,28 @@ pub fn run() {
             commands::bus_register_instance,
             commands::bus_unregister_instance,
             commands::bus_list_trace,
+            commands::ai_get_settings,
+            commands::ai_save_settings,
+            commands::ai_list_providers,
+            commands::ai_upsert_provider,
+            commands::ai_delete_provider,
+            commands::ai_test_provider,
+            commands::ai_fetch_provider_models,
+            commands::ai_list_sessions,
+            commands::ai_create_session,
+            commands::ai_get_session_messages,
+            commands::ai_delete_session,
+            commands::ai_clear_ephemeral_sessions,
+            commands::ai_clear_all_sessions,
+            commands::ai_compact_session,
+            commands::ai_handoff_new_session,
+            commands::ai_promote_session,
+            commands::ai_chat_stream,
+            commands::ai_cancel_stream,
+            commands::ai_resolve_confirm,
+            commands::ai_quick_run,
+            commands::command_bar_show,
+            commands::command_bar_hide,
             commands::get_ingress_status,
             commands::rotate_ingress_token,
             commands::copy_ingress_token,

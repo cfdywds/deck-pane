@@ -24,7 +24,7 @@ base64 = "0.22"
 # 按需启用实际用到的异步运行时特性，避免拉入未使用的 fs/net/process/signal/macros
 tokio = { version = "1.42", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 # 与 imap 共用 Windows 原生 native-tls (SChannel)，免编译 ring/rustls/webpki-roots 且自动信任系统根证书
-reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "blocking", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "blocking", "socks", "stream"] }
 # IMAP 客户端保留默认 native-tls（Windows 原生 SChannel，零 OpenSSL 编译依赖）
 imap = "2.4.1"
 # 与 imap 共用同一 native-tls 实现，仅用于显式构建 TlsConnector（Windows 走 SChannel）

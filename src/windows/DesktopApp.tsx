@@ -28,6 +28,7 @@ import type { PageThumb } from "../shared/pageThumbs";
 import type { PageSummary } from "../components/PageDots";
 
 import { TodoSourcesProvider } from "../shared/todoSources";
+import { listenAiOpenSession, setPendingAiSessionId } from "../shared/aiIpc";
 
 
 import { CardLayerProvider } from "../shared/cardLayer";
@@ -1961,6 +1962,64 @@ export function DesktopApp() {
     },
     [explicitPages, goToPage, handleRestoreCard, pagedLayout.pageCount],
   );
+
+  // 响应 Command Bar「在 AI 卡片中继续」：通过 ref 读取最新卡片列表与分页函数，避免退订重订丢事件
+  const aiCardsRef = useRef(cards);
+  aiCardsRef.current = cards;
+  const aiPageIndexOfRef = useRef(pageIndexOf);
+  aiPageIndexOfRef.current = pageIndexOf;
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listenAiOpenSession((payload) => {
+      if (!payload?.sessionId) {
+        return;
+      }
+      const existing = aiCardsRef.current.find(
+        (card) => card.pluginTypeId === "ai-assistant",
+      );
+      if (existing) {
+        setPendingAiSessionId(payload.sessionId);
+        if (existing.hidden) {
+          handleRestoreCardOnPage(existing.id);
+        } else {
+          const targetPage = aiPageIndexOfRef.current(existing);
+          if (targetPage !== currentPageRef.current) {
+            goToPage(
+              targetPage,
+              Math.max(pagedLayout.pageCount, explicitPages, targetPage + 1),
+            );
+          }
+        }
+        return;
+      }
+      if (!payload.autoCreate) {
+        return;
+      }
+      setPendingAiSessionId(payload.sessionId);
+      handleCreateCardOnPage({
+        kind: "plugin",
+        title: "AI 助手",
+        pluginTypeId: "ai-assistant",
+        defaultSize: { width: 384, height: 480 },
+        unique: true,
+      });
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 测试环境静默跳过
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount]);
 
   // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令
   // 沙箱插件在独立 iframe 里拿不到宿主 :root，只能靠这里一并下发字体族与缩放

@@ -292,7 +292,7 @@ describe("PluginBridgeHost 扩展能力与默认内置插件", () => {
     expect(store.todos).toEqual([{ id: "2", text: "新待办", done: true }]);
   });
 
-  it("DEFAULT_DOCK_SETTINGS.enabledPlugins 默认启用全部 6 个官方内置插件", () => {
+  it("DEFAULT_DOCK_SETTINGS.enabledPlugins 默认启用全部 7 个官方内置插件", () => {
     expect(DEFAULT_DOCK_SETTINGS.enabledPlugins).toEqual([
       "builtin.themes",
       "builtin.clipboard",
@@ -300,6 +300,7 @@ describe("PluginBridgeHost 扩展能力与默认内置插件", () => {
       "builtin.commands",
       "builtin.monitor-pomodoro",
       "builtin.desktop-organizer",
+      "builtin.ai",
     ]);
   });
 

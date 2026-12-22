@@ -206,6 +206,7 @@ fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
 
 /// 安全读取 DPAPI 输出缓冲区并释放 Windows 堆内存
 #[cfg(windows)]
+// SAFETY: 调用方必须确保 `out` 来自成功的 DPAPI 调用（`pbData` 为 `LocalAlloc` 分配且未释放，若非空则至少可读取 `cbData` 字节）；本函数接管所有权并仅调用一次 `LocalFree` 释放。
 unsafe fn read_and_free_dpapi_blob(
     out: windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB,
 ) -> Result<Vec<u8>, String> {
@@ -225,10 +226,11 @@ unsafe fn read_and_free_dpapi_blob(
 
 /// 使用当前 Windows 用户凭据通过 DPAPI 加密密文载荷
 #[cfg(windows)]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
     use windows::Win32::Security::Cryptography::CryptProtectData;
     use windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB;
 
+    // SAFETY: `data` 在本次同步调用期间保持有效且仅被 `CryptProtectData` 按 `cbData` 只读访问；成功后 `out` 由系统 DPAPI 分配并立即交由 `read_and_free_dpapi_blob` 读取并单次释放。
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
             cbData: data.len() as u32,
@@ -242,10 +244,11 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
 
 /// 使用当前 Windows 用户凭据通过 DPAPI 解密密文载荷
 #[cfg(windows)]
-fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     use windows::Win32::Security::Cryptography::CryptUnprotectData;
     use windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB;
 
+    // SAFETY: `data` 在本次同步调用期间保持有效且仅被 `CryptUnprotectData` 按 `cbData` 只读访问；成功后 `out` 由系统 DPAPI 分配并立即交由 `read_and_free_dpapi_blob` 读取并单次释放。
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
             cbData: data.len() as u32,
@@ -260,13 +263,13 @@ fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
 
 /// 非 Windows 平台占位直通实现（保留 AES-256-GCM 加密）
 #[cfg(not(windows))]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
 
 /// 非 Windows 平台占位直通实现（保留 AES-256-GCM 解密）
 #[cfg(not(windows))]
-fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
 

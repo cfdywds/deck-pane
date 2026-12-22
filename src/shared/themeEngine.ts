@@ -242,6 +242,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     newCard: "Ctrl+Alt+N",
     quickNote: "Ctrl+Alt+Q",
     globalSearch: "Ctrl+Alt+F",
+    toggleCommandBar: "Ctrl+Alt+Space",
   },
   reminders: {
     migratedAt: null,
@@ -264,6 +265,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     "builtin.commands",
     "builtin.monitor-pomodoro",
     "builtin.desktop-organizer",
+    "builtin.ai",
   ],
 };
 

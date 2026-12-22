@@ -10,6 +10,7 @@ import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { BusCapabilityPanel } from "../components/BusCapabilityPanel";
 import { BusBadge } from "../components/BusBadge";
 import { AboutSettingsPanel } from "../components/AboutSettingsPanel";
+import { AiSettingsPanel } from "../components/AiSettingsPanel";
 import { isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
 import { ModalPortal } from "../components/ModalPortal";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
@@ -89,6 +90,7 @@ type SettingsTabId =
   | "themes"
   | "layout"
   | "plugins"
+  | "ai"
   | "data"
   | "reminders"
   | "privacy"
@@ -111,6 +113,7 @@ const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   // 桌面布局从「主题与外观」底部提升为一级导航：不熟悉功能的用户也能一眼看到
   { id: "layout", label: "桌面布局" },
   { id: "plugins", label: "插件管理" },
+  { id: "ai", label: "AI 助手" },
   { id: "data", label: "数据与备份" },
   { id: "privacy", label: "隐私与安全" },
   { id: "about", label: "关于" },
@@ -132,6 +135,7 @@ const HOTKEY_FIELDS: Array<{
   { key: "newCard", label: "新建卡片", desc: "默认 Ctrl+Alt+N" },
   { key: "quickNote", label: "随笔速记", desc: "默认 Ctrl+Alt+Q" },
   { key: "globalSearch", label: "全局搜索", desc: "默认 Ctrl+Alt+F" },
+  { key: "toggleCommandBar", label: "AI 指令栏", desc: "默认 Ctrl+Alt+Space，悬浮临时会话" },
 ];
 
 const TRIGGERS = [
@@ -247,6 +251,7 @@ function isValidSettingsTab(value: string | null | undefined): value is Settings
     value === "themes" ||
     value === "layout" ||
     value === "plugins" ||
+    value === "ai" ||
     value === "data" ||
     value === "privacy" ||
     value === "reminders"
@@ -1444,6 +1449,8 @@ export function SettingsApp({
           </section>
           </>
         )}
+
+        {activeTab === "ai" && <AiSettingsPanel />}
 
         {activeTab === "about" && (
           <AboutSettingsPanel

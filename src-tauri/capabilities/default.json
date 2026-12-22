@@ -6,7 +6,8 @@
     "desktop",
     "drawer",
     "settings",
-    "capsule"
+    "capsule",
+    "command-bar"
   ],
   "permissions": [
     "core:default",

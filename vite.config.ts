@@ -18,6 +18,7 @@ export default defineConfig({
         drawer: resolve(__dirname, "drawer.html"),
         settings: resolve(__dirname, "settings.html"),
         capsule: resolve(__dirname, "capsule.html"),
+        "command-bar": resolve(__dirname, "command-bar.html"),
       },
     },
   },

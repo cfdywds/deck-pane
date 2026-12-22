@@ -104,6 +104,8 @@ export interface HotkeyConfig {
   newCard: string;
   quickNote: string;
   globalSearch: string;
+  /** 全局 AI 指令栏（Command Bar）热键，可选以兼容历史配置 */
+  toggleCommandBar?: string;
 }
 
 export interface OrbPosition {
