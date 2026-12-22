@@ -57,13 +57,7 @@ pub fn default_starter_cards_for_viewport(vp_w: f64, vp_h: f64) -> serde_json::V
         (vp_h - notes_top - 24.0).max(208.0),
     ));
 
-    let todo_h = snap16(clamp(vp_h * 0.37, 256.0, 336.0));
-    let clip_top = margin + todo_h + gap;
-    let clip_h = snap16(clamp(
-        vp_h * 0.27,
-        208.0,
-        (vp_h - clip_top - 96.0).max(208.0),
-    ));
+    let todo_h = snap16(clamp(vp_h * 0.48, 288.0, 416.0));
 
     let rect = |px: f64, py: f64, w: f64, h: f64| -> serde_json::Value {
         serde_json::json!({
@@ -126,22 +120,6 @@ pub fn default_starter_cards_for_viewport(vp_w: f64, vp_h: f64) -> serde_json::V
             "pinnedInDrawer": false,
             "desktopLayout": rect(right_x, notes_top, col_w, notes_h),
             "drawerOrder": 3
-        },
-        {
-            "id": "starter-clipboard",
-            "kind": "plugin",
-            "title": "剪贴板历史",
-            "pluginTypeId": "clipboard-history",
-            "pluginConfig": {
-                "maxText": 200,
-                "maxImages": 30
-            },
-            "items": [],
-            "hidden": false,
-            "hiddenInDrawer": false,
-            "pinnedInDrawer": false,
-            "desktopLayout": rect(right_col2_x, clip_top, col_w, clip_h),
-            "drawerOrder": 4
         }
     ])
 }
@@ -318,8 +296,8 @@ pub fn reload_plugins_state(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<Vec<LoadedPlugin>, String> {
-    // 顺序：内置 → 旧数据目录 → 程序目录；后面的覆盖前面的，所以用户装的优先
-    let scanned = scan_plugin_dirs(&state.paths.plugin_scan_dirs());
+    // 顺序：内置 → 旧数据目录 → 程序目录 → 本地调试目录；后面的覆盖前面的
+    let scanned = scan_plugin_dirs_with_sources(&state.paths.plugin_scan_dirs_with_sources());
     let mut guard = state
         .plugins
         .lock()
@@ -328,6 +306,7 @@ pub fn reload_plugins_state(
     let _ = app.emit("state:plugins-updated", &scanned);
     drop(guard);
     sync_privacy_domains(app, state, false);
+    crate::sync_clipboard_watcher(app);
     Ok(scanned)
 }
 
@@ -545,6 +524,10 @@ pub fn save_settings(
         .unwrap_or(false);
     if privacy_timeout_changed {
         broadcast_privacy(&app, &state);
+    }
+
+    if prev_settings.enabled_plugins != settings.enabled_plugins {
+        crate::sync_clipboard_watcher(&app);
     }
 
     let _ = app.emit("state:settings-updated", &settings);

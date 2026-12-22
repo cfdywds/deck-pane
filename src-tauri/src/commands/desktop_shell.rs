@@ -357,6 +357,29 @@ pub fn clear_clipboard_history(
     Ok(deleted)
 }
 
+/// 更新剪贴板文本/图片保留上限，立即裁剪超出配额的未星标记录并清理孤儿图片
+#[tauri::command]
+pub fn set_clipboard_limits(
+    max_text: Option<i64>,
+    max_images: Option<i64>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (deleted, orphan_images) = {
+        let mut guard = state
+            .clipboard
+            .lock()
+            .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let (deleted, orphans) = guard.set_limits(max_text, max_images)?;
+        clipboard_image::remove_clipboard_image_files(&state.paths.clipboard_images_dir, &orphans);
+        (deleted, orphans)
+    };
+    if deleted > 0 || !orphan_images.is_empty() {
+        let _ = app.emit("state:clipboard-updated", ());
+    }
+    Ok(())
+}
+
 /// 同步一次系统剪贴板（支持文本、链接与图片）至历史库（阻塞执行体，供手动同步命令与原生实时监听共用）
 pub fn sync_system_clipboard_blocking(app: &AppHandle) -> Result<bool, String> {
     // 若当前剪贴板内容是本进程点击历史记录主动回写的，直接跳过，避免重复克隆历史条目
@@ -645,6 +668,8 @@ pub fn respond_clipboard_image_protocol<R: tauri::Runtime>(
         .status(StatusCode::OK)
         .header("Content-Type", "image/png")
         .header("Cache-Control", "public, max-age=86400")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
         .body(bytes)
         .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"clipboard image not found"))
 }

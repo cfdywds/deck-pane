@@ -1,8 +1,6 @@
 // 插件卡片沙箱宿主组件：ErrorBoundary 崩溃隔离 + sandbox="allow-scripts" iframe + RPC 通信桥 + SchemaForm 配置编辑
-import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Settings } from "lucide-react";
-import type { ErrorInfo } from "react";
-import type { ReactNode } from "react";
 import {
   busPublish,
   busQueryEvents,
@@ -15,8 +13,20 @@ import {
   getSystemStats,
   listenBusCall,
   listenBusEvent,
+  listenEvent,
+  resolveClipboardImageSrc,
+  setClipboardLimits,
 } from "../shared/ipc";
 import { useCardPreview } from "../shared/cardPreview";
+import { openDeckContextMenu } from "../shared/nativeContextMenu";
+import {
+  buildPluginContextMenuRequest,
+  resolvePluginPreviewImageUpdate,
+} from "../shared/pluginUiBridge";
+import {
+  PluginImagePreviewModal,
+  type PluginImagePreviewState,
+} from "./PluginImagePreviewModal";
 import { insertClipboardEntry } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
@@ -41,6 +51,7 @@ import { resolveCardPresentation } from "../shared/themeEngine";
 import { useThemeAppearance } from "../shared/useThemeFontScale";
 import {
   PluginBridgeHost,
+  isSafeHttpUrl,
   sanitizeRelativeHitShapes,
 } from "../shared/pluginBridge";
 import type { CardInstance } from "../shared/types";
@@ -49,68 +60,7 @@ import type { DockEdge } from "../shared/types";
 import { CardShell } from "./CardShell";
 import { CardSettingsModal } from "./CardSettingsModal";
 import { DeclarativeCardHost } from "./DeclarativeCardHost";
-
-interface ErrorBoundaryProps {
-  onReset?: () => void;
-  children: ReactNode;
-}
-
-interface ErrorBoundaryState {
-  hasError: boolean;
-  errorMessage: string;
-}
-
-/**
- * 插件沙箱视图错误边界，防止单个插件异常导致整个桌面画布白屏
- */
-class PluginErrorBoundary extends Component<
-  ErrorBoundaryProps,
-  ErrorBoundaryState
-> {
-  constructor(props: ErrorBoundaryProps) {
-    super(props);
-    this.state = {
-      hasError: false,
-      errorMessage: "",
-    };
-  }
-
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return {
-      hasError: true,
-      errorMessage: error.message || "未知渲染错误",
-    };
-  }
-
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // 异常已被边界捕获并转为界面降级提示
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="h-full flex flex-col items-center justify-center gap-2 p-3 text-center rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs">
-          <div className="font-semibold text-rose-700">插件卡片渲染异常</div>
-          <div className="text-[0.625rem] text-[var(--td-text-muted)] break-all">
-            {this.state.errorMessage}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              this.setState({ hasError: false, errorMessage: "" });
-              this.props.onReset?.();
-            }}
-            className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-[0.625rem]"
-          >
-            重试加载
-          </button>
-        </div>
-      );
-    }
-
-    return this.props.children;
-  }
-}
+import { PluginErrorBoundary } from "./PluginErrorBoundary";
 
 interface SandboxFrameProps {
   card: CardInstance;
@@ -122,6 +72,7 @@ interface SandboxFrameProps {
   forceThrowForTest?: boolean;
   onUpdateCard: (next: CardInstance) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
+  onPreviewOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -137,6 +88,7 @@ function PluginSandboxFrame({
   forceThrowForTest,
   onUpdateCard,
   onUpdateLayout,
+  onPreviewOpenChange,
 }: SandboxFrameProps) {
   if (forceThrowForTest) {
     throw new Error("模拟插件运行时渲染异常");
@@ -178,6 +130,21 @@ function PluginSandboxFrame({
 
   const [entryHtml, setEntryHtml] = useState<string | null>(null);
   const [entryError, setEntryError] = useState<string | null>(null);
+  const [previewModal, setPreviewModal] = useState<PluginImagePreviewState | null>(null);
+  const previewModalRef = useRef<PluginImagePreviewState | null>(null);
+  previewModalRef.current = previewModal;
+  const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
+  onPreviewOpenChangeRef.current = onPreviewOpenChange;
+
+  useEffect(() => {
+    onPreviewOpenChangeRef.current?.(Boolean(previewModal));
+  }, [previewModal]);
+
+  useEffect(() => {
+    return () => {
+      onPreviewOpenChangeRef.current?.(false);
+    };
+  }, []);
 
   const cardType = useMemo(() => {
     return plugin?.manifest.contributes.cardTypes?.find(
@@ -247,6 +214,14 @@ function PluginSandboxFrame({
           });
           return { ok: true };
         },
+        urlOpen: async (params) => {
+          const url = typeof params.url === "string" ? params.url.trim() : "";
+          if (!isSafeHttpUrl(url)) {
+            throw new Error("仅允许打开 http:// 或 https:// 链接");
+          }
+          await launchTool({ path: url });
+          return { ok: true };
+        },
         clipboardRead: async (params) => {
           if (params.sync !== false) {
             await syncSystemClipboard().catch(() => false);
@@ -255,7 +230,13 @@ function PluginSandboxFrame({
             typeof params.kindFilter === "string" ? params.kindFilter : "all";
           const keyword =
             typeof params.keyword === "string" ? params.keyword : "";
-          return queryClipboardHistory(kindFilter, keyword);
+          const entries = await queryClipboardHistory(kindFilter, keyword);
+          return Array.isArray(entries)
+            ? entries.map((entry) => {
+                const imageSrc = resolveClipboardImageSrc(entry.imagePath);
+                return imageSrc ? { ...entry, imageSrc } : entry;
+              })
+            : [];
         },
         clipboardWrite: async (params) => {
           const action = typeof params.action === "string" ? params.action : "";
@@ -306,6 +287,18 @@ function PluginSandboxFrame({
                   throw new Error("缺少要复制的剪贴板图片路径");
                 }
                 await writeSystemClipboardImage(params.imagePath);
+                return { ok: true };
+              }
+              case "setLimits": {
+                const maxText =
+                  typeof params.maxText === "number" && Number.isFinite(params.maxText)
+                    ? Math.round(params.maxText)
+                    : undefined;
+                const maxImages =
+                  typeof params.maxImages === "number" && Number.isFinite(params.maxImages)
+                    ? Math.round(params.maxImages)
+                    : undefined;
+                await setClipboardLimits({ maxText, maxImages });
                 return { ok: true };
               }
               case "insert": {
@@ -473,6 +466,29 @@ function PluginSandboxFrame({
             persist,
           );
           return { moved: true };
+        },
+        uiContextMenu: async (params) => {
+          return new Promise<{ actionId: string | null }>((resolve) => {
+            let settled = false;
+            const finish = (actionId: string | null) => {
+              if (settled) return;
+              settled = true;
+              resolve({ actionId });
+            };
+            const rect = iframeRef.current?.getBoundingClientRect() ?? null;
+            const request = buildPluginContextMenuRequest(
+              params,
+              rect,
+              (actionId) => finish(actionId),
+              () => finish(null),
+            );
+            openDeckContextMenu(request);
+          });
+        },
+        uiPreviewImage: async (params) => {
+          const next = resolvePluginPreviewImageUpdate(params, previewModalRef.current);
+          setPreviewModal(next);
+          return { open: Boolean(next) };
         },
         busQuery: async (params) => {
           return busQueryEvents({
@@ -649,6 +665,63 @@ function PluginSandboxFrame({
     };
   }, [plugin]);
 
+  // 宿主生命周期与已授权域实时事件透传（如 drawer.shown / window.focus / clipboard.updated）
+  useEffect(() => {
+    const postHostEvent = (event: string, payload?: Record<string, unknown>) => {
+      const win = iframeRef.current?.contentWindow;
+      if (win) {
+        win.postMessage({ type: "td-host-event", event, payload }, "*");
+      }
+    };
+    let active = true;
+    const cleanups: Array<() => void> = [];
+    const onVisible = () => {
+      if (typeof document === "undefined" || !document.hidden) {
+        postHostEvent("window.focus");
+      }
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+
+    const safeSub = (fn: () => Promise<(() => void) | void> | undefined) => {
+      try {
+        const p = fn();
+        if (p && typeof p.then === "function") {
+          void p.then(
+            (unsub) => {
+              if (typeof unsub === "function") {
+                if (active) {
+                  cleanups.push(unsub);
+                } else {
+                  unsub();
+                }
+              }
+            },
+            () => {
+              // 忽略单测降级环境（部分 mock __TAURI_INTERNALS__）的事件订阅拒绝
+            },
+          );
+        }
+      } catch {
+        // 忽略单测降级环境事件绑定异常
+      }
+    };
+
+    safeSub(() => listenEvent("drawer:shown", () => postHostEvent("drawer.shown")));
+    if (plugin?.manifest.permissions.includes("clipboard.read")) {
+      safeSub(() =>
+        listenEvent("state:clipboard-updated", () => postHostEvent("clipboard.updated")),
+      );
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+      cleanups.forEach((fn) => fn());
+    };
+  }, [plugin]);
+
   useEffect(() => {
     if (!bridgeHost) {
       return;
@@ -723,14 +796,38 @@ function PluginSandboxFrame({
   }
 
   return (
-    <iframe
-      ref={iframeRef}
-      title={`插件卡片-${card.title}`}
-      sandbox="allow-scripts"
-      srcDoc={frameDoc}
-      onLoad={postContextToIframe}
-      className="w-full h-full border-0 rounded-xl bg-transparent"
-    />
+    <>
+      <iframe
+        ref={iframeRef}
+        title={`插件卡片-${card.title}`}
+        sandbox="allow-scripts"
+        srcDoc={frameDoc}
+        onLoad={postContextToIframe}
+        className="w-full h-full border-0 rounded-xl bg-transparent"
+      />
+      {previewModal && (
+        <PluginImagePreviewModal
+          preview={previewModal}
+          onAction={(actionId) => {
+            iframeRef.current?.contentWindow?.postMessage(
+              {
+                type: "td-host-event",
+                event: "previewImage.action",
+                payload: { actionId },
+              },
+              "*",
+            );
+          }}
+          onClose={() => {
+            setPreviewModal(null);
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: "td-host-event", event: "previewImage.closed" },
+              "*",
+            );
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -769,6 +866,7 @@ export function PluginCardHost({
   onDeleteCard,
 }: Props) {
   const [configOpen, setConfigOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const cardType = plugin?.manifest.contributes.cardTypes?.find(
     (ct) => ct.typeId === card.pluginTypeId,
@@ -778,8 +876,8 @@ export function PluginCardHost({
   );
 
   useEffect(() => {
-    onModalOpenChange?.(configOpen);
-  }, [configOpen, onModalOpenChange]);
+    onModalOpenChange?.(configOpen || previewOpen);
+  }, [configOpen, previewOpen, onModalOpenChange]);
 
   const themeAppearance = useThemeAppearance();
   const resolvedPresentation = resolveCardPresentation(
@@ -844,6 +942,7 @@ export function PluginCardHost({
                 forceThrowForTest={forceThrowForTest}
                 onUpdateCard={onUpdateCard}
                 onUpdateLayout={onUpdateLayout}
+                onPreviewOpenChange={setPreviewOpen}
               />
             )}
           </PluginErrorBoundary>

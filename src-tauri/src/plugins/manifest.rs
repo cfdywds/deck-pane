@@ -264,6 +264,7 @@ pub struct OrbContribution {
 /// 插件允许声明的最小权限白名单（严禁 vault.read 等高敏权限）
 const ALLOWED_PERMISSIONS: &[&str] = &[
     "shell.launch",
+    "url.open",
     "fs.read",
     "clipboard.read",
     "clipboard.write",

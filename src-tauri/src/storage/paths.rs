@@ -107,6 +107,8 @@ pub struct DataPaths {
     pub icon_cache_dir: PathBuf,
     /// 剪贴板历史图片的本地 PNG 存储目录（由 `tdclip` 自定义协议只读对外提供）
     pub clipboard_images_dir: PathBuf,
+    /// 开发态只读挂载的本地插件调试目录（最高优先级覆盖内置/市场副本，不参与卸载写入）
+    pub dev_plugins_dirs: Vec<PathBuf>,
 }
 
 impl DataPaths {
@@ -138,6 +140,7 @@ impl DataPaths {
             cache_dir: root.join("cache"),
             icon_cache_dir: root.join("icon-cache"),
             clipboard_images_dir: root.join("clipboard-images"),
+            dev_plugins_dirs: Vec::new(),
             config_dir,
             root,
         }
@@ -204,17 +207,60 @@ impl DataPaths {
             self.bundled_plugins_dir = dir.to_path_buf();
         }
     }
-    /// 扫描顺序：内置 → 旧数据目录 → 程序目录（后者覆盖前者，保证用户装的优先）
-    pub fn plugin_scan_dirs(&self) -> Vec<PathBuf> {
+
+    /// 开发态：挂载外部本地插件调试目录（如 `D:\navy_code\deck-pane-plugins\plugins`）。
+    ///
+    /// 仅作只读扫描，挂在最高优先级以覆盖同 ID 的内置/市场版本，且不作为市场安装落点。
+    pub fn apply_dev_plugins_dirs(&mut self, dirs: &[PathBuf]) {
+        self.dev_plugins_dirs.clear();
+        for dir in dirs {
+            if dir.is_dir() && !self.dev_plugins_dirs.contains(dir) {
+                self.dev_plugins_dirs.push(dir.clone());
+            }
+        }
+    }
+
+    /// 扫描顺序与来源标记：内置(`builtin`) → 旧数据目录(`user`) → 程序目录(`user`) → 本地调试目录(`dev`)
+    /// 后者覆盖前者同 `manifest.id` 插件，确保本地调试目录最高优先且受只读保护。
+    pub fn plugin_scan_dirs_with_sources(&self) -> Vec<(PathBuf, &'static str)> {
         let mut dirs = vec![
-            self.bundled_plugins_dir.clone(),
-            self.legacy_plugins_dir.clone(),
+            (self.bundled_plugins_dir.clone(), "builtin"),
+            (self.legacy_plugins_dir.clone(), "user"),
         ];
         if self.plugins_dir != self.legacy_plugins_dir {
-            dirs.push(self.plugins_dir.clone());
+            dirs.push((self.plugins_dir.clone(), "user"));
+        }
+        for dev_dir in &self.dev_plugins_dirs {
+            dirs.push((dev_dir.clone(), "dev"));
         }
         dirs
     }
+
+    /// 扫描顺序：内置 → 旧数据目录 → 程序目录 → 本地调试目录（后者覆盖前者）
+    pub fn plugin_scan_dirs(&self) -> Vec<PathBuf> {
+        self.plugin_scan_dirs_with_sources()
+            .into_iter()
+            .map(|(dir, _)| dir)
+            .collect()
+    }
+}
+
+/// 解析 `DECK_PANE_DEV_PLUGINS_DIR` 环境变量（支持 `;` 或 `,` 分隔多目录；`none`/`off`/`0` 显式关闭）
+pub fn parse_dev_plugins_env(raw: &str) -> Vec<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed == "0"
+    {
+        return Vec::new();
+    }
+    trimmed
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -387,5 +433,33 @@ mod tests {
         resolved.apply_dev_bundled_dir(&root.join("does-not-exist"));
 
         assert_eq!(resolved.bundled_plugins_dir, before);
+    }
+
+    #[test]
+    fn dev_plugins_dir_appended_as_highest_priority_dev_source() {
+        let root = temp_dir("dev_plugins_dir");
+        let exe_dir = root.join("app");
+        let dev_dir = root.join("deck-pane-plugins").join("plugins");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&dev_dir).unwrap();
+
+        let mut resolved = DataPaths::resolve(Some(&root.join("data")), &exe_dir);
+        resolved.apply_dev_plugins_dirs(&[dev_dir.clone(), root.join("missing")]);
+
+        let scanned = resolved.plugin_scan_dirs_with_sources();
+        assert_eq!(scanned.last(), Some(&(dev_dir, "dev")));
+        assert_eq!(scanned.first().map(|(_, s)| *s), Some("builtin"));
+
+        assert_eq!(parse_dev_plugins_env("none"), Vec::<PathBuf>::new());
+        assert_eq!(
+            parse_dev_plugins_env("D:\\a;D:\\b, D:\\c "),
+            vec![
+                PathBuf::from("D:\\a"),
+                PathBuf::from("D:\\b"),
+                PathBuf::from("D:\\c"),
+            ]
+        );
+
+        fs::remove_dir_all(&root).ok();
     }
 }

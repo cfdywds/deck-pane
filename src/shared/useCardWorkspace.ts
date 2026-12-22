@@ -93,8 +93,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
 
   const toolsRows = Math.min(12, Math.max(8, Math.floor(frame.rows * 0.5)));
   const notesRows = Math.max(6, Math.min(8, frame.rows - toolsRows));
-  const todoRows = Math.min(10, Math.max(8, Math.floor(frame.rows * 0.42)));
-  const clipRows = Math.max(6, Math.min(8, frame.rows - todoRows));
+  const todoRows = Math.min(12, Math.max(8, Math.floor(frame.rows * 0.5)));
 
   const toRect = (
     col: number,
@@ -154,16 +153,6 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       hiddenInDrawer: false,
       drawerOrder: 3,
       preferredLayout: toRect(rightStartCol, toolsRows, colSpanStd, notesRows),
-    },
-    {
-      id: "starter-clipboard",
-      kind: "plugin" as const,
-      title: "剪贴板历史",
-      pluginTypeId: "clipboard-history",
-      pluginConfig: { maxText: 200, maxImages: 30 },
-      hiddenInDrawer: false,
-      drawerOrder: 4,
-      preferredLayout: toRect(col2StartCol, todoRows, colSpanStd, clipRows),
     },
   ];
 }

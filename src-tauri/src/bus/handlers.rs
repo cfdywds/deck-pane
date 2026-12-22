@@ -1418,7 +1418,7 @@ async fn handle_desktop_organizer(
 }
 
 // =========================================================================
-// 8. 市场官方原生卡：clipboard-history（复用 ClipboardDb）
+// 8. 剪贴板历史总线处理器：clipboard-history（复用宿主 ClipboardDb）
 // =========================================================================
 
 fn handle_clipboard_history(
