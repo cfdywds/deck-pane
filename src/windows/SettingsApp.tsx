@@ -8,9 +8,11 @@ import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { BusCapabilityPanel } from "../components/BusCapabilityPanel";
+import { IngressGatewaySection } from "../components/IngressGatewaySection";
 import { BusBadge } from "../components/BusBadge";
 import { AboutSettingsPanel } from "../components/AboutSettingsPanel";
 import { AiSettingsPanel } from "../components/AiSettingsPanel";
+import { StorageSettingsPanel } from "../components/StorageSettingsPanel";
 import { isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
 import { ModalPortal } from "../components/ModalPortal";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
@@ -23,12 +25,7 @@ import { listenEvent } from "../shared/ipc";
 import { listenLayoutHistoryUpdated } from "../shared/ipc";
 import { listenPluginsUpdated } from "../shared/ipc";
 import { listenSettingsNavigateTab } from "../shared/ipc";
-import {
-  copyIngressToken,
-  getIngressStatus,
-  reminderCreateTest,
-  rotateIngressToken,
-} from "../shared/ipc";
+import { reminderCreateTest } from "../shared/ipc";
 import { listenSettingsUpdated } from "../shared/ipc";
 import { loadCards } from "../shared/ipc";
 import { loadLayoutHistory } from "../shared/ipc";
@@ -77,7 +74,7 @@ import {
   appendLayoutHistorySnapshot,
   restoreCardsFromLayoutSnapshot,
 } from "../shared/layoutHistory";
-import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, IngressStatus } from "../shared/types";
+import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import type { HotkeyConfig } from "../shared/types";
@@ -91,6 +88,8 @@ type SettingsTabId =
   | "layout"
   | "plugins"
   | "ai"
+  | "bus"
+  | "storage"
   | "data"
   | "reminders"
   | "privacy"
@@ -114,6 +113,8 @@ const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: "layout", label: "桌面布局" },
   { id: "plugins", label: "插件管理" },
   { id: "ai", label: "AI 助手" },
+  { id: "bus", label: "网关与总线" },
+  { id: "storage", label: "存储与缓存" },
   { id: "data", label: "数据与备份" },
   { id: "privacy", label: "隐私与安全" },
   { id: "about", label: "关于" },
@@ -136,6 +137,7 @@ const HOTKEY_FIELDS: Array<{
   { key: "quickNote", label: "随笔速记", desc: "默认 Ctrl+Alt+Q" },
   { key: "globalSearch", label: "全局搜索", desc: "默认 Ctrl+Alt+F" },
   { key: "toggleCommandBar", label: "AI 指令栏", desc: "默认 Ctrl+Alt+Space，悬浮临时会话" },
+  { key: "toggleSelectionAi", label: "划词唤起 AI", desc: "默认 Ctrl+Alt+A，捕获选中文本" },
 ];
 
 const TRIGGERS = [
@@ -252,6 +254,8 @@ function isValidSettingsTab(value: string | null | undefined): value is Settings
     value === "layout" ||
     value === "plugins" ||
     value === "ai" ||
+    value === "bus" ||
+    value === "storage" ||
     value === "data" ||
     value === "privacy" ||
     value === "reminders"
@@ -346,9 +350,6 @@ export function SettingsApp({
     password: string;
   } | null>(null);
   const [reminderTestNotice, setReminderTestNotice] = useState<string | null>(null);
-  const [ingressStatus, setIngressStatus] = useState<IngressStatus | null>(null);
-  const [ingressPortDraft, setIngressPortDraft] = useState("");
-  const [ingressNotice, setIngressNotice] = useState<string | null>(null);
   const [reloadingPlugins, setReloadingPlugins] = useState(false);
   /** 插件管理页的子 Tab：已安装 / 发现 */
   const [pluginsSubTab, setPluginsSubTab] = useState<"installed" | "discover">(
@@ -424,9 +425,6 @@ export function SettingsApp({
         settingsRef.current = loadedSettings;
         setSettings(loadedSettings);
         setDataDirDraft(loadedSettings.customDataDir ?? "");
-        setIngressPortDraft(
-          loadedSettings.ingressPort ? String(loadedSettings.ingressPort) : "",
-        );
       }
       if (!initialPlugins) {
         setPlugins(loadedPlugins);
@@ -564,21 +562,6 @@ export function SettingsApp({
         setSystemFontsLoading(false);
       });
   }, [activeTab]);
-
-  useEffect(() => {
-    if (activeTab !== "reminders" || typeof getIngressStatus !== "function") {
-      return;
-    }
-    let active = true;
-    void getIngressStatus()
-      .then((status) => {
-        if (active) setIngressStatus(status);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [activeTab, settings.ingressEnabled, settings.ingressPort]);
 
   useEffect(() => {
     applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {
@@ -1452,6 +1435,18 @@ export function SettingsApp({
 
         {activeTab === "ai" && <AiSettingsPanel />}
 
+        {activeTab === "bus" && (
+          <div className="space-y-4">
+            <IngressGatewaySection
+              settings={settings}
+              onSaveSettings={updateAndSaveSettings}
+            />
+            <BusCapabilityPanel />
+          </div>
+        )}
+
+        {activeTab === "storage" && <StorageSettingsPanel />}
+
         {activeTab === "about" && (
           <AboutSettingsPanel
             settings={settings}
@@ -1743,132 +1738,6 @@ export function SettingsApp({
                 </span>
               </div>
             </section>
-
-            <section
-              data-testid="ingress-gateway-section"
-              className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold">外部应用与 Agent 事件网关</h2>
-                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                    仅监听本机回环地址 127.0.0.1，允许第三方脚本或 Agent 投递标准 Topic 事件到统一总线
-                  </p>
-                </div>
-                <span
-                  data-testid="ingress-runtime-badge"
-                  className="rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium border border-[var(--td-card-border)] bg-[var(--td-item-bg)]"
-                >
-                  {ingressStatus?.running && ingressStatus.port
-                    ? `运行中 · 127.0.0.1:${ingressStatus.port}`
-                    : "默认启用（等待就绪）"}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--td-card-border)] pt-3">
-                <label className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                  固定端口（可选 1024-65535，留空自动）：
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="自动分配"
-                  value={ingressPortDraft}
-                  onChange={(e) => setIngressPortDraft(e.target.value)}
-                  data-testid="ingress-port-input"
-                  className="w-28 rounded-lg border border-[var(--td-card-border)] bg-[var(--td-item-bg)] px-2.5 py-1 text-[0.75rem]"
-                />
-                <button
-                  type="button"
-                  data-testid="ingress-port-save-btn"
-                  onClick={() => {
-                    const trimmed = ingressPortDraft.trim();
-                    if (!trimmed) {
-                      setIngressNotice(null);
-                      void updateAndSaveSettings({ ...settings, ingressPort: null }).then(() => {
-                        if (typeof getIngressStatus === "function") {
-                          void getIngressStatus().then(setIngressStatus).catch(() => undefined);
-                        }
-                      });
-                      return;
-                    }
-                    const portNum = Number(trimmed);
-                    if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65535) {
-                      setIngressNotice("端口号必须为 1024~65535 之间的整数");
-                      return;
-                    }
-                    setIngressNotice(null);
-                    void updateAndSaveSettings({ ...settings, ingressPort: portNum }).then(() => {
-                      if (typeof getIngressStatus === "function") {
-                        void getIngressStatus().then(setIngressStatus).catch(() => undefined);
-                      }
-                    });
-                  }}
-                  className="rounded-lg border border-[var(--td-card-border)] bg-[var(--td-item-bg)] px-3 py-1 text-[0.6875rem] font-medium hover:border-[var(--td-accent)]"
-                >
-                  应用端口
-                </button>
-              </div>
-
-              <div className="rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70 p-3 space-y-2 text-[0.6875rem]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[var(--td-text-secondary)]">
-                    接口地址：<code>{ingressStatus?.endpoint ?? "开启后自动分配或按固定端口监听"}</code>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      data-testid="copy-ingress-token-btn"
-                      onClick={() => {
-                        void copyIngressToken()
-                          .then(() => setIngressNotice("已将本地 Bearer 令牌复制到剪贴板"))
-                          .catch((err: unknown) =>
-                            setIngressNotice(
-                              err instanceof Error ? err.message : "复制令牌失败",
-                            ),
-                          );
-                      }}
-                      className="rounded-lg border border-[var(--td-card-border)] bg-[var(--td-card-bg)] px-2.5 py-1 hover:border-[var(--td-accent)]"
-                    >
-                      复制本地令牌
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="rotate-ingress-token-btn"
-                      onClick={() => {
-                        void rotateIngressToken()
-                          .then((next) => {
-                            setIngressStatus(next);
-                            setIngressNotice("已生成新令牌并使旧令牌立即失效");
-                          })
-                          .catch((err: unknown) =>
-                            setIngressNotice(
-                              err instanceof Error ? err.message : "重置令牌失败",
-                            ),
-                          );
-                      }}
-                      className="rounded-lg border border-[var(--td-card-border)] bg-[var(--td-card-bg)] px-2.5 py-1 hover:border-[var(--td-accent)]"
-                    >
-                      重置令牌
-                    </button>
-                  </div>
-                </div>
-                {ingressStatus?.discoveryPath && (
-                  <div className="text-[0.625rem] text-[var(--td-text-muted)] break-all">
-                    发现文件：{ingressStatus.discoveryPath}
-                  </div>
-                )}
-                <pre className="whitespace-pre-wrap rounded-lg bg-[var(--td-card-bg)] p-2.5 border border-[var(--td-card-border)] text-[0.625rem] text-[var(--td-text-secondary)]">
-                  {`POST ${ingressStatus?.endpoint ?? "http://127.0.0.1:<PORT>/v1/events"}\nAuthorization: Bearer <YOUR_LOCAL_TOKEN>\n{"topic":"reminder.notify","idempotencyKey":"job-1","source":{"id":"agent","name":"My Agent"},"payload":{"title":"任务已完成"}}`}
-                </pre>
-                {ingressNotice && (
-                  <div data-testid="ingress-notice" className="text-[var(--td-accent)] font-medium">
-                    {ingressNotice}
-                  </div>
-                )}
-              </div>
-            </section>
-            <BusCapabilityPanel />
           </>
         )}
 

@@ -302,6 +302,9 @@ pub struct DockSettingsData {
     /// AI 助手全局配置
     #[serde(default)]
     pub ai: crate::ai::types::AiSettings,
+    /// 老用户一次性自动开启 `builtin.ai` 的迁移完成标记（避免覆盖后续手动关闭）
+    #[serde(default)]
+    pub ai_builtin_migrated: bool,
 }
 
 impl Default for DockSettingsData {
@@ -343,6 +346,7 @@ impl Default for DockSettingsData {
             ingress_enabled: true,
             ingress_port: None,
             ai: crate::ai::types::AiSettings::default(),
+            ai_builtin_migrated: true,
         }
     }
 }
@@ -666,6 +670,8 @@ impl AppState {
 }
 
 mod ai;
+mod ai_extras;
+mod ai_phase3;
 mod bus_reminder;
 mod desktop_shell;
 mod mail_accounts;
@@ -674,6 +680,7 @@ mod mail_helpers;
 mod mail_send;
 mod mail_sync;
 mod plugins_market;
+mod storage;
 mod window_privacy;
 mod workspace;
 
@@ -681,6 +688,8 @@ mod workspace;
 mod tests;
 
 pub use ai::*;
+pub use ai_extras::*;
+pub use ai_phase3::*;
 pub use bus_reminder::*;
 pub use desktop_shell::*;
 pub use mail_accounts::*;
@@ -689,5 +698,6 @@ pub use mail_helpers::*;
 pub use mail_send::*;
 pub use mail_sync::*;
 pub use plugins_market::*;
+pub use storage::*;
 pub use window_privacy::*;
 pub use workspace::*;

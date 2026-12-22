@@ -121,6 +121,7 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
       quickNote: "Ctrl+Alt+Q",
       globalSearch: "Ctrl+Alt+F",
       toggleCommandBar: "Ctrl+Alt+Space",
+      toggleSelectionAi: "Ctrl+Alt+A",
     });
 
     const wallpaper = await readWallpaperInfo();

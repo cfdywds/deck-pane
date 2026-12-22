@@ -243,6 +243,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     quickNote: "Ctrl+Alt+Q",
     globalSearch: "Ctrl+Alt+F",
     toggleCommandBar: "Ctrl+Alt+Space",
+    toggleSelectionAi: "Ctrl+Alt+A",
   },
   reminders: {
     migratedAt: null,

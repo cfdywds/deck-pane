@@ -4,7 +4,13 @@ import { Bot, Check, KeyRound, Loader2, Pencil, Plus, RefreshCw, Search, ShieldA
 import { aiDeleteProvider, aiFetchProviderModels, aiGetSettings, aiListProviders, aiSaveSettings, aiTestProvider, aiUpsertProvider, defaultAiSettings } from "../shared/aiIpc";
 import type { AiModelInfo, AiProviderKind, AiProviderProbeInput, AiProviderSummary, AiSettings, SensitiveAccessPolicy } from "../shared/aiIpc";
 import { busListCapabilities } from "../shared/ipc";
+import type { CardCapabilitySummary } from "../shared/types";
 import { AiHistorySection } from "./AiHistorySection";
+import { AiMemorySection } from "./AiMemorySection";
+import { AiPresetsSection } from "./AiPresetsSection";
+import { AiAutomationsSection } from "./AiAutomationsSection";
+import { AiMcpSection } from "./AiMcpSection";
+import { ThemedSelect } from "./ThemedSelect";
 
 const SECTION_CLS = "rounded-2xl td-surface p-5 border td-border-soft space-y-4";
 const ROW_CLS = "rounded-xl td-surface-item border td-border-soft px-3.5 py-2.5";
@@ -102,6 +108,7 @@ function errMsg(prefix: string, err: unknown): string {
 export function AiSettingsPanel() {
   const [settings, setSettings] = useState<AiSettings>(defaultAiSettings);
   const [providers, setProviders] = useState<AiProviderSummary[]>([]);
+  const [capabilities, setCapabilities] = useState<CardCapabilitySummary[]>([]);
   const [sensitiveCards, setSensitiveCards] = useState<SensitiveCardEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -136,12 +143,12 @@ export function AiSettingsPanel() {
       setSettings(loadedSettings);
       setIdleMinutesDraft(String(loadedSettings.idleNewSessionMinutes));
       setProviders(loadedProviders);
+      const capList = Array.isArray(capabilities) ? capabilities : [];
+      setCapabilities(capList);
       const merged = new Map<string, SensitiveCardEntry>();
-      if (Array.isArray(capabilities)) {
-        for (const cap of capabilities) {
-          if (isSensitiveCapability(cap) && !merged.has(cap.typeId)) {
-            merged.set(cap.typeId, { typeId: cap.typeId, title: cap.title || cap.typeId });
-          }
+      for (const cap of capList) {
+        if (isSensitiveCapability(cap) && !merged.has(cap.typeId)) {
+          merged.set(cap.typeId, { typeId: cap.typeId, title: cap.title || cap.typeId });
         }
       }
       setSensitiveCards([...merged.values()]);
@@ -391,12 +398,16 @@ export function AiSettingsPanel() {
                 <span className={LABEL_CLS}>名称</span>
                 <input type="text" data-testid="ai-provider-name-input" value={form.name} onChange={(e) => patchForm({ name: e.target.value })} placeholder="例如：DeepSeek / 本地 Ollama" className={INPUT_CLS} />
               </label>
-              <label className="space-y-1">
+              <div className="space-y-1">
                 <span className={LABEL_CLS}>协议</span>
-                <select data-testid="ai-provider-kind-select" value={form.kind} onChange={(e) => patchForm({ kind: e.target.value as AiProviderKind })} className={INPUT_CLS}>
-                  {PROVIDER_KIND_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                </select>
-              </label>
+                <ThemedSelect
+                  testId="ai-provider-kind-select"
+                  ariaLabel="协议"
+                  value={form.kind}
+                  options={PROVIDER_KIND_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+                  onChange={(val) => patchForm({ kind: val as AiProviderKind })}
+                />
+              </div>
               <label className="space-y-1 sm:col-span-2">
                 <span className={LABEL_CLS}>Base URL</span>
                 <input type="text" data-testid="ai-provider-baseurl-input" value={form.baseUrl} onChange={(e) => patchForm({ baseUrl: e.target.value })} onBlur={() => void fetchModelsOnBlur()} placeholder={kindMeta.baseUrlPlaceholder} className={INPUT_CLS} />
@@ -491,12 +502,16 @@ export function AiSettingsPanel() {
           <p className={`${LABEL_CLS} mt-0.5`}>控制长对话自动摘要压缩、闲置新会话与写操作确认策略</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="space-y-1">
+          <div className="space-y-1">
             <span className="text-xs text-[var(--td-text-primary)]">自动摘要压缩阈值</span>
-            <select data-testid="ai-compact-threshold-select" value={settings.autoCompactThresholdPct} onChange={(e) => void persistSettings({ ...settings, autoCompactThresholdPct: Number(e.target.value) })} className={INPUT_CLS}>
-              {COMPACT_THRESHOLD_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-            </select>
-          </label>
+            <ThemedSelect
+              testId="ai-compact-threshold-select"
+              ariaLabel="自动摘要压缩阈值"
+              value={String(settings.autoCompactThresholdPct)}
+              options={COMPACT_THRESHOLD_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
+              onChange={(val) => void persistSettings({ ...settings, autoCompactThresholdPct: Number(val) })}
+            />
+          </div>
           <label className="space-y-1">
             <span className="text-xs text-[var(--td-text-primary)]">闲置新会话时长（分钟）</span>
             <input type="number" min={1} data-testid="ai-idle-minutes-input" value={idleMinutesDraft} onChange={(e) => setIdleMinutesDraft(e.target.value)} onBlur={handleCommitIdleMinutes} onKeyDown={(e) => { if (e.key === "Enter") { handleCommitIdleMinutes(); } }} className={INPUT_CLS} />
@@ -551,7 +566,60 @@ export function AiSettingsPanel() {
         </p>
       </section>
 
-      {/* 4. AI 历史列表与清理 */}
+      {/* 4. 长期偏好记忆 */}
+      <AiMemorySection
+        onStatus={(msg) => {
+          setErrorNotice(null);
+          setStatusNotice(msg);
+        }}
+        onError={(msg) => {
+          setStatusNotice(null);
+          setErrorNotice(msg);
+        }}
+      />
+
+      {/* 5. 自定义快捷指令模板 */}
+      <AiPresetsSection
+        onStatus={(msg) => {
+          setErrorNotice(null);
+          setStatusNotice(msg);
+        }}
+        onError={(msg) => {
+          setStatusNotice(null);
+          setErrorNotice(msg);
+        }}
+      />
+
+      {/* 6. 事件驱动自动化规则 */}
+      <AiAutomationsSection
+        capabilities={capabilities}
+        onStatus={(msg) => {
+          setErrorNotice(null);
+          setStatusNotice(msg);
+        }}
+        onError={(msg) => {
+          setStatusNotice(null);
+          setErrorNotice(msg);
+        }}
+      />
+
+      {/* 7. 内置轻量 MCP Server */}
+      <AiMcpSection
+        mcpEnabled={settings.mcpEnabled ?? true}
+        onToggleEnabled={(next) => {
+          void persistSettings({ ...settings, mcpEnabled: next });
+        }}
+        onStatus={(msg) => {
+          setErrorNotice(null);
+          setStatusNotice(msg);
+        }}
+        onError={(msg) => {
+          setStatusNotice(null);
+          setErrorNotice(msg);
+        }}
+      />
+
+      {/* 8. AI 历史列表与清理 */}
       <AiHistorySection
         onStatus={(msg) => {
           setErrorNotice(null);

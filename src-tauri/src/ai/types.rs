@@ -11,6 +11,71 @@ pub const DEFAULT_AUTO_COMPACT_THRESHOLD_PCT: u8 = 75;
 /// 默认空闲后新建会话的分钟数
 pub const DEFAULT_IDLE_NEW_SESSION_MINUTES: u32 = 120;
 
+/// 单条消息允许携带的最大图片数量
+pub const MAX_IMAGE_ATTACHMENTS: usize = 4;
+
+/// 单张图片 base64 字符串最大长度（约 4.5MB 原图）
+pub const MAX_IMAGE_BASE64_LEN: usize = 6_000_000;
+
+/// 用户随消息发送的位图图片附件（严禁 SVG 等矢量脚本格式）
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiImageAttachment {
+    /// 图片 MIME 类型（仅允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`）
+    pub mime_type: String,
+    /// 纯 base64 编码的图片数据（不含 `data:...;base64,` 前缀）
+    pub data_base64: String,
+    /// 可选原始文件名
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl fmt::Debug for AiImageAttachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiImageAttachment")
+            .field("mime_type", &self.mime_type)
+            .field("data_base64_len", &self.data_base64.len())
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+/// 校验消息携带的图片附件：数量上限、位图 MIME 白名单（严禁 SVG）与 base64 大小上限
+pub fn validate_image_attachments(images: &[AiImageAttachment]) -> Result<(), String> {
+    if images.len() > MAX_IMAGE_ATTACHMENTS {
+        return Err(format!(
+            "单条消息最多支持 {MAX_IMAGE_ATTACHMENTS} 张图片，当前为 {} 张",
+            images.len()
+        ));
+    }
+    for (idx, img) in images.iter().enumerate() {
+        let label = idx + 1;
+        let mime = img.mime_type.trim().to_ascii_lowercase();
+        if !matches!(
+            mime.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) {
+            return Err(format!(
+                "第 {label} 张图片格式不支持（仅允许 png/jpeg/webp/gif）：{}",
+                img.mime_type.trim()
+            ));
+        }
+        let data = img.data_base64.trim();
+        if data.is_empty() {
+            return Err(format!("第 {label} 张图片内容为空"));
+        }
+        if data.starts_with("data:") {
+            return Err(format!(
+                "第 {label} 张图片数据须为纯 base64 字符串，不能包含 data: 前缀"
+            ));
+        }
+        if data.len() > MAX_IMAGE_BASE64_LEN {
+            return Err(format!("第 {label} 张图片体积超出上限（最多约 4.5MB）"));
+        }
+    }
+    Ok(())
+}
+
 /// AI 模型服务商协议类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiProviderKind {
@@ -48,6 +113,10 @@ pub enum SensitiveAccessPolicy {
     Allow,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// AI 全局设置
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -62,6 +131,9 @@ pub struct AiSettings {
     pub auto_compact_threshold_pct: u8,
     /// 空闲多少分钟后自动开启新会话
     pub idle_new_session_minutes: u32,
+    /// 是否启用内置 MCP Server（复用回环网关 `/v1/mcp` 与 Bearer Token）
+    #[serde(default = "default_true")]
+    pub mcp_enabled: bool,
     /// 按卡片 `typeId` 配置的敏感访问策略（如 `"mail"` / `"clipboard-history"`）
     pub sensitive_access_policies: BTreeMap<String, SensitiveAccessPolicy>,
 }
@@ -74,6 +146,7 @@ impl Default for AiSettings {
             confirm_write: false,
             auto_compact_threshold_pct: DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
             idle_new_session_minutes: DEFAULT_IDLE_NEW_SESSION_MINUTES,
+            mcp_enabled: true,
             sensitive_access_policies: BTreeMap::new(),
         }
     }
@@ -235,6 +308,9 @@ pub struct AiMessage {
     pub token_est: usize,
     /// 创建时间戳（毫秒）
     pub created_at: i64,
+    /// 可选图片附件数组 JSON（`Vec<AiImageAttachment>`）
+    #[serde(default)]
+    pub attachments_json: Option<String>,
 }
 
 /// 单次工具调用记录
@@ -445,5 +521,51 @@ mod tests {
         assert_eq!(json["callId"], "call-1");
         assert_eq!(json["typeId"], "notes");
         assert_eq!(json["argumentsJson"], "{}");
+    }
+
+    #[test]
+    fn validate_image_attachments_allows_bitmaps_and_rejects_invalid() {
+        let make = |mime: &str, data: &str| AiImageAttachment {
+            mime_type: mime.to_string(),
+            data_base64: data.to_string(),
+            name: Some("pic".to_string()),
+        };
+
+        let valid = vec![
+            make("image/png", "AAAA"),
+            make("image/jpeg", "BBBB"),
+            make("image/webp", "CCCC"),
+            make("image/gif", "DDDD"),
+        ];
+        assert!(validate_image_attachments(&valid).is_ok());
+
+        // 拒绝 SVG
+        assert!(validate_image_attachments(&[make("image/svg+xml", "PHN2Zz4=")]).is_err());
+        // 拒绝空串与纯空白
+        assert!(validate_image_attachments(&[make("image/png", "   ")]).is_err());
+        // 拒绝 data: 前缀
+        assert!(
+            validate_image_attachments(&[make("image/png", "data:image/png;base64,AAAA")]).is_err()
+        );
+        // 拒绝超过 4 张
+        let too_many = vec![make("image/png", "AAAA"); MAX_IMAGE_ATTACHMENTS + 1];
+        assert!(validate_image_attachments(&too_many).is_err());
+        // 拒绝超出大小上限
+        let oversized = "A".repeat(MAX_IMAGE_BASE64_LEN + 1);
+        assert!(validate_image_attachments(&[make("image/png", &oversized)]).is_err());
+    }
+
+    #[test]
+    fn image_attachment_debug_hides_base64_payload() {
+        let payload = "SECRET_IMAGE_PAYLOAD_123456";
+        let att = AiImageAttachment {
+            mime_type: "image/png".to_string(),
+            data_base64: payload.to_string(),
+            name: Some("demo.png".to_string()),
+        };
+        let debug_text = format!("{att:?}");
+        assert!(!debug_text.contains(payload));
+        assert!(debug_text.contains("image/png"));
+        assert!(debug_text.contains(&payload.len().to_string()));
     }
 }

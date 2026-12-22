@@ -460,6 +460,19 @@ fn spawn_app_hotkey_listener(
                     }
                 });
             }
+            HotkeyAction::ToggleSelectionAi => {
+                let app = hk_app.clone();
+                std::thread::spawn(move || {
+                    let selection = win32::selection::capture_selected_text();
+                    if let Err(err) = commands::command_bar_show_inner(&app) {
+                        eprintln!("划词唤起 Command Bar 失败：{err}");
+                        return;
+                    }
+                    if let Some(captured) = selection {
+                        let _ = app.emit("ai:selection-captured", &captured);
+                    }
+                });
+            }
         },
     )
 }
@@ -980,6 +993,13 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 shell_ops::prewarm_shell_launcher();
             });
+            // 后台静默执行轻量存储维护（清 staging 残留、裁超量临时 AI 会话、清孤立剪贴板图片）
+            {
+                let maint_paths = app.state::<AppState>().paths.clone();
+                std::thread::spawn(move || {
+                    storage::maintenance::run_startup_maintenance(&maint_paths);
+                });
+            }
             // 启动 10 秒后低频静默检查应用更新（受 autoCheckUpdates 与 24 小时冷却期控制）
             {
                 let update_handle = app.handle().clone();
@@ -1048,6 +1068,26 @@ pub fn run() {
             commands::ai_quick_run,
             commands::command_bar_show,
             commands::command_bar_hide,
+            commands::ai_rename_session,
+            commands::ai_search_sessions,
+            commands::ai_list_memories,
+            commands::ai_upsert_memory,
+            commands::ai_delete_memory,
+            commands::ai_list_presets,
+            commands::ai_upsert_preset,
+            commands::ai_delete_preset,
+            commands::ai_list_automations,
+            commands::ai_upsert_automation,
+            commands::ai_delete_automation,
+            commands::ai_list_mention_cards,
+            commands::ai_get_mcp_config_snippet,
+            commands::ai_copy_mcp_config,
+            commands::ai_list_clipboard_images,
+            commands::ai_load_clipboard_image_attachment,
+            commands::storage_scan_usage,
+            commands::storage_clean_items,
+            commands::storage_vacuum_dbs,
+            commands::storage_open_dir,
             commands::get_ingress_status,
             commands::rotate_ingress_token,
             commands::copy_ingress_token,

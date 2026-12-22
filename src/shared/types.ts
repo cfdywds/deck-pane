@@ -106,6 +106,8 @@ export interface HotkeyConfig {
   globalSearch: string;
   /** 全局 AI 指令栏（Command Bar）热键，可选以兼容历史配置 */
   toggleCommandBar?: string;
+  /** 全局划词唤起 AI 热键，可选以兼容历史配置 */
+  toggleSelectionAi?: string;
 }
 
 export interface OrbPosition {
@@ -164,10 +166,12 @@ export interface DockSettings {
   autoCheckUpdates?: boolean;
   /** 用户点“跳过此版本”的应用版本号（隐藏设置小红点） */
   ignoredAppVersion?: string | null;
-  /** 本地外部应用/Agent 事件接入网关开关（默认 false） */
+  /** 本地外部应用/Agent 网关开关（默认常开，仅绑 127.0.0.1 + Bearer Token 校验） */
   ingressEnabled?: boolean;
   /** 可选固定监听端口（>=1024；留空自动分配） */
   ingressPort?: number | null;
+  /** 老用户一次性自动开启 builtin.ai 迁移标记 */
+  aiBuiltinMigrated?: boolean;
 }
 
 /** 通用事件收件箱标准事件记录 */

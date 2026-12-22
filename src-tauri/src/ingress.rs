@@ -904,6 +904,24 @@ async fn process_raw_request_async(
         );
     }
 
+    if req.method.eq_ignore_ascii_case("POST") && req.path == "/v1/mcp" {
+        {
+            let Ok(mut guard) = limiter.lock() else {
+                return (
+                    500,
+                    serde_json::json!({ "ok": false, "error": "限流器锁已损坏" }),
+                );
+            };
+            if !guard.check_and_record("mcp-external", Instant::now()) {
+                return (
+                    429,
+                    serde_json::json!({ "ok": false, "error": "MCP 请求频率过高，已触发限流保护" }),
+                );
+            }
+        }
+        return crate::ai::mcp::handle_mcp_http_request(app, req.body).await;
+    }
+
     process_raw_request(raw, app, expected_token, limiter)
 }
 
@@ -997,6 +1015,7 @@ async fn write_json_response(
 ) -> std::io::Result<()> {
     let reason = match status_code {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",

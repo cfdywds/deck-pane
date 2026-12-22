@@ -12,4 +12,5 @@ pub mod foreground_hook;
 pub mod fullscreen;
 pub mod hello;
 pub mod hotkeys;
+pub mod selection;
 pub mod shell_ops;

@@ -1719,9 +1719,9 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     );
   });
 
-  it("提醒页签支持设置外部事件接入端口与复制/轮换本地令牌（已移除启停开关）", async () => {
+  it("网关与总线页签支持设置本地网关端口与复制/轮换本地令牌（已移除启停开关）", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "提醒" }));
+    fireEvent.click(await screen.findByRole("button", { name: "网关与总线" }));
 
     expect(await screen.findByTestId("ingress-gateway-section")).toBeInTheDocument();
     expect(screen.queryByTestId("ingress-enabled-toggle")).toBeNull();

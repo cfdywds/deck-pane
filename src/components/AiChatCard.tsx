@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import {
   ArrowUp,
+  Clipboard,
   GitBranchPlus,
+  ImagePlus,
   Maximize2,
   Minimize2,
   Plus,
@@ -12,8 +14,19 @@ import {
   Sparkles,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { ModalPortal } from "./ModalPortal";
+import { AiMentionPicker } from "./AiMentionPicker";
+import { AiClipboardImagePicker } from "./AiClipboardImagePicker";
+import { AiVoiceButton } from "./AiVoiceButton";
+import { useVoiceInput } from "../shared/useVoiceInput";
+import {
+  BUILTIN_SMART_PRESETS,
+  aiListMentionCards,
+  aiListPresets,
+} from "../shared/aiExtrasIpc";
+import type { AiMentionCardOption, AiPreset } from "../shared/aiExtrasIpc";
 import {
   DEFAULT_AI_IDLE_NEW_SESSION_MINUTES,
   aiCancelStream,
@@ -35,6 +48,7 @@ import {
 } from "../shared/aiIpc";
 import type {
   AiConfirmRequest,
+  AiImageAttachment,
   AiMessage,
   AiProviderSummary,
   AiSession,
@@ -175,10 +189,56 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
   const [resolvingConfirmId, setResolvingConfirmId] = useState<string | null>(null);
   const [usage, setUsage] = useState<ContextUsage | null>(null);
   const [inputText, setInputText] = useState("");
+  const [pendingImages, setPendingImages] = useState<AiImageAttachment[]>([]);
+  const [clipboardPickerOpen, setClipboardPickerOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const voice = useVoiceInput({
+    onFinalTranscript: (transcript) => {
+      setInputText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+    },
+  });
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [customPresets, setCustomPresets] = useState<AiPreset[]>([]);
+  const [mentionOptions, setMentionOptions] = useState<AiMentionCardOption[]>([]);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  const mentionMatch = useMemo(() => {
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(inputText);
+    if (!match) {
+      return null;
+    }
+    const start = inputText.length - match[1].length - 1;
+    if (mentionDismissedAt === start) {
+      return null;
+    }
+    return { start, query: match[1] };
+  }, [inputText, mentionDismissedAt]);
+
+  useEffect(() => {
+    if (isReadOnlyPreview) {
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      aiListPresets().catch(() => []),
+      aiListMentionCards().catch(() => []),
+    ])
+      .then(([presets, cards]) => {
+        if (!cancelled) {
+          setCustomPresets(Array.isArray(presets) ? presets : []);
+          setMentionOptions(Array.isArray(cards) ? cards : []);
+        }
+      })
+      .catch(() => {
+        // 测试或离线降级态静默跳过
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isReadOnlyPreview]);
 
   useEffect(() => {
     if (!isExpanded) {
@@ -559,13 +619,16 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
       if (!canInteract || streamingRef.current || providers.length === 0) {
         return;
       }
-      const text = (overrideText ?? inputText).trim();
-      if (!text) {
+      const imagesToSend = overrideText === undefined ? pendingImages : [];
+      const rawText = (overrideText ?? inputText).trim();
+      if (!rawText && imagesToSend.length === 0) {
         return;
       }
+      const text = rawText || "请分析这张图片";
       setNotice(null);
       if (overrideText === undefined) {
         setInputText("");
+        setPendingImages([]);
       }
 
       try {
@@ -581,6 +644,8 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
         }
 
         const now = Date.now();
+        const attachmentsJson =
+          imagesToSend.length > 0 ? JSON.stringify(imagesToSend) : null;
         setMessages((prev) => [
           ...prev,
           {
@@ -590,8 +655,9 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
             role: "user",
             content: text,
             toolCallsJson: null,
+            attachmentsJson,
             toolCallId: null,
-            tokenEst: Math.ceil(text.length / 2),
+            tokenEst: Math.ceil(text.length / 2) + imagesToSend.length * 1000,
             createdAt: now,
           },
         ]);
@@ -603,14 +669,54 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           sessionId,
           userText: text,
           providerId: settings.defaultProviderId ?? undefined,
+          images: imagesToSend,
         });
       } catch (err) {
         setStreaming(null);
         setNotice({ kind: "error", text: formatError(err, "发送消息失败") });
       }
     },
-    [canInteract, inputText, providers.length, settings.defaultProviderId],
+    [canInteract, inputText, pendingImages, providers.length, settings.defaultProviderId],
   );
+
+  const appendImageFiles = useCallback(async (files: File[]) => {
+    const allowed = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+    const maxBytes = 4_500_000;
+    const next: AiImageAttachment[] = [];
+    for (const file of files) {
+      const mime = file.type.toLowerCase();
+      if (!allowed.has(mime)) {
+        setNotice({ kind: "error", text: "仅支持 PNG / JPEG / WebP / GIF 图片" });
+        continue;
+      }
+      if (file.size > maxBytes) {
+        setNotice({ kind: "error", text: `图片「${file.name || "未命名"}」超过 4.5MB 上限` });
+        continue;
+      }
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(new Error("读取图片失败"));
+        reader.readAsDataURL(file);
+      });
+      if (dataBase64) {
+        next.push({ mimeType: mime, dataBase64, name: file.name || null });
+      }
+    }
+    if (next.length > 0) {
+      setPendingImages((prev) => {
+        const merged = [...prev, ...next];
+        if (merged.length > 4) {
+          setNotice({ kind: "info", text: "单条消息最多附加 4 张图片" });
+        }
+        return merged.slice(0, 4);
+      });
+    }
+  }, []);
 
   const handleStopStream = useCallback(async () => {
     const current = streamingRef.current;
@@ -644,12 +750,57 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
 
   const handleKeyDown = useCallback(
     (evt: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (mentionMatch && ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(evt.key)) {
+        return;
+      }
+      // 光标紧跟已选中的完整 @typeId（可带尾空格）时，按 Backspace 整块删除
+      if (evt.key === "Backspace") {
+        const target = evt.currentTarget;
+        const start = target.selectionStart;
+        const end = target.selectionEnd;
+        if (start !== null && end !== null && start === end && start > 0) {
+          const before = inputText.slice(0, start);
+          const match = /(^|\s)(@([a-zA-Z0-9_-]+)\s?)$/.exec(before);
+          if (match) {
+            const typeId = match[3].toLowerCase();
+            const isKnownMention = mentionOptions.some(
+              (opt) => opt.typeId.toLowerCase() === typeId,
+            );
+            if (isKnownMention) {
+              evt.preventDefault();
+              const removeLen = match[2].length;
+              const nextCursor = start - removeLen;
+              const nextText =
+                inputText.slice(0, nextCursor) + inputText.slice(end);
+              setInputText(nextText);
+              setMentionDismissedAt(null);
+              requestAnimationFrame(() => {
+                target.setSelectionRange(nextCursor, nextCursor);
+              });
+              return;
+            }
+          }
+        }
+      }
       if (evt.key === "Enter" && !evt.shiftKey && !evt.nativeEvent.isComposing) {
         evt.preventDefault();
         void handleSend();
       }
     },
-    [handleSend],
+    [handleSend, inputText, mentionMatch, mentionOptions],
+  );
+
+  const handleSelectMention = useCallback(
+    (typeId: string) => {
+      if (!mentionMatch) {
+        return;
+      }
+      setInputText(
+        `${inputText.slice(0, mentionMatch.start)}@${typeId} `,
+      );
+      setMentionDismissedAt(null);
+    },
+    [inputText, mentionMatch],
   );
 
   const displayEntries = useMemo(
@@ -826,6 +977,30 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
                   {preset}
                 </button>
               ))}
+              {BUILTIN_SMART_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={controlsDisabled}
+                  title={preset.prompt}
+                  onClick={() => void handleSend(preset.prompt)}
+                  className="td-surface-item td-border-soft hover:td-surface-hover cursor-pointer rounded-full border px-3 py-1.5 text-[12px] text-[var(--td-accent)] transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {preset.title}
+                </button>
+              ))}
+              {customPresets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={controlsDisabled}
+                  title={preset.prompt}
+                  onClick={() => void handleSend(preset.prompt)}
+                  className="td-surface-item td-border-soft hover:td-surface-hover cursor-pointer rounded-full border px-3 py-1.5 text-[12px] text-[var(--td-text-primary)] transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {preset.title}
+                </button>
+              ))}
             </div>
           </div>
         ) : (
@@ -894,16 +1069,161 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
       )}
 
       {/* 底部输入区 */}
-      <div className="td-input-surface td-border-soft flex shrink-0 items-end gap-2 rounded-xl border px-2.5 py-1.5">
+      <div
+        className="relative shrink-0 space-y-1.5"
+        onDragOver={(evt) => {
+          if (evt.dataTransfer?.types?.includes("Files")) {
+            evt.preventDefault();
+          }
+        }}
+        onDrop={(evt) => {
+          const files = Array.from(evt.dataTransfer?.files ?? []).filter((f) =>
+            f.type.startsWith("image/"),
+          );
+          if (files.length > 0) {
+            evt.preventDefault();
+            if (canInteract) {
+              void appendImageFiles(files);
+            }
+          }
+        }}
+      >
+        {mentionMatch && !isReadOnlyPreview && (
+          <AiMentionPicker
+            options={mentionOptions}
+            query={mentionMatch.query}
+            onSelect={handleSelectMention}
+            onClose={() => setMentionDismissedAt(mentionMatch.start)}
+          />
+        )}
+        {clipboardPickerOpen && !isReadOnlyPreview && (
+          <AiClipboardImagePicker
+            providerId={settings.defaultProviderId}
+            onAttach={(attachment, suggestedPrompt) => {
+              setPendingImages((prev) =>
+                prev.length >= 4 ? prev : [...prev, attachment],
+              );
+              if (suggestedPrompt) {
+                setInputText((prev) => (prev.trim() ? prev : suggestedPrompt));
+              }
+            }}
+            onClose={() => setClipboardPickerOpen(false)}
+          />
+        )}
+        {(voice.interimText || voice.error) && (
+          <div className="flex items-center justify-between gap-2 px-1 text-[11px]">
+            <span
+              className={
+                voice.error
+                  ? "text-[var(--td-danger)]"
+                  : "truncate text-[var(--td-text-muted)]"
+              }
+            >
+              {voice.error ? voice.error : `正在聆听：${voice.interimText}`}
+            </span>
+            {voice.error && (
+              <button
+                type="button"
+                onClick={voice.clearError}
+                className="cursor-pointer text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)]"
+              >
+                关闭
+              </button>
+            )}
+          </div>
+        )}
+        {pendingImages.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 px-1" data-testid="ai-pending-images">
+            {pendingImages.map((img, idx) => (
+              <div key={`pending-${idx}`} className="relative">
+                <img
+                  src={`data:${img.mimeType};base64,${img.dataBase64}`}
+                  alt={img.name || `待发送图片 ${idx + 1}`}
+                  className="h-12 w-12 rounded-lg border td-border-soft object-cover"
+                />
+                <button
+                  type="button"
+                  aria-label={`移除图片 ${idx + 1}`}
+                  onClick={() =>
+                    setPendingImages((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  className="absolute -right-1 -top-1 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-[var(--td-danger)] text-white"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          data-testid="ai-image-file-input"
+          onChange={(evt) => {
+            const files = Array.from(evt.target.files ?? []);
+            evt.target.value = "";
+            if (files.length > 0 && canInteract) {
+              void appendImageFiles(files);
+            }
+          }}
+        />
+        <div className="td-input-surface td-border-soft flex items-end gap-2 rounded-xl border px-2.5 py-1.5">
+        <button
+          type="button"
+          title="添加图片（也支持粘贴截图或拖入）"
+          aria-label="添加图片"
+          data-testid="ai-add-image-btn"
+          disabled={isReadOnlyPreview || (!hasProviders && !loading) || pendingImages.length >= 4}
+          onClick={() => fileInputRef.current?.click()}
+          className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--td-text-muted)] transition-colors hover:text-[var(--td-text-primary)] td-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ImagePlus className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          title="从剪贴板图片（tdclip）选择并识图"
+          aria-label="从剪贴板图片选择"
+          data-testid="ai-clip-image-btn"
+          disabled={isReadOnlyPreview || (!hasProviders && !loading) || pendingImages.length >= 4}
+          onClick={() => setClipboardPickerOpen((prev) => !prev)}
+          className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--td-text-muted)] transition-colors hover:text-[var(--td-text-primary)] td-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Clipboard className="h-4 w-4" />
+        </button>
+        <AiVoiceButton
+          supported={voice.supported}
+          listening={voice.listening}
+          disabled={isReadOnlyPreview || (!hasProviders && !loading)}
+          onToggle={voice.toggle}
+        />
         <textarea
           rows={1}
           value={inputText}
           disabled={isReadOnlyPreview || (!hasProviders && !loading)}
-          onChange={(evt) => setInputText(evt.target.value)}
+          onChange={(evt) => {
+            setInputText(evt.target.value);
+            if (mentionDismissedAt !== null && evt.target.value.length <= mentionDismissedAt) {
+              setMentionDismissedAt(null);
+            }
+          }}
+          onPaste={(evt) => {
+            const items = Array.from(evt.clipboardData?.items ?? []);
+            const files = items
+              .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+              .map((item) => item.getAsFile())
+              .filter((file): file is File => Boolean(file));
+            if (files.length > 0 && canInteract) {
+              evt.preventDefault();
+              void appendImageFiles(files);
+            }
+          }}
           onKeyDown={handleKeyDown}
           placeholder={
             hasProviders
-              ? "输入消息，Enter 发送 / Shift+Enter 换行"
+              ? "输入消息（支持 @引用卡片 / 粘贴或拖入图片）"
               : "请先配置 AI 模型服务商"
           }
           className="max-h-24 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-relaxed text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
@@ -923,7 +1243,10 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           <button
             type="button"
             disabled={
-              isReadOnlyPreview || !hasProviders || !inputText.trim() || actionBusy
+              isReadOnlyPreview ||
+              !hasProviders ||
+              (!inputText.trim() && pendingImages.length === 0) ||
+              actionBusy
             }
             onClick={() => void handleSend()}
             aria-label="发送"
@@ -932,6 +1255,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
             <ArrowUp className="h-4 w-4" />
           </button>
         )}
+        </div>
       </div>
     </div>
   );

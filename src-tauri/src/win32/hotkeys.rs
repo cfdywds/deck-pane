@@ -17,6 +17,7 @@ pub struct HotkeyConfig {
     pub quick_note: String,
     pub global_search: String,
     pub toggle_command_bar: String,
+    pub toggle_selection_ai: String,
 }
 
 impl Default for HotkeyConfig {
@@ -27,6 +28,7 @@ impl Default for HotkeyConfig {
             quick_note: "Ctrl+Alt+Q".to_string(),
             global_search: "Ctrl+Alt+F".to_string(),
             toggle_command_bar: "Ctrl+Alt+Space".to_string(),
+            toggle_selection_ai: "Ctrl+Alt+A".to_string(),
         }
     }
 }
@@ -39,6 +41,7 @@ pub enum HotkeyAction {
     QuickNote,
     GlobalSearch,
     ToggleCommandBar,
+    ToggleSelectionAi,
 }
 
 impl HotkeyAction {
@@ -50,6 +53,7 @@ impl HotkeyAction {
             Self::QuickNote => 3,
             Self::GlobalSearch => 4,
             Self::ToggleCommandBar => 5,
+            Self::ToggleSelectionAi => 6,
         }
     }
 
@@ -61,6 +65,7 @@ impl HotkeyAction {
             3 => Some(Self::QuickNote),
             4 => Some(Self::GlobalSearch),
             5 => Some(Self::ToggleCommandBar),
+            6 => Some(Self::ToggleSelectionAi),
             _ => None,
         }
     }
@@ -73,6 +78,7 @@ impl HotkeyAction {
             Self::QuickNote => "quickNote",
             Self::GlobalSearch => "globalSearch",
             Self::ToggleCommandBar => "toggleCommandBar",
+            Self::ToggleSelectionAi => "toggleSelectionAi",
         }
     }
 }
@@ -204,6 +210,7 @@ impl HotkeyConfig {
             (HotkeyAction::QuickNote, self.quick_note),
             (HotkeyAction::GlobalSearch, self.global_search),
             (HotkeyAction::ToggleCommandBar, self.toggle_command_bar),
+            (HotkeyAction::ToggleSelectionAi, self.toggle_selection_ai),
         ];
         if drawer_enabled {
             bindings.push((HotkeyAction::ToggleDrawer, self.toggle_drawer));
@@ -372,7 +379,7 @@ mod tests {
             .iter()
             .any(|(action, _)| *action == HotkeyAction::ToggleDrawer));
         let off = defaults.bindings(false);
-        assert_eq!(off.len(), 4);
+        assert_eq!(off.len(), 5);
         assert!(off
             .iter()
             .all(|(action, _)| *action != HotkeyAction::ToggleDrawer));
@@ -396,5 +403,6 @@ mod tests {
         assert_eq!(partial.quick_note, "Ctrl+Alt+Q");
         assert_eq!(partial.global_search, "Ctrl+Alt+F");
         assert_eq!(partial.toggle_command_bar, "Ctrl+Alt+Space");
+        assert_eq!(partial.toggle_selection_ai, "Ctrl+Alt+A");
     }
 }

@@ -24,7 +24,9 @@ use crate::ai::tools;
 use crate::ai::tools::BuiltTools;
 use crate::ai::tools::ToolDefinition;
 use crate::ai::tools::DESCRIBE_CARD_TOOL_NAME;
+use crate::ai::types::validate_image_attachments;
 use crate::ai::types::AiConfirmRequest;
+use crate::ai::types::AiImageAttachment;
 use crate::ai::types::AiMessage;
 use crate::ai::types::AiProviderConfig;
 use crate::ai::types::AiProviderKind;
@@ -51,6 +53,12 @@ pub const MAX_TOOL_ROUNDS: usize = 8;
 pub const CONFIRM_TIMEOUT_SECS: u64 = 120;
 /// 发送前裁剪旧工具输出时保留的最近用户轮数
 pub const PRUNE_KEEP_RECENT_TURNS: usize = 2;
+/// 历史对话发送给模型时仅保留最近 N 轮用户消息的完整图片 base64
+pub const IMAGE_HISTORY_KEEP_RECENT_TURNS: usize = 2;
+/// 无文字仅有图片时的默认提示文本
+pub const DEFAULT_IMAGE_USER_PROMPT: &str = "请分析这张图片";
+/// 每张图片附件估算占用的固定 token 数（避免按 base64 字符数估算）
+pub const IMAGE_TOKEN_EST: usize = 1_000;
 /// 发送前裁剪旧工具输出的字符阈值
 pub const PRUNE_MAX_CHARS: usize = 240;
 /// 上下文摘要压缩时保留的最近用户轮数
@@ -74,6 +82,7 @@ pub struct ChatTurnParams {
     pub request_id: String,
     pub session_id: String,
     pub user_text: String,
+    pub images: Vec<AiImageAttachment>,
     pub provider: AiProviderConfig,
     pub api_key: Option<String>,
     pub summary_provider: Option<AiProviderConfig>,
@@ -299,21 +308,41 @@ async fn await_confirm_with_cancel(
     }
 }
 
-/// 将持久化消息转换为 Provider 消息列表
+/// 将持久化消息转换为 Provider 消息列表（仅保留最新 2 轮 `user` 消息的完整图片附件）
 pub fn messages_to_provider_history(messages: &[AiMessage]) -> Vec<ProviderChatMessage> {
+    let user_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, msg)| (msg.role == "user").then_some(idx))
+        .collect();
+    let keep_from_idx = if user_indices.len() > IMAGE_HISTORY_KEEP_RECENT_TURNS {
+        user_indices[user_indices.len() - IMAGE_HISTORY_KEEP_RECENT_TURNS]
+    } else {
+        0
+    };
     messages
         .iter()
-        .map(|msg| {
+        .enumerate()
+        .map(|(idx, msg)| {
             let tool_calls = msg
                 .tool_calls_json
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<Vec<AiToolCallRecord>>(raw).ok())
                 .unwrap_or_default();
+            let images = if msg.role == "user" && idx >= keep_from_idx {
+                msg.attachments_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<AiImageAttachment>>(raw).ok())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             ProviderChatMessage {
                 role: msg.role.clone(),
                 content: msg.content.clone(),
                 tool_calls,
                 tool_call_id: msg.tool_call_id.clone(),
+                images,
             }
         })
         .collect()
@@ -466,7 +495,7 @@ pub fn resolve_tool_calls_truth(
         .collect()
 }
 
-fn collect_capabilities(
+pub(crate) fn collect_capabilities(
     bus: &BusRuntime,
     state: &AppState,
     provider_kind: AiProviderKind,
@@ -619,6 +648,11 @@ async fn execute_tool_call(
             return Some((false, err_json, CONFIRM_DENIED_MSG.to_string()));
         }
     }
+    if let Some(res) =
+        crate::ai::host_tools::execute_host_tool(app, &tool_def.tool_name, &call.arguments_json)
+    {
+        return Some(res);
+    }
     let parsed_params =
         serde_json::from_str::<Value>(&call.arguments_json).unwrap_or_else(|_| json!({}));
     let card_id = parsed_params
@@ -681,6 +715,21 @@ pub async fn run_chat_turn(
         session_id: &params.session_id,
     };
 
+    validate_image_attachments(&params.images)?;
+    let effective_user_text = if params.user_text.trim().is_empty() && !params.images.is_empty() {
+        DEFAULT_IMAGE_USER_PROMPT.to_string()
+    } else {
+        params.user_text.clone()
+    };
+    let attachments_json = if params.images.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::to_string(&params.images)
+                .map_err(|e| format!("序列化图片附件失败：{e}"))?,
+        )
+    };
+
     let mut session = params
         .store
         .get_session(&params.session_id)?
@@ -689,21 +738,24 @@ pub async fn run_chat_turn(
     if messages.is_empty()
         && (session.title.trim().is_empty() || session.title == DEFAULT_SESSION_TITLE)
     {
-        let title = make_session_title(&params.user_text);
+        let title = make_session_title(&effective_user_text);
         let _ = params
             .store
             .update_session_title(&session.id, &title, now_millis());
         session.title = title;
     }
 
-    let user_msg = params.store.append_message(
+    let user_token_est = context::estimate_tokens(&effective_user_text)
+        .saturating_add(params.images.len().saturating_mul(IMAGE_TOKEN_EST));
+    let user_msg = params.store.append_message_with_attachments(
         &new_ai_id("msg"),
         &params.session_id,
         "user",
-        &params.user_text,
+        &effective_user_text,
         None,
         None,
-        context::estimate_tokens(&params.user_text),
+        attachments_json.as_deref(),
+        user_token_est,
         now_millis(),
     )?;
     messages.push(user_msg);
@@ -713,12 +765,15 @@ pub async fn run_chat_turn(
         let state = app.state::<AppState>();
         let (caps, instances) =
             collect_capabilities(&bus, &state, params.provider.kind, &params.settings);
-        let built = tools::build_tools_and_catalog(
+        let mut built = tools::build_tools_and_catalog(
             &caps,
             &instances,
             params.provider.kind,
             &params.settings,
         );
+        built
+            .tools
+            .extend(crate::ai::host_tools::build_host_tools());
         let cards_path = state.paths.config_dir.join("cards.json");
         let cards_json = if cards_path.exists() {
             std::fs::read_to_string(&cards_path)
@@ -742,6 +797,26 @@ pub async fn run_chat_turn(
         &online_prompt,
         session.summary.as_deref(),
     );
+    // 注入用户启用的长期偏好记忆
+    if let Ok(Some(memories_block)) =
+        crate::ai::extras::AiExtrasStore::new(app.state::<AppState>().paths.db_file.clone())
+            .list_enabled_memories_prompt()
+    {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&memories_block);
+    }
+    // 解析用户主动 @引用的已授权卡片只读上下文
+    let mentions_block = crate::ai::mentions::resolve_mentions_context(
+        &app,
+        &params.user_text,
+        params.provider.kind,
+        &params.settings,
+    )
+    .await;
+    if !mentions_block.trim().is_empty() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&mentions_block);
+    }
     let usage = context::estimate_context_usage(
         &system_prompt,
         &session,
@@ -948,6 +1023,7 @@ async fn generate_summary(
         content: prompt,
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     }];
     // 必须持有 sender，避免被 stream_chat 误判为已取消
     let (_cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -1276,5 +1352,36 @@ mod tests {
         assert!(!prompt.contains("c-vault"));
         assert!(!prompt.contains("旧镜像"));
         assert!(!prompt.contains("邮箱聚合"));
+    }
+
+    #[test]
+    fn messages_to_provider_history_keeps_only_latest_two_user_turn_images() {
+        let img_json = r#"[{"mimeType":"image/png","dataBase64":"AAAA","name":"a.png"}]"#;
+        let mk = |seq: i64, role: &str, att: Option<&str>| AiMessage {
+            id: format!("m-{seq}"),
+            session_id: "s1".to_string(),
+            seq,
+            role: role.to_string(),
+            content: format!("msg-{seq}"),
+            tool_calls_json: None,
+            tool_call_id: None,
+            token_est: 10,
+            created_at: seq * 100,
+            attachments_json: att.map(str::to_string),
+        };
+        let msgs = vec![
+            mk(1, "user", Some(img_json)),
+            mk(2, "assistant", None),
+            mk(3, "user", Some(img_json)),
+            mk(4, "assistant", None),
+            mk(5, "user", Some(img_json)),
+        ];
+        let history = messages_to_provider_history(&msgs);
+        assert_eq!(history.len(), 5);
+        assert!(history[0].images.is_empty());
+        assert!(history[1].images.is_empty());
+        assert_eq!(history[2].images.len(), 1);
+        assert!(history[3].images.is_empty());
+        assert_eq!(history[4].images.len(), 1);
     }
 }

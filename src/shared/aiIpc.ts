@@ -37,6 +37,8 @@ export interface AiSettings {
   autoCompactThresholdPct: number;
   /** 空闲多少分钟后自动开启新会话 */
   idleNewSessionMinutes: number;
+  /** 是否启用内置轻量 MCP Server（复用回环网关 `/v1/mcp`） */
+  mcpEnabled?: boolean;
   /** 按卡片 typeId 配置的敏感访问策略（如 "mail" / "clipboard-history"） */
   sensitiveAccessPolicies: Record<string, SensitiveAccessPolicy>;
 }
@@ -104,6 +106,13 @@ export interface AiSession {
   updatedAt: number;
 }
 
+/** AI 对话消息附带的图片附件（镜像 Rust `AiImageAttachment`） */
+export interface AiImageAttachment {
+  mimeType: string;
+  dataBase64: string;
+  name?: string | null;
+}
+
 /** AI 会话单条消息记录（镜像 Rust `AiMessage`） */
 export interface AiMessage {
   id: string;
@@ -113,6 +122,7 @@ export interface AiMessage {
   role: string;
   content: string;
   toolCallsJson: string | null;
+  attachmentsJson?: string | null;
   toolCallId: string | null;
   tokenEst: number;
   createdAt: number;
@@ -216,6 +226,7 @@ export interface AiChatStreamInput {
   sessionId: string;
   userText: string;
   providerId?: string | null;
+  images?: AiImageAttachment[];
 }
 
 /** Command Bar 快速执行指令的入参 */
@@ -223,6 +234,7 @@ export interface AiQuickRunInput {
   requestId: string;
   userText: string;
   providerId?: string | null;
+  images?: AiImageAttachment[];
 }
 
 /** Command Bar 跳转主卡片打开会话事件载荷 */
@@ -240,6 +252,7 @@ export function defaultAiSettings(): AiSettings {
     confirmWrite: false,
     autoCompactThresholdPct: DEFAULT_AI_AUTO_COMPACT_THRESHOLD_PCT,
     idleNewSessionMinutes: DEFAULT_AI_IDLE_NEW_SESSION_MINUTES,
+    mcpEnabled: true,
     sensitiveAccessPolicies: {},
   };
 }

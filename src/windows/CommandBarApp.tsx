@@ -11,7 +11,12 @@ import { BUILTIN_FALLBACK_THEMES, applyThemeTokens, resolveActiveTheme, resolveA
 import type { DockSettings } from "../shared/types";
 import { AiConfirmBar } from "../components/AiConfirmBar";
 import { AiMarkdown } from "../components/AiMarkdown";
+import { AiVoiceButton } from "../components/AiVoiceButton";
+import { CommandBarSelectionBar } from "../components/CommandBarSelectionBar";
 import type { ToolStepItem } from "../components/AiMessageItem";
+import { listenAiSelectionCaptured } from "../shared/aiPhase3Ipc";
+import type { CapturedSelection } from "../shared/aiPhase3Ipc";
+import { useVoiceInput } from "../shared/useVoiceInput";
 
 /** 生成客户端唯一请求 ID */
 function createRequestId(): string {
@@ -84,6 +89,12 @@ export function CommandBarApp() {
   const [pendingConfirms, setPendingConfirms] = useState<AiConfirmRequest[]>([]);
   const [resolvingConfirmId, setResolvingConfirmId] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [selection, setSelection] = useState<CapturedSelection | null>(null);
+  const voice = useVoiceInput({
+    onFinalTranscript: (transcript) => {
+      setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+    },
+  });
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -299,6 +310,13 @@ export function CommandBarApp() {
 
     register(listenAiStream(handleStreamEvent));
     register(listenAiConfirmRequired(handleConfirmRequired));
+    register(
+      listenAiSelectionCaptured((payload) => {
+        if (payload?.text?.trim()) {
+          setSelection(payload);
+        }
+      }),
+    );
 
     return () => {
       disposed = true;
@@ -317,9 +335,9 @@ export function CommandBarApp() {
     el.scrollTop = el.scrollHeight;
   }, [content, toolSteps, isStreaming]);
 
-  /** 发送单次快速指令 */
-  const handleSend = useCallback(async () => {
-    const text = input.trim();
+  /** 发送单次快速指令（支持快捷动作直接传入覆盖文案） */
+  const handleSend = useCallback(async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
     if (!text || isStreaming || (providersLoaded && providers.length === 0)) {
       return;
     }
@@ -450,6 +468,13 @@ export function CommandBarApp() {
           aria-label="AI 指令输入框"
           className="max-h-24 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-relaxed text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />
+        <AiVoiceButton
+          supported={voice.supported}
+          listening={voice.listening}
+          disabled={noProvider || isStreaming}
+          onToggle={voice.toggle}
+          testId="command-bar-voice-btn"
+        />
         <button
           type="button"
           onClick={() => void handleSend()}
@@ -464,6 +489,33 @@ export function CommandBarApp() {
 
       {/* 主体展示区 */}
       <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3.5 py-2.5">
+        {selection && !noProvider && (
+          <CommandBarSelectionBar
+            selection={selection}
+            disabled={isStreaming}
+            onAction={(prompt) => {
+              setSelection(null);
+              void handleSend(prompt);
+            }}
+            onClear={() => setSelection(null)}
+          />
+        )}
+        {(voice.interimText || voice.error) && (
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className={voice.error ? "text-[var(--td-danger)]" : "text-[var(--td-text-muted)]"}>
+              {voice.error ? voice.error : `正在聆听：${voice.interimText}`}
+            </span>
+            {voice.error && (
+              <button
+                type="button"
+                onClick={voice.clearError}
+                className="cursor-pointer text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)]"
+              >
+                关闭
+              </button>
+            )}
+          </div>
+        )}
         {noProvider ? (
           <div className="td-surface-item td-border-subtle flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5">
             <div className="min-w-0 text-[12px] leading-relaxed text-[var(--td-text-muted)]">

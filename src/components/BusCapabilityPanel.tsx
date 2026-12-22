@@ -68,7 +68,7 @@ export function BusCapabilityPanel() {
         <div>
           <h2 className="text-sm font-semibold">卡片总线能力目录</h2>
           <p className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
-            展示已声明 <code>busContract</code> 的全部卡片能力（供 AI 卡片自动发现与外部 HTTP <code>/v1/capabilities</code> 共用同一份数据源）。
+            展示已声明 <code>busContract</code> 的全部卡片能力（供 AI 助手、内置 MCP <code>/v1/mcp</code> 与 HTTP <code>/v1/capabilities</code> 共用同一份数据源）。
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">

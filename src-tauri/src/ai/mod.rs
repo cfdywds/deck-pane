@@ -1,6 +1,11 @@
 //! AI 助手模块：基础协议类型、DPAPI 密钥存储与进程内运行时状态
 
+pub mod clipboard_vision;
 pub mod context;
+pub mod extras;
+pub mod host_tools;
+pub mod mcp;
+pub mod mentions;
 pub mod orchestrator;
 pub mod providers;
 pub mod secrets;
