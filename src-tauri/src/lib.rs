@@ -14,11 +14,13 @@ use crate::commands::AppState;
 use crate::commands::DockSettingsData;
 use crate::commands::DrawerTrigger;
 use crate::commands::VaultSession;
-use crate::plugins::loader::scan_plugin_dirs;
+use crate::plugins::loader::scan_plugin_dirs_with_sources;
 use crate::storage::clipboard_db::ClipboardDb;
 use crate::storage::mail_db::MailDb;
 use crate::storage::notes::NotesStore;
 use crate::storage::paths::bootstrap_file_path;
+#[cfg(debug_assertions)]
+use crate::storage::paths::parse_dev_plugins_env;
 use crate::storage::paths::read_bootstrap_custom_dir;
 use crate::storage::paths::DataPaths;
 use crate::win32::clipboard_watcher::start_clipboard_watcher;
@@ -150,6 +152,24 @@ fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     // 否则市场安装会写进源码树、内置插件还会被当成"可卸载"。
     if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
         paths.apply_dev_bundled_dir(&workspace_root.join("bundled-plugins"));
+        // 仅 debug 构建允许挂载本地插件调试目录，Release 构建完全不编译该逻辑以杜绝外部环境变量注入
+        #[cfg(debug_assertions)]
+        match std::env::var("DECK_PANE_DEV_PLUGINS_DIR") {
+            Ok(raw) => {
+                let dirs = parse_dev_plugins_env(&raw);
+                paths.apply_dev_plugins_dirs(&dirs);
+            }
+            Err(_) => {
+                if let Some(sibling_plugins) = workspace_root
+                    .parent()
+                    .map(|p| p.join("deck-pane-plugins").join("plugins"))
+                {
+                    if sibling_plugins.is_dir() {
+                        paths.apply_dev_plugins_dirs(&[sibling_plugins]);
+                    }
+                }
+            }
+        }
     }
     paths
         .ensure_dirs()
@@ -672,7 +692,8 @@ pub fn run() {
             let clipboard = ClipboardDb::open(&paths.db_file)?;
             let mail_db = MailDb::open(&paths.db_file)?;
             let vault_session = VaultSession::open(&paths.vault_file, None);
-            let loaded_plugins = scan_plugin_dirs(&paths.plugin_scan_dirs());
+            let loaded_plugins =
+                scan_plugin_dirs_with_sources(&paths.plugin_scan_dirs_with_sources());
             let hit_tracker = HitRegionTracker::default();
 
             // 打开提醒存储；调度器每 30 秒查表，不再依赖内存计划表

@@ -13,7 +13,7 @@ import { BusBadge } from "./BusBadge";
  * `builtin` = 随应用安装目录分发（含老版本残留），删了还会被覆盖回来。
  */
 function isUserInstalled(plugin: LoadedPlugin): boolean {
-  return plugin.source !== "builtin";
+  return plugin.source !== "builtin" && plugin.source !== "dev";
 }
 
 export interface PluginInstalledListProps {
@@ -152,17 +152,31 @@ export function PluginInstalledList({
                   卸载
                 </button>
               ) : (
-                // 随应用分发（含老版本残留）的插件删不掉，按钮就别假装能删
+                // 随应用分发或本地调试目录挂载的插件不能走 UI 卸载，避免覆盖回弹或误删源码
                 <span
-                  data-testid={`plugin-bundled-${plugin.manifest.id}`}
-                  title="随应用安装目录分发，只能禁用；彻底移除需关掉应用后删除该目录"
+                  data-testid={
+                    plugin.source === "dev"
+                      ? `plugin-dev-${plugin.manifest.id}`
+                      : `plugin-bundled-${plugin.manifest.id}`
+                  }
+                  title={
+                    plugin.source === "dev"
+                      ? `本地调试目录只读加载（${plugin.pluginDir}），仅支持禁用或热重载`
+                      : "随应用安装目录分发，只能禁用；彻底移除需关掉应用后删除该目录"
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-lg border text-[0.6875rem] whitespace-nowrap"
                   style={{
-                    borderColor: "var(--td-card-border)",
-                    color: "var(--td-text-muted)",
+                    borderColor:
+                      plugin.source === "dev"
+                        ? "var(--td-accent)"
+                        : "var(--td-card-border)",
+                    color:
+                      plugin.source === "dev"
+                        ? "var(--td-accent)"
+                        : "var(--td-text-muted)",
                   }}
                 >
-                  随应用分发
+                  {plugin.source === "dev" ? "本地调试" : "随应用分发"}
                 </span>
               )}
             </div>

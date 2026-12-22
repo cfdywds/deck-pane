@@ -318,8 +318,8 @@ pub fn reload_plugins_state(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<Vec<LoadedPlugin>, String> {
-    // 顺序：内置 → 旧数据目录 → 程序目录；后面的覆盖前面的，所以用户装的优先
-    let scanned = scan_plugin_dirs(&state.paths.plugin_scan_dirs());
+    // 顺序：内置 → 旧数据目录 → 程序目录 → 本地调试目录；后面的覆盖前面的
+    let scanned = scan_plugin_dirs_with_sources(&state.paths.plugin_scan_dirs_with_sources());
     let mut guard = state
         .plugins
         .lock()
