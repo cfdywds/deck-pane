@@ -3,6 +3,7 @@ import { satisfiesVersion } from "../shared/version";
 import { describeMarketErrorCode } from "../shared/marketErrors";
 import { PluginIcon } from "./PluginIcon";
 import { BusBadge } from "./BusBadge";
+import { ModalPortal } from "./ModalPortal";
 import { parseMarkdownLite } from "../shared/markdownLite";
 import { pluginAssetUrls } from "../shared/pluginAssets";
 import {
@@ -106,12 +107,28 @@ export function PluginMarketPanel({
   const [details, setDetails] = useState<
     Record<string, { loading: boolean; markdown?: string; error?: string }>
   >({});
-  /** 权限升级待确认：记录插件名与后端给出的新增权限说明 */
+  /** 权限升级待确认：记录插件名、展示名、目标版本与后端给出的新增权限说明 */
   const [pendingPermission, setPendingPermission] = useState<{
     name: string;
+    displayName: string;
+    version: string;
     detail: string;
   } | null>(null);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    if (!pendingPermission) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPendingPermission(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingPermission]);
 
   const load = useCallback(async (force: boolean) => {
     setLoading(true);
@@ -262,6 +279,8 @@ export function PluginMarketPanel({
           if (mountedRef.current) {
             setPendingPermission({
               name: plugin.name,
+              displayName: localized(plugin.title, plugin.name),
+              version: displayVersion(plugin),
               detail: described.detail ?? described.message,
             });
           }
@@ -359,52 +378,59 @@ export function PluginMarketPanel({
       )}
 
       {pendingPermission && (
-        <div
-          className="rounded-xl border px-3 py-2 text-[0.75rem] space-y-1.5"
-          style={{
-            borderColor: "var(--td-warning)",
-            color: "var(--td-text-primary)",
-            background: "rgba(var(--td-card-rgb) / 0.6)",
-          }}
-        >
-          <div className="font-semibold">该版本申请了额外权限</div>
-          <div style={{ color: "var(--td-text-muted)" }}>
-            {pendingPermission.detail}
-          </div>
-          <div className="text-[0.6875rem] opacity-80">
-            不确认则保留当前已安装版本，不会自动提权。
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="plugin-permission-accept"
-              onClick={() => {
-                const target = plugins.find(
-                  (item) => item.name === pendingPermission.name,
-                );
-                if (target) void handleInstall(target, true);
-              }}
-              className="px-2.5 py-1 rounded-lg border text-[0.6875rem]"
-              style={{
-                borderColor: "var(--td-accent)",
-                color: "var(--td-accent)",
-              }}
+        <ModalPortal>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="权限升级确认"
+            data-hit-region="modal"
+            data-testid="plugin-permission-modal"
+            onClick={() => setPendingPermission(null)}
+            className="fixed inset-0 z-[9999] flex items-center justify-center td-backdrop p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="td-modal-surface td-border-soft w-[min(420px,92vw)] space-y-3 rounded-2xl border p-5 shadow-2xl"
+              style={{ color: "var(--td-text-primary)" }}
             >
-              确认并安装
-            </button>
-            <button
-              type="button"
-              onClick={() => setPendingPermission(null)}
-              className="px-2.5 py-1 rounded-lg border text-[0.6875rem]"
-              style={{
-                borderColor: "var(--td-card-border)",
-                color: "var(--td-text-muted)",
-              }}
-            >
-              取消
-            </button>
+              <div className="space-y-1">
+                <div className="text-sm font-semibold">该版本申请了额外权限</div>
+                <div className="text-xs text-[var(--td-text-muted)]">
+                  {pendingPermission.displayName}
+                  {pendingPermission.version ? ` v${pendingPermission.version}` : ""}
+                </div>
+              </div>
+              <div className="td-surface-item td-border-soft rounded-xl border px-3 py-2.5 text-xs leading-relaxed">
+                {pendingPermission.detail}
+              </div>
+              <div className="text-[0.6875rem] text-[var(--td-text-muted)]">
+                不确认则保留当前已安装版本，不会自动提权。
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingPermission(null)}
+                  className="td-surface-item td-border-soft cursor-pointer rounded-lg border px-3 py-1.5 text-xs text-[var(--td-text-muted)] hover:border-[var(--td-accent)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="plugin-permission-accept"
+                  onClick={() => {
+                    const target = plugins.find(
+                      (item) => item.name === pendingPermission.name,
+                    );
+                    if (target) void handleInstall(target, true);
+                  }}
+                  className="cursor-pointer rounded-lg bg-[var(--td-accent)] px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                >
+                  确认并安装
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
 
       <div className="flex items-center gap-2 flex-wrap">
