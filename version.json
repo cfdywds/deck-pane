@@ -9,5 +9,20 @@
     "设置中心「网关与总线」与「存储与缓存」：将本地回环网关与卡片总线能力目录从「提醒」拆出为独立一级页签，补全 /v1/health、/v1/capabilities、/v1/call、/v1/events、/v1/mcp 全量路由说明并统一占位符；新增存储用量扫描、缓存分类清理、SQLite VACUUM 整理与启动后台轻量维护",
     "插件生态与开发体验（PR #17 合并与修复）：移除内置原生剪贴板卡片并支持开发态本地插件调试目录只读挂载；新增专用 open_http_url 安全跳转命令、tdclip.localhost 缩略图协议放行、大图灯箱 Esc 关闭、剪贴板动态配额持久化，以及 AI 卡片原生渲染、无损全屏展开与机械轮转舞台通用模态驻留保护"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.2.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "0a8ffabd4b3baf33cdea12c8f8a64ff022abcad25f1d73d11fd585d50bbf001c",
+      "size": 14640959,
+      "sizeText": "13.96 MiB"
+    },
+    {
+      "name": "DeckPane-v2.2.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "7bca501fdfa49d2f62ea4c2a0cb256372c9b87f5ca2c9d484b5e3466af1bd357",
+      "size": 12924304,
+      "sizeText": "12.33 MiB"
+    }
+  ]
 }
