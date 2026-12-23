@@ -267,11 +267,20 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
         .into_iter()
         .collect();
     // 一次性为升级的老用户开启 builtin.ai，写入标记后不再覆盖用户后续手动禁用
+    let mut needs_save = false;
     if !settings.ai_builtin_migrated {
         if !settings.enabled_plugins.iter().any(|id| id == "builtin.ai") {
             settings.enabled_plugins.push("builtin.ai".to_string());
         }
         settings.ai_builtin_migrated = true;
+        needs_save = true;
+    }
+    // 网关启停开关已从 UI 移除改为默认常开，将历史遗留的 ingressEnabled: false 自动迁移为 true
+    if !settings.ingress_enabled {
+        settings.ingress_enabled = true;
+        needs_save = true;
+    }
+    if needs_save {
         let _ = save_settings_to_paths(paths, &settings);
     }
     Ok(settings)
@@ -474,6 +483,7 @@ pub fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
+    settings.ingress_enabled = true;
     settings.normalize_font_settings();
     settings.privacy.auto_lock_minutes =
         crate::storage::privacy::normalize_timeout(settings.privacy.auto_lock_minutes);

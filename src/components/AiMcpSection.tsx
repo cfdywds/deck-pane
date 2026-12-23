@@ -29,6 +29,7 @@ export function AiMcpSection({
   const [loading, setLoading] = useState(true);
   const [copiedFull, setCopiedFull] = useState(false);
   const [copiedTemplate, setCopiedTemplate] = useState(false);
+  const [localNotice, setLocalNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const onStatusRef = useRef(onStatus);
   const onErrorRef = useRef(onError);
   onStatusRef.current = onStatus;
@@ -40,9 +41,9 @@ export function AiMcpSection({
       const data = await aiGetMcpConfigSnippet();
       setSnippet(data);
     } catch (err) {
-      onErrorRef.current(
-        err instanceof Error ? `读取 MCP 配置失败：${err.message}` : "读取 MCP 配置失败",
-      );
+      const msg = err instanceof Error ? `读取 MCP 配置失败：${err.message}` : "读取 MCP 配置失败";
+      setLocalNotice({ kind: "error", text: msg });
+      onErrorRef.current(msg);
     } finally {
       setLoading(false);
     }
@@ -55,13 +56,15 @@ export function AiMcpSection({
   const handleCopyFullConfig = async () => {
     try {
       await aiCopyMcpConfig();
+      const msg = "已复制完整 MCP 配置（含真实端口与令牌），可直接粘贴到客户端";
       setCopiedFull(true);
-      onStatusRef.current("已复制完整 MCP 配置（含真实端口与令牌），可直接粘贴到客户端");
+      setLocalNotice({ kind: "ok", text: msg });
+      onStatusRef.current(msg);
       window.setTimeout(() => setCopiedFull(false), 1800);
     } catch (err) {
-      onErrorRef.current(
-        err instanceof Error ? err.message : "复制完整 MCP 配置失败",
-      );
+      const msg = err instanceof Error ? err.message : "复制完整 MCP 配置失败";
+      setLocalNotice({ kind: "error", text: msg });
+      onErrorRef.current(msg);
     }
   };
 
@@ -71,11 +74,15 @@ export function AiMcpSection({
     }
     try {
       await navigator.clipboard.writeText(snippet.configJson);
+      const msg = "已复制脱敏配置模板（含 <YOUR_INGRESS_TOKEN> 占位符）";
       setCopiedTemplate(true);
-      onStatusRef.current("已复制脱敏配置模板（含 <YOUR_INGRESS_TOKEN> 占位符）");
+      setLocalNotice({ kind: "ok", text: msg });
+      onStatusRef.current(msg);
       window.setTimeout(() => setCopiedTemplate(false), 1800);
     } catch {
-      onErrorRef.current("复制模板失败，请手动选中文本复制");
+      const msg = "复制模板失败，请手动选中文本复制";
+      setLocalNotice({ kind: "error", text: msg });
+      onErrorRef.current(msg);
     }
   };
 
@@ -164,6 +171,19 @@ export function AiMcpSection({
               </button>
             </div>
           </div>
+          {localNotice && (
+            <div
+              role={localNotice.kind === "error" ? "alert" : "status"}
+              data-testid="ai-mcp-notice"
+              className={`rounded-xl border td-border-soft px-3 py-2 text-xs ${
+                localNotice.kind === "error"
+                  ? "td-error-surface"
+                  : "td-surface-item text-[var(--td-accent)]"
+              }`}
+            >
+              {localNotice.text}
+            </div>
+          )}
           <pre className="td-input-surface td-border-soft overflow-x-auto rounded-xl border p-3 font-mono text-[11px] leading-relaxed text-[var(--td-text-primary)]">
             {snippet.configJson}
           </pre>
