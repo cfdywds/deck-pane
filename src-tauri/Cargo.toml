@@ -40,7 +40,8 @@ cron = "0.12"
 # 提醒到点的系统通知通道（失败时降级为应用内 reminder:due 事件）
 tauri-plugin-notification = "2"
 # 应用在线更新（NSIS 签名校验与覆盖安装；仅启用 native-tls 与系统代理，不引入 rustls）
-tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+# Windows 更新仅使用 NSIS *-setup.exe，无需编入 zip 解压依赖；非 Windows 平台保留 zip 特性
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
 # 提醒调度所需的本地时区时间计算（cron 的 API 直接暴露 chrono 类型，必须显式声明）
 chrono = "0.4"
 
@@ -49,6 +50,9 @@ md4 = "0.10.2"
 md-5 = "0.10.6"
 hmac = "0.12"
 ldap3 = { version = "0.12", default-features = false }
+
+[target.'cfg(not(windows))'.dependencies]
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
@@ -87,9 +91,9 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
-# 发版体积与死代码优化：保留默认 panic = "unwind" 保证后台任务隔离容错，同时剥离符号并启用 thin LTO 显著瘦身
+# 发版体积与死代码优化：保留默认 panic = "unwind" 保证后台任务隔离容错，同时剥离符号并启用 fat LTO 与最小体积优化
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = true
 codegen-units = 1
 strip = true

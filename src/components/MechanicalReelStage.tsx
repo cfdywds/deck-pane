@@ -4,14 +4,14 @@ import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent }
 
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance, DesktopRect, DockEdge } from "../shared/types";
-import waterwheelBack from "../assets/mechanical-reel/waterwheel-back.png";
-import waterwheelFront from "../assets/mechanical-reel/waterwheel-front.png";
-import trayClean from "../assets/mechanical-reel/tray-clean.png";
-import ferrisPlate from "../assets/mechanical-reel/ferris-plate.png";
-import filmPlate from "../assets/mechanical-reel/film-plate.png";
-import cardstackPlate from "../assets/mechanical-reel/cardstack-plate.png";
-import cardstackTray from "../assets/mechanical-reel/cardstack-tray.png";
-import cardstackMechanism from "../assets/mechanical-reel/cardstack-mechanism.png";
+import waterwheelBack from "../assets/mechanical-reel/waterwheel-back.webp";
+import waterwheelFront from "../assets/mechanical-reel/waterwheel-front.webp";
+import trayClean from "../assets/mechanical-reel/tray-clean.webp";
+import ferrisPlate from "../assets/mechanical-reel/ferris-plate.webp";
+import filmPlate from "../assets/mechanical-reel/film-plate.webp";
+import cardstackPlate from "../assets/mechanical-reel/cardstack-plate.webp";
+import cardstackTray from "../assets/mechanical-reel/cardstack-tray.webp";
+import cardstackMechanism from "../assets/mechanical-reel/cardstack-mechanism.webp";
 import "./MechanicalReelStage.css";
 import { CardStackRealCard } from "./CardStackRealCard";
 import { isCardApiModalOpen } from "./CardApiModal";
