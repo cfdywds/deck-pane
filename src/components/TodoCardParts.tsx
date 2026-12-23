@@ -66,8 +66,10 @@ export function ScheduleConfirmBar({
 interface RecurrenceEditorProps {
   /** 编辑已有条目时传入原周期规则，用于回填 */
   initial?: Recurrence;
+  /** 编辑已有条目或从输入框带入的标题，用于回填 */
+  initialTitle?: string;
   /** 用户点「确认」后才回调，未确认一律不写入卡片数据 */
-  onCommit: (recurrence: Recurrence) => void;
+  onCommit: (recurrence: Recurrence, title?: string) => void;
   onCancel: () => void;
 }
 
@@ -139,7 +141,13 @@ function clockFromCron(expr: string): string {
  *
  * 无论哪种方式，都必须先看到「识别结果 + 下次触发」再点确认，未确认不写入卡片。
  */
-export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEditorProps) {
+export function RecurrenceEditor({
+  initial,
+  initialTitle = "",
+  onCommit,
+  onCancel,
+}: RecurrenceEditorProps) {
+  const [title, setTitle] = useState(initialTitle);
   const [mode, setMode] = useState<EditorMode>(
     initial?.mode === "everyN" ? "everyN" : initial ? "cron" : "quick",
   );
@@ -242,6 +250,18 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
 
   return (
     <div className="space-y-1.5 rounded-xl p-2 td-surface-item border td-border-soft">
+      <input
+        type="text"
+        data-testid="recurrence-title-input"
+        value={title}
+        onChange={(e) => {
+          setTitle(e.target.value);
+          setConfirmed(false);
+        }}
+        placeholder="周期提醒标题（必填，如：每日签到）"
+        aria-label="周期提醒标题"
+        className="w-full rounded-lg px-2 py-1 text-[0.6875rem] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+      />
       <div className="flex gap-1" data-testid="recurrence-mode-tabs">
         {EDITOR_MODE_TABS.map((tab) => (
           <button
@@ -377,7 +397,11 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
               return;
             }
             setConfirmed(true);
-            onCommit(draftToRecurrence(parsed.draft, parsed.human));
+            const nextTitle = title.trim();
+            onCommit(
+              draftToRecurrence(parsed.draft, parsed.human),
+              nextTitle || undefined,
+            );
           }}
         />
       )}

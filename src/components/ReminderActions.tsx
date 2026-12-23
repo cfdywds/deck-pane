@@ -28,7 +28,7 @@ const MENU_ITEMS: MenuItem[] = [
   { id: "done", label: "完成本次" },
   { id: "skip", label: "跳过本次" },
   { id: "pause", label: "暂停此周期" },
-  { id: "edit", label: "编辑规则" },
+  { id: "edit", label: "编辑" },
   { id: "delete", label: "删除", danger: true },
 ];
 

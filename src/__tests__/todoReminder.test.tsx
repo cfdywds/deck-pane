@@ -202,6 +202,57 @@ describe("待办卡提醒", () => {
     expect(nextCard.pluginConfig.todos[0].recurrence.cron).toBe("30 8 * * *");
   });
 
+  it("支持通过菜单编辑或双击标题修改周期提醒标题，并在切换条目时正确回填", () => {
+    const onUpdateCard = vi.fn();
+    render(
+      <BuiltinPluginCard
+        card={card([
+          {
+            id: "r1",
+            text: "workbuddy签到",
+            kind: "recurring",
+            recurrence: { mode: "cron", cron: "0 11 * * *", time: "11:00", human: "每天 11:00" },
+          },
+          {
+            id: "r2",
+            text: "海洋app签到",
+            kind: "recurring",
+            recurrence: { mode: "cron", cron: "30 9 * * *", time: "09:30", human: "每天 09:30" },
+          },
+        ])}
+        plugin={plugin}
+        layoutLocked={false}
+        onUpdateCard={onUpdateCard}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("todo-tab-recurring"));
+
+    // 从「⋯ -> 编辑」进入第一条
+    fireEvent.click(screen.getAllByTestId("reminder-action-more")[0]);
+    fireEvent.click(screen.getByTestId("reminder-menu-edit"));
+    expect(screen.getByTestId("recurrence-title-input")).toHaveValue("workbuddy签到");
+    expect(screen.getByTestId("recurrence-cron-input")).toHaveValue("0 11 * * *");
+
+    // 切换编辑第二条时应重新回填（依赖 key）
+    fireEvent.doubleClick(screen.getByText("海洋app签到"));
+    expect(screen.getByTestId("recurrence-title-input")).toHaveValue("海洋app签到");
+    expect(screen.getByTestId("recurrence-cron-input")).toHaveValue("30 9 * * *");
+
+    // 仅修改标题并确认保存
+    fireEvent.change(screen.getByTestId("recurrence-title-input"), {
+      target: { value: "海洋 App 每日签到" },
+    });
+    fireEvent.click(screen.getByTestId("schedule-confirm"));
+
+    const nextCard = onUpdateCard.mock.calls[0][0];
+    expect(nextCard.pluginConfig.todos).toHaveLength(2);
+    expect(nextCard.pluginConfig.todos[1].id).toBe("r2");
+    expect(nextCard.pluginConfig.todos[1].text).toBe("海洋 App 每日签到");
+    expect(nextCard.pluginConfig.todos[1].recurrence.cron).toBe("30 9 * * *");
+  });
+
   it("点确认后才写入周期条目", () => {
     const onUpdateCard = vi.fn();
     render(

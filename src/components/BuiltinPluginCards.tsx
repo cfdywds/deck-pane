@@ -2096,7 +2096,11 @@ function TodoListNativeCard({
     },
   });
   const [editorOpen, setEditorOpen] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; recurrence: Recurrence } | null>(null);
+  const [editing, setEditing] = useState<{
+    id: string;
+    text: string;
+    recurrence: Recurrence;
+  } | null>(null);
   const [draftPriority, setDraftPriority] =
     useState<TodoEntry["priority"]>(defaultPriority);
   const [draftText, setDraftText] = useState("");
@@ -2588,12 +2592,21 @@ function TodoListNativeCard({
                     onEdit={() =>
                       setEditing({
                         id: item.id,
+                        text: item.text,
                         recurrence: item.recurrence as Recurrence,
                       })
                     }
                     onDelete={() => deleteRecurring(item)}
                   >
                     <div
+                      title="双击编辑"
+                      onDoubleClick={() =>
+                        setEditing({
+                          id: item.id,
+                          text: item.text,
+                          recurrence: item.recurrence as Recurrence,
+                        })
+                      }
                       style={
                         doneToday
                           ? {
@@ -2603,7 +2616,7 @@ function TodoListNativeCard({
                             }
                           : undefined
                       }
-                      className={`text-[0.6875rem] break-words ${
+                      className={`text-[0.6875rem] break-words cursor-text ${
                         doneToday
                           ? "line-through opacity-65 text-[var(--td-text-muted)]"
                           : "text-[var(--td-text-primary)]"
@@ -2614,10 +2627,11 @@ function TodoListNativeCard({
                     <button
                       type="button"
                       data-testid={`todo-edit-recurring-${item.id}`}
-                      title="点击修改周期规则"
+                      title="点击编辑标题与周期规则"
                       onClick={() =>
                         setEditing({
                           id: item.id,
+                          text: item.text,
                           recurrence: item.recurrence as Recurrence,
                         })
                       }
@@ -2734,15 +2748,25 @@ function TodoListNativeCard({
       {tab === "recurring" && (editorOpen || editing ? (
         <div className="shrink-0">
           <RecurrenceEditor
+            key={editing?.id ?? "new"}
             initial={editing?.recurrence}
+            initialTitle={editing ? editing.text : draftText.trim()}
             onCancel={() => {
               setEditing(null);
               setEditorOpen(false);
             }}
-            onCommit={(recurrence) => {
+            onCommit={(recurrence, nextTitle) => {
               if (editing) {
                 updateTodos(
-                  todos.map((t) => (t.id === editing.id ? { ...t, recurrence } : t)),
+                  todos.map((t) =>
+                    t.id === editing.id
+                      ? {
+                          ...t,
+                          text: nextTitle ?? t.text,
+                          recurrence,
+                        }
+                      : t,
+                  ),
                 );
                 setEditing(null);
                 return;
@@ -2751,7 +2775,7 @@ function TodoListNativeCard({
                 ...todos,
                 {
                   id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                  text: draftText.trim() || "新周期提醒",
+                  text: nextTitle ?? (draftText.trim() || "新周期提醒"),
                   done: false,
                   priority: draftPriority,
                   kind: "recurring",

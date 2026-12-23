@@ -44,7 +44,7 @@ describe("ReminderActions", () => {
     expect(menu).toBeVisible();
     expect(menu).toHaveTextContent("跳过本次");
     expect(menu).toHaveTextContent("暂停此周期");
-    expect(menu).toHaveTextContent("编辑规则");
+    expect(menu).toHaveTextContent("编辑");
 
     fireEvent.click(screen.getByTestId("reminder-menu-skip"));
     expect(props.onSkip).toHaveBeenCalledTimes(1);
