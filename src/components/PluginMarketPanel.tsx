@@ -423,7 +423,7 @@ export function PluginMarketPanel({
                     );
                     if (target) void handleInstall(target, true);
                   }}
-                  className="cursor-pointer rounded-lg bg-[var(--td-accent)] px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  className="cursor-pointer rounded-lg bg-[var(--td-accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--td-on-accent)] transition-opacity hover:opacity-90"
                 >
                   确认并安装
                 </button>
